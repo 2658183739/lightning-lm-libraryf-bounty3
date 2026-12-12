@@ -1,4 +1,37 @@
-# Lightning-LM
+# Lightning-LM · LibraryF 赛道三
+
+面向云深处开源悬赏 3 的 M20 Pro 激光惯性建图改进。本次提交使用同一份 LibraryF 原始录包，对照主图书馆的矩形轮廓和上方弯道回访的路面层叠。
+
+[官方赛题](https://developer.deeprobotics.cn/community/t/3-15-000-libraryf/338) · [完整复现步骤](submission/libraryf/README.md) · [v1.0.0 地图与量测附件](https://github.com/2658183739/lightning-lm-libraryf-bounty3/releases/tag/v1.0.0)
+
+| 同包离线对照 | 上游基线 | LibraryF 申请版 |
+| --- | ---: | ---: |
+| 主楼墙线最大正交／平行偏差 | 2.96° | **0.58°** |
+| 主楼最长边／最短边 | 1.057 | **1.006** |
+| 上方弯道回访高度差 P90，各解的共同可见网格内，固定 14 对原始扫描 | 89.67 cm | **10.78 cm** |
+| 上方弯道回访高度差 P90，两解都覆盖的 1,552 个 XY 网格样本 | 67.74 cm | **7.85 cm** |
+
+[主楼同尺度俯视图](https://github.com/2658183739/lightning-lm-libraryf-bounty3/releases/download/v1.0.0/roof-top.png) · [上方弯道同切带侧视图](https://github.com/2658183739/lightning-lm-libraryf-bounty3/releases/download/v1.0.0/upper-side.png)
+
+基线锁定至 [Lightning-LM 上游提交 `9eb9f93`](https://github.com/DeepRoboticsLab/lightning-lm-deep-robotics/commit/9eb9f9381ca5aea8d3d0008a3ca94e6265c9ecbf)。两组离线建图使用相同的 M20 Pro 配置和原始输入。P90 指 90% 的样本高度差不超过表中数值。
+
+## 建图改动
+
+1. **提高回环约束可靠性。** [回环模块](src/core/loop_closing/verified_revisits.cc)在连续关键帧上验证回访一致性，并用多分辨率历史子图细化六自由度相对位姿。
+2. **在原生保存前复核全局几何。** [建图后端](src/core/lio/laser_mapping.cc)用近邻和跨距离平面观测约束位姿图，以留出的观测复核更新。墙面观测充分支持两组近正交主方向时，再按支持强度加入弱航向约束。
+3. **用更新后的关键帧位姿生成地图。** [原生保存路径](src/core/system/slam.cc)导出 `global.pcd` 和 `places.bin`。对照图与量测直接使用原生地图和关键帧输出。
+
+## 复现与验收
+
+- Ubuntu 22.04 x86_64、ROS 2 Humble、Release 构建，验证在 WSL2 完成。复现文档提供录包校验、两版独立构建、离线对照、1× 在线回放、同包定位和量测命令。
+- LibraryF 全量 1× 在线回放收齐 11,098 帧点云和 213,167 条 IMU，生成 718 个关键帧。该次在线运行的两次原生保存均与申请版离线地图和定位索引的 SHA-256 一致。同包定位生成 5,216 条轨迹记录，期间有一次 DR 递推。
+- 原始录包请向组委会获取。附件含两版原生地图和定位索引、对照图、量测报告、运行配置与校验值。上方个别回访位置仍有局部残差，5 Hz 和 M20 新路线实机表现待验证，最终达标情况由组委会验收。
+
+其余设备、构建和部署流程见下方上游 Lightning-LM 使用手册。许可见 [LICENSE.txt](LICENSE.txt)。
+
+---
+
+## Lightning-LM
 
 [![Discord](https://img.shields.io/badge/-Discord-5865F2?style=flat&logo=Discord&logoColor=white)](https://discord.gg/gdM9mQutC8)
 
