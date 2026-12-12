@@ -94,7 +94,13 @@ bool RefineTracking(const pcl::KdTreeFLANN<PointType>& tree, const CloudPtr& clo
     // Translation and rotation regularization, in the sensor-centred frame.
     V6 prior;
     prior << 30., 30., 30., 900., 900., 900.;
-    constexpr double scale2 = 0.09 * 0.09;
+    // Give moderately displaced matches more weight while strengthening the
+    // odometry prior. The nearest-neighbour cutoff stays at 25 cm.
+    // Keep the failure path and NDT acceptance criteria unchanged.
+    const char* trust = std::getenv("LF_EXPERIMENT_TRACKING_TRUST");
+    const bool regularize = trust && std::string(trust) == "1";
+    if (regularize) prior *= 2.;
+    const double scale2 = regularize ? .12 * .12 : .09 * .09;
     SE3 pose = prediction;
     std::vector<int> indices(1);
     std::vector<float> distances(1);

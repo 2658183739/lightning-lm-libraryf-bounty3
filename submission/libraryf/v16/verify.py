@@ -16,13 +16,20 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def verify(work):
+def verify(work, version=16):
+    """Reuse the same gates for subsequent runs with the v1.6 sampling plan."""
+    current = f"ref{version}"
+    half = f"half{version}"
+    stairs = f"stair{version}"
+    loc_name = f"loc{version}"
+    previous_dir = HERE.parent / f"v{version - 1}"
+    label = f"v1.{version - 11} -> v1.{version - 10}"
     ref = load(HERE.parent / "v14/ref9-win.json")
-    tracking = load(work / "paired16.json")
-    previous = load(HERE.parent / "v15/paired15.json")
-    loc = load(work / "loc16.json")
-    motion = load(work / "motion16.json")
-    before = load(HERE / "motion15.json")
+    tracking = load(work / f"paired{version}.json")
+    previous = load(previous_dir / f"paired{version - 1}.json")
+    loc = load(work / f"loc{version}.json")
+    motion = load(work / f"motion{version}.json")
+    before = load((HERE if version == 16 else previous_dir) / f"motion{version - 1}.json")
     require(motion["odom_rows"] == 10903 and motion["samples"] == 5187 and
             motion["graph_nodes"] == 718 and motion["view_reconstruction_max_m"] <= .001 and
             motion["sample_times_sha256"] == tracking["sample_times_sha256"] and
@@ -32,8 +39,8 @@ def verify(work):
         values = [motion[key][p] for p in ("p50", "p95", "p99", "max")]
         require(all(math.isfinite(x) and x >= 0 for x in values) and values == sorted(values),
                 "Invalid motion statistics")
-        print(key, "v1.5 -> v1.6 max", before[key]["max"], "->", values[-1])
-    print("Identical odometry vs v1.5:", motion["odom_sha256"] == before["odom_sha256"])
+        print(key, label, "max", before[key]["max"], "->", values[-1])
+    print("Identical odometry vs previous version:", motion["odom_sha256"] == before["odom_sha256"])
     require(tracking["within_3ms"]["n"] == previous["within_3ms"]["n"] == 351,
             "Near-node coverage changed")
     pr = load(HERE.parent / "v14/joint.json")["runs"]["pr6"]
@@ -43,7 +50,7 @@ def verify(work):
             tracking["interpolated"]["n"] == previous["interpolated"]["n"] == 5187 and
             tracking["graph_nodes"] == 718, "Localization time coverage changed")
     require(loc["exit"] == 0 and loc["map_files_unchanged"] and loc["times_strictly_increasing"]
-            and loc["map_sha256"]["global.pcd"] == tiles["ref16"]["global.pcd"]["sha256"],
+            and loc["map_sha256"]["global.pcd"] == tiles[current]["global.pcd"]["sha256"],
             "Invalid localization result or map changed")
     require(loc["rows"] == 5216 and loc["in_map_window"] == 5187 and
             loc["outside_window"] == tracking["outside_graph_window"] == 29 and
@@ -58,22 +65,22 @@ def verify(work):
                 and paired["sample_times_sha256"] == corrected["sample_times_sha256"]
                 == tracking["sample_times_sha256"] and corrected["odom_sha256"] == motion["odom_sha256"],
                 "Old-map control has different coverage or odometry")
-        print("v1.5 map + v1.6 tracking: near-node max (m)", paired["within_3ms"]["max_m"])
+        print("Previous map with current tracking, near-node max (m)", paired["within_3ms"]["max_m"])
     require(info["imu"]["samples"] == 213167 and info["imu"]["gaps_over_100ms"] == 1,
             "Unexpected IMU input")
     require(all(i["exit"] == i["abnormal_dt"] == 0 for i in info["runs"].values()),
             "One or more runs failed or stopped IMU integration")
-    modes = {"ref16", "half16", "drop0", "drop1"}
+    modes = {current, half, "drop0", "drop1"}
     require(info["runs"]["drop0"]["config_sha256"] == info["runs"]["drop1"]["config_sha256"],
             "Sparse inputs must use identical configurations")
-    if (work / "stair16-audit.json").is_file():
-        modes.add("stair16")
+    if (work / f"{stairs}-audit.json").is_file():
+        modes.add(stairs)
         segments = load(work / "stair-segments.json")
         for lag in (5, 10, 20):
             require(len(segments[str(lag)]) == 4 and
                     all(x["n"] == 162 - lag for x in segments[str(lag)].values()),
                     "Incomplete stair segments")
-    require(set(tiles) == modes and set(info["runs"]) == modes | {"loc16"}, "Incomplete reports")
+    require(set(tiles) == modes and set(info["runs"]) == modes | {loc_name}, "Incomplete reports")
     offsets = [key for key in ref if "support" in ref[key]]
     require(len(offsets) == 7, "Incomplete window plan")
     for mode in sorted(modes):
@@ -83,7 +90,7 @@ def verify(work):
         require(len(tiles[mode]) >= 2 and
                 all(i["points"] > 0 and i["bytes"] > 0 for i in tiles[mode].values()),
                 "Empty map or missing tile in " + mode)
-        if mode == "stair16":
+        if mode == stairs:
             require(audit["near_field"] and audit["odom_updates"] == 162,
                     "Staircase motion model or coverage changed")
             print(mode, "path (m)", audit["path_m"], "max step (m)", audit["max_step_m"])
@@ -95,11 +102,11 @@ def verify(work):
                     all(walls.get(key) is not None and math.isfinite(walls[key])
                         for key in ("max_angle_deviation_deg", "corner_max_deg", "longest_over_shortest_side")),
                     f"Missing wall fits for {mode} {kind}")
-        if mode == "ref16":
+        if mode == current:
             for side, wall in run["raw"]["walls"].items():
                 for key in ("fixed_raw_scans", "raw_points"):
                     require(wall[key] == pr["raw"]["walls"][side][key], "Raw support mismatch on " + side)
-        expected = {"ref16": 10903, "half16": 5451, "drop0": 5544, "drop1": 5546}
+        expected = {current: 10903, half: 5451, "drop0": 5544, "drop1": 5546}
         require(audit["odom_updates"] == expected[mode] and len(audit["export_counts"]) == 1
                 and int(audit["export_counts"][0][1]) == run["keyframes"],
                 "Mapping or index coverage changed for " + mode)
@@ -133,14 +140,14 @@ def verify(work):
                    for k in offsets)
         print(f"{mode}: P90 {100 * pooled['p90_m']:.2f} cm, lower than PR #6 at {wins}/7 offsets")
     checks = load(work / "head-to-head.json")
-    windows = load(work / "ref16-win.json")
+    windows = load(work / f"{current}-win.json")
     for kind in ("all", "low"):
         check = checks[kind]
         pairs = check["pairs"]
         expected_pairs = [(float(dt), row["rowids"], row["cells"][kind])
                           for dt in offsets for row in windows[dt]["support"] if kind in row["cells"]]
         require([(p["offset_s"], p["rowids"], p["cells"]) for p in pairs] == expected_pairs and
-                len(pairs) == windows["pooled"][kind]["ref16"]["pairs"] and
+                len(pairs) == windows["pooled"][kind][current]["pairs"] and
                 all(min(p["candidate_m"], p["pr6_m"]) >= 0 and
                     abs(p["candidate_m"] - p["pr6_m"] - p["delta_m"]) < 1e-10 for p in pairs),
                 "Inconsistent paired comparison")

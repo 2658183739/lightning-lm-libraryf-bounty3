@@ -1,5 +1,34 @@
 # Lightning-LM · LibraryF 赛道三
 
+## v1.7.0 · 弯道回访与定位跟踪
+
+[复现与完整结果](submission/libraryf/v17/README.md) · [106 项明细](submission/libraryf/v17/comparison.md) · [逐对数据](submission/libraryf/v17/head-to-head.json) · [保留的 v1.6.0](https://github.com/2658183739/lightning-lm-libraryf-bounty3/tree/v1.6.0)
+
+同一份 LibraryF 录包，100 对弯道回访，16,745 次格观测。P90 表示九成观测的高差不超过该值。以下为本地回放，越低越好。
+
+| 指标 | PR #6 本地复跑 | v1.6 | v1.7 |
+|---|---:|---:|---:|
+| 弯道回访高差 P90 | 13.00 cm | 10.32 cm | **10.23 cm** |
+| 弯道回访高差 P95 | 18.30 cm | 14.26 cm | **14.10 cm** |
+| 高差超过 20 cm 的格观测 | 675 | 408 | **405** |
+| 固定原始点最大墙面角偏差 | 0.695° | 0.611° | **0.492°** |
+| 导出地图最大墙面角偏差 | 0.870° | **0.550°** | 0.576° |
+| 导出地图东墙 RMS | **24.61 cm** | 38.66 cm | 45.20 cm |
+
+七组时间窗口的全点 P90 均低于 PR #6。低处点的 −1.5 s 窗口、导出地图的东西墙拟合仍落后。106 项相关统计中 91 项低于 PR #6，15 项高于它。这里的统计共用观测，调参也用过同一条路线，不能据此推断比赛排名。
+
+用同一录包的图校正里程计检查定位，5,187 个比较时刻中，位置差超过 5 cm 的从 84 个降到 53 个，超过 10 cm 的从 2 个降到 0 个。最大偏差从 10.70 降到 8.54 cm，351 个近节点样本的 P95 从 1.24 升到 1.44 cm。[分段统计](submission/libraryf/v17/tracking-windows.json)反映同包一致性，绝对精度仍需独立真值验证。
+
+```bash
+# 无需 ROS 即可检查随仓库提供的统计
+python3 submission/libraryf/v17/verify.py
+
+# 完整回放，工作目录需尚未创建，楼梯数据路径可省略
+bash submission/libraryf/v17/run.sh /data/libraryf_0.db3 /tmp/libraryf-17 /data/m20-front-stairs_0.db3
+```
+
+单独调用 [reproduce.sh](submission/libraryf/reproduce.sh) 时设置 `LIBRARYF_V17=1`。默认行为保留。以下按版本保留此前的实验结果。
+
 ## v1.6.0 · 弯道回访、墙面几何与急转定位
 
 同一份 LibraryF 数据、100 对回访、16,745 次格观测。按每格两次回访高度中位数的绝对差计算 P90，九成观测的高差在该值以内。

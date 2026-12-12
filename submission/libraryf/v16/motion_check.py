@@ -30,7 +30,7 @@ def indices(time, targets):
     return idx
 
 
-def evaluate(mapping, tracking):
+def evaluate(mapping, tracking, *, series=None):
     graph = np.loadtxt(Path(__file__).resolve().parents[1] / "v14/references/mapping.csv",
                        delimiter=",", usecols=0)
     m = Trajectory(mapping)
@@ -65,6 +65,8 @@ def evaluate(mapping, tracking):
     error = np.linalg.norm(tracked - projected, axis=1)
     angle = np.rad2deg((Rotation.from_quat(data[:, 4:8]).inv() *
                         Slerp(t, attitude)(x.clip(t[0], t[-1]))).magnitude())
+    if series is not None:
+        series.update(time=x, translation_m=error)
     worst = int(np.argmax(chord))
     j = int(np.searchsorted(graph, x[worst]).clip(1, len(graph) - 1))
 

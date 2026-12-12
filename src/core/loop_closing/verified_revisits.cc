@@ -361,8 +361,25 @@ class WallHeadingEdge : public miao::BaseUnaryEdge<1, double, miao::VertexSE3> {
     double heading_;
 };
 
+// A vertical surface has a horizontal normal. Its sign is immaterial to the robust loss.
+class WallTiltEdge : public miao::BaseUnaryEdge<1, double, miao::VertexSE3> {
+   public:
+    explicit WallTiltEdge(const Vec3d& normal) : normal_(normal) {}
+
+    void ComputeError() override { error_[0] = (Rotation() * normal_).z(); }
+
+    void LinearizeOplus() override {
+        jacobian_oplus_xi_.head<3>().setZero();
+        jacobian_oplus_xi_.tail<3>() = -Rotation().matrix().row(2) * SO3::hat(normal_);
+    }
+
+   private:
+    const SO3& Rotation() const { return static_cast<const miao::VertexSE3*>(vertices_[0])->Estimate().so3(); }
+    Vec3d normal_;
+};
+
 void AddWallHeadingEdges(miao::Optimizer& graph, const Vertices& vertices, const std::vector<double>& traveled,
-                         const std::vector<WallHeading>& walls) {
+                         const std::vector<WallHeading>& walls, bool upright) {
     constexpr double kRegionSpan = 12.0;
     std::map<size_t, Vec2d> votes;
     for (const auto& wall : walls) {
@@ -395,14 +412,25 @@ void AddWallHeadingEdges(miao::Optimizer& graph, const Vertices& vertices, const
     size_t edges = 0;
     for (const auto& wall : walls) {
         if (std::abs(std::remainder(wall.heading - heading, kQuarterTurn)) > kMaxWallHeadingError) continue;
-        const double information = 18.0 * wall.weight;
+        // Keep the v1.6 heading budget separate from the much weaker tilt prior.
+        const double information = (upright ? 48.0 : 18.0) * wall.weight;
         auto edge = std::make_shared<WallHeadingEdge>(wall.normal, heading);
         edge->SetVertex(0, vertices[wall.keyframe]);
         edge->SetInformation(Mat1d::Identity() * information);
         auto robust = std::make_shared<miao::RobustKernelCauchy>();
-        robust->SetDelta(0.028 * std::sqrt(information));
+        robust->SetDelta((upright ? 0.020 : 0.028) * std::sqrt(information));
         edge->SetRobustKernel(robust);
         graph.AddEdge(edge);
+        if (upright && std::abs((vertices[wall.keyframe]->Estimate().so3() * wall.normal).z()) < 0.12) {
+            const double precision = wall.weight;
+            auto tilt = std::make_shared<WallTiltEdge>(wall.normal);
+            tilt->SetVertex(0, vertices[wall.keyframe]);
+            tilt->SetInformation(Mat1d::Identity() * precision);
+            auto kernel = std::make_shared<miao::RobustKernelCauchy>();
+            kernel->SetDelta(0.025 * std::sqrt(precision));
+            tilt->SetRobustKernel(kernel);
+            graph.AddEdge(tilt);
+        }
         ++edges;
     }
     LOG(INFO) << "wall heading: angle=" << heading << " supported_regions=" << supported_regions.size()
@@ -456,6 +484,7 @@ void LoopClosing::FinalizeVerifiedRevisits() {
     const char* confidence_flag = std::getenv("LF_EXPERIMENT_PLANE_CONFIDENCE");
     const bool plane_confidence = confidence_flag && std::string(confidence_flag) == "1";
     const bool short_overlap = std::getenv("LF_EXPERIMENT_SHORT_OVERLAP") && !sparse_corrections_;
+    const bool upright = short_overlap && std::getenv("LF_EXPERIMENT_UPRIGHT_WALL");
     const bool source_heading = std::getenv("LF_EXPERIMENT_SOURCE_HEADING");
     const bool wall_heading = std::getenv("LF_EXPERIMENT_WALL_HEADING");
     std::vector<WallHeading> wall_observations;
@@ -508,7 +537,7 @@ void LoopClosing::FinalizeVerifiedRevisits() {
                         vote(a, sample.plane.normal, 2.);
                         vote(b, sample.source_normal, 2.);
                     } else {
-                        vote(b, sample.source_normal, short_overlap ? 8. / 3. : 1.);
+                        vote(b, sample.source_normal, short_overlap && !upright ? 8. / 3. : 1.);
                     }
                 }
                 if (height_drift) {
@@ -610,7 +639,7 @@ void LoopClosing::FinalizeVerifiedRevisits() {
                         }
                     }
                     if (cells.size() < 8) continue;
-                    add_surfaces(a, b, cells, true, 96.0);
+                    add_surfaces(a, b, cells, true, upright ? 144.0 : 96.0);
                     used_anchors.push_back(a);
                     ++medium_pairs;
                     break;
@@ -654,7 +683,7 @@ void LoopClosing::FinalizeVerifiedRevisits() {
             vertices[i]->SetEstimate(estimate);
         }
     } else {
-        if (wall_heading) AddWallHeadingEdges(*graph, vertices, traveled, wall_observations);
+        if (wall_heading) AddWallHeadingEdges(*graph, vertices, traveled, wall_observations, upright);
         graph->InitializeOptimization();
         graph->SetVerbose(false);
         if (graph->Optimize(12) < 0) return;
