@@ -455,6 +455,7 @@ void LoopClosing::FinalizeVerifiedRevisits() {
     std::vector<HeightObservation> height_observations;
     const char* confidence_flag = std::getenv("LF_EXPERIMENT_PLANE_CONFIDENCE");
     const bool plane_confidence = confidence_flag && std::string(confidence_flag) == "1";
+    const bool source_heading = std::getenv("LF_EXPERIMENT_SOURCE_HEADING");
     const bool wall_heading = std::getenv("LF_EXPERIMENT_WALL_HEADING");
     std::vector<WallHeading> wall_observations;
     const bool height_drift = std::getenv("LF_EXPERIMENT_HEIGHT_DRIFT");
@@ -491,8 +492,23 @@ void LoopClosing::FinalizeVerifiedRevisits() {
                     (reference_variance + sample.plane.variance + sample.reverse_plane.variance);
                 const double angular_weight = plane_confidence ? 1.5 * precision : 1.0;
                 if (wall_heading && local && std::abs(vertical_component) < 0.20 && !sample.source_normal.isZero()) {
-                    const Vec3d normal = initial[a].so3() * sample.plane.normal;
-                    wall_observations.push_back({a, sample.plane.normal, std::atan2(normal.y(), normal.x()), weight * angular_weight});
+                    // The neighbor search selects the target by its residual. At normal
+                    // cadence, vote with the independently fitted source plane only.
+                    // With sparse corrections, constrain both endpoints. The two votes
+                    // share a capped 4x information budget regardless of the skip factor.
+                    const auto vote = [&](size_t node, const Vec3d& axis, double scale) {
+                        const Vec3d normal = initial[node].so3() * axis;
+                        wall_observations.push_back({node, axis, std::atan2(normal.y(), normal.x()),
+                                                     scale * weight * angular_weight});
+                    };
+                    if (!source_heading) {
+                        vote(a, sample.plane.normal, 1.);
+                    } else if (sparse_corrections_) {
+                        vote(a, sample.plane.normal, 2.);
+                        vote(b, sample.source_normal, 2.);
+                    } else {
+                        vote(b, sample.source_normal, 1.);
+                    }
                 }
                 if (height_drift) {
                     // Solve a relative vertical correction from surfaces visible in both scans.

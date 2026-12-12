@@ -1,0 +1,75 @@
+{
+  "raw_headers": 165,
+  "raw_reversals": 0,
+  "worst_reversal_ms": 0.0,
+  "loop_back_errors": 0,
+  "nonincreasing_odom": 0,
+  "buffered": 0,
+  "checked": 0,
+  "accepted": 0,
+  "fused_scans": [],
+  "rejected_or_unbracketed": 0,
+  "guarded_intervals": 0,
+  "preprocessed": 0,
+  "fresh": 0,
+  "tested": 0,
+  "supported_accepted": 0,
+  "max_bracket_s": 0.0,
+  "first_odom_s": 1785308858.303186,
+  "last_odom_s": 1785308874.403188,
+  "min_dt_s": 0.099517822265625,
+  "odom_updates": 162,
+  "end_xyz_m": [
+    1.615340066178113,
+    0.1644818006955517,
+    -6.388506015230283
+  ],
+  "end_norm_m": 6.591614893089089,
+  "path_m": 7.203620618774357,
+  "max_step_m": 0.08225467124223465,
+  "peak_step_speed_m_s": 0.8265320660121267,
+  "min_support": 588,
+  "median_support": 1215.5,
+  "near_field": true,
+  "export_counts": [
+    [
+      "6",
+      "82"
+    ]
+  ],
+  "final_console": "Lightning-LM | Mapping offline | stopped | 2 s | Hz (wall): LiDAR 72.3 | IMU 1447.1 | LIO 71.0   received 165/3304 | LIO updates 162 | keyframes 6 | points 1347 / matched 1028 | LIO xyz 1.62 0.16 -6.39 m | warnings 0 | errors 0",
+  "scan_end_minus_header_s": [
+    0.09546208381652832,
+    0.10059881210327148
+  ],
+  "lidar_only_same_scan": {
+    "0.075_forward": {
+      "n": 162,
+      "end_offset_m": 0.03321998149424109,
+      "median_m": 0.1595863806413633,
+      "p95_m": 0.21119888512594048,
+      "max_m": 0.21705256286863103
+    },
+    "0.075_reverse": {
+      "n": 162,
+      "end_offset_m": 0.3201934515829388,
+      "median_m": 0.22096246261460722,
+      "p95_m": 0.40595734762852925,
+      "max_m": 0.45582093966793613
+    },
+    "0.12_forward": {
+      "n": 162,
+      "end_offset_m": 0.07388351909248256,
+      "median_m": 0.1878857460868056,
+      "p95_m": 0.275605175019404,
+      "max_m": 0.27908702514547534
+    },
+    "0.12_reverse": {
+      "n": 162,
+      "end_offset_m": 0.42345711470261443,
+      "median_m": 0.32139365370727957,
+      "p95_m": 0.4960494082636339,
+      "max_m": 0.5341467641796427
+    }
+  }
+}

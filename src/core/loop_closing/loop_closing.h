@@ -95,6 +95,7 @@ class LoopClosing {
     std::vector<std::shared_ptr<miao::VertexSE3>> kf_vert_;
     std::vector<std::shared_ptr<miao::EdgeSE3>> edge_loops_;
 
+    bool sparse_corrections_ = false;
     size_t verified_revisit_keyframes_ = 0;
     LoopClosedCallback loop_cb_;
 };

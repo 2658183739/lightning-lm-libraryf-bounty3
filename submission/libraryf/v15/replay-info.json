@@ -1,0 +1,72 @@
+{
+  "imu": {
+    "samples": 213167,
+    "median_dt_ns": 4998875,
+    "max_dt_ns": 115014095,
+    "gaps_over_100ms": 1
+  },
+  "runs": {
+    "ref15": {
+      "peak_rss_kib": 982220,
+      "exit": 0,
+      "config_sha256": "0ac7adda9a058c21fad945f718eabba7c6389ecbf837e98ad242b2a222d15ee0",
+      "input_phase_kept_seen": [],
+      "bridged_s": [],
+      "abnormal_dt": 0
+    },
+    "half15": {
+      "peak_rss_kib": 878476,
+      "exit": 0,
+      "config_sha256": "97eb11da3e8b0d3f05dfb8e4f6e34771688b371df1b9e8feda28dea1160949ae",
+      "input_phase_kept_seen": [],
+      "bridged_s": [],
+      "abnormal_dt": 0
+    },
+    "drop0": {
+      "peak_rss_kib": 754616,
+      "exit": 0,
+      "config_sha256": "a68a813c32bc98e410e26ded892fa773e38e5b3a48e859a2a4dcc7b9a230ebd0",
+      "input_phase_kept_seen": [
+        [
+          0,
+          5549,
+          11098
+        ]
+      ],
+      "bridged_s": [
+        0.115014
+      ],
+      "abnormal_dt": 0
+    },
+    "drop1": {
+      "peak_rss_kib": 789280,
+      "exit": 0,
+      "config_sha256": "a68a813c32bc98e410e26ded892fa773e38e5b3a48e859a2a4dcc7b9a230ebd0",
+      "input_phase_kept_seen": [
+        [
+          1,
+          5549,
+          11098
+        ]
+      ],
+      "bridged_s": [],
+      "abnormal_dt": 0
+    },
+    "stair15": {
+      "peak_rss_kib": 127816,
+      "exit": 0,
+      "config_sha256": "0ac7adda9a058c21fad945f718eabba7c6389ecbf837e98ad242b2a222d15ee0",
+      "input_phase_kept_seen": [],
+      "bridged_s": [],
+      "abnormal_dt": 0
+    },
+    "loc15": {
+      "peak_rss_kib": 1016484,
+      "exit": 0,
+      "config_sha256": "0ac7adda9a058c21fad945f718eabba7c6389ecbf837e98ad242b2a222d15ee0",
+      "input_phase_kept_seen": [],
+      "bridged_s": [],
+      "abnormal_dt": 0
+    }
+  }
+}

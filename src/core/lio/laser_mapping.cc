@@ -4,6 +4,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <map>
+#include <cmath>
+#include <stdexcept>
 
 #include "common/options.h"
 #include "core/lightning_math.hpp"
@@ -97,7 +100,7 @@ bool LaserMapping::LoadParamsFromYAML(const std::string &yaml_file) {
         skip_lidar_num_ = yaml["fasterlio"]["skip_lidar_num"].as<int>();
         enable_skip_lidar_ = skip_lidar_num_ > 0;
         adaptive_input_ = std::getenv("LF_EXPERIMENT_ADAPTIVE_INPUT") && lidar_type == 3;
-        if (adaptive_input_ && skip_lidar_num_ >= 2) {
+        if (adaptive_input_ && (skip_lidar_num_ >= 2 || std::getenv("LF_EXPERIMENT_SPARSE_INPUT"))) {
             // A causal multi-stage gyro filter adds phase lag between sparse corrections.
             p_imu_->SetUseIMUFilter(false);
             p_imu_->SetClockDeskew(true);
@@ -937,6 +940,55 @@ void LaserMapping::ObsModel(NavState &s, ESKF::CustomObservationModel &obs) {
 
 ///////////////////////////  private method /////////////////////////////////////////////////////////////////////
 
+namespace {
+// Interpolation is local to one graph interval (up to 64 pending scans).
+// Find the least expensive chain of *real* poses under a hard tilt bound.
+// Adjacent valid poses are always feasible. No map coordinates are used.
+std::vector<size_t> DetailChain(const std::vector<Keyframe::Ptr> &samples) {
+    constexpr size_t kMaxSpan = 24;
+    constexpr double kMaxTilt = .007;  // rad
+    constexpr double kViewCost = 1.;
+    const size_t n = samples.size();
+    if (n < 3) return {};
+    std::vector<double> cost(n, std::numeric_limits<double>::infinity());
+    std::vector<size_t> previous(n);
+    cost[0] = 0.;
+    for (size_t h = 1; h < n; ++h) {
+        const double t1 = samples[h]->GetState().timestamp_;
+        if (!(t1 > samples[h - 1]->GetState().timestamp_)) return {};
+        const auto r1 = samples[h]->GetLIOPose().so3();
+        for (size_t span = 1; span <= std::min(kMaxSpan, h); ++span) {
+            const size_t l = h - span;
+            double candidate = cost[l] + kViewCost;
+            if (candidate >= cost[h]) continue;
+            const double t0 = samples[l]->GetState().timestamp_;
+            const auto r0 = samples[l]->GetLIOPose().so3();
+            const Vec3d dr = (r0.inverse() * r1).log();
+            for (size_t j = l + 1; j < h; ++j) {
+                const double u = (samples[j]->GetState().timestamp_ - t0) / (t1 - t0);
+                const auto interp = r0 * Sophus::SO3d::exp(u * dr);
+                const auto actual = samples[j]->GetLIOPose().so3();
+                const double err2 = (interp * actual.inverse()).log().head<2>().squaredNorm();
+                if (!(err2 <= kMaxTilt * kMaxTilt)) {
+                    candidate = std::numeric_limits<double>::infinity();
+                    break;
+                }
+                candidate += err2;
+            }
+            if (candidate < cost[h]) {
+                previous[h] = l;
+                cost[h] = candidate;
+            }
+        }
+    }
+    std::vector<size_t> chain;
+    for (size_t j = previous.back(); j > 0; j = previous[j]) chain.push_back(j);
+    std::reverse(chain.begin(), chain.end());
+    return chain;
+}
+}  // namespace
+
+
 // Split only where interpolation misses the measured roll/pitch. Translation
 // and yaw stay unconstrained. No change to loop candidates or solver weights.
 void LaserMapping::SelectDetailScans(const Keyframe::Ptr &next) {
@@ -946,6 +998,15 @@ void LaserMapping::SelectDetailScans(const Keyframe::Ptr &next) {
     samples.insert(samples.end(), pending_scans_.begin(), pending_scans_.end());
     pending_scans_.clear();
     samples.emplace_back(next);
+    if (!near_field_ && std::getenv("LF_EXPERIMENT_COMPACT_DETAIL")) {
+        for (size_t j : DetailChain(samples)) {
+            const auto &view = samples[j];
+            auto cloud = VoxelGrid(view->GetCloud(), .30f);
+            cloud->points.shrink_to_fit();
+            detail_scans_.back().push_back(std::make_shared<Keyframe>(0, cloud, view->GetState()));
+        }
+        return;
+    }
     auto split = [&](auto &self, size_t l, size_t h) -> void {
         if (h <= l + 1) return;
         const double t0 = samples[l]->GetState().timestamp_;
@@ -1011,9 +1072,95 @@ std::vector<Keyframe::Ptr> LaserMapping::ExportKeyframes() {
     return frames;
 }
 
+namespace {
+// Exact voxel boundaries. Stable sorting preserves acquisition order inside
+// each voxel. Only one Z slice needs sorting scratch. No global XYZIT copy.
+class SliceGrid {
+    struct Sample { float x, y, z, intensity; };
+    std::map<float, std::vector<Sample>> slices_;
+    const float inverse_;
+
+    float Cell(float x) const {
+        const float v = std::floor(x * inverse_);
+        if (!std::isfinite(v) || v < -0x1p63f || v >= 0x1p63f)
+            throw std::overflow_error("SliceGrid coordinate out of range");
+        return v;
+    }
+
+   public:
+    explicit SliceGrid(float res) : inverse_(1.f / res) {
+        if (!(res > 0.f) || !std::isfinite(res) || !std::isfinite(inverse_))
+            throw std::invalid_argument("SliceGrid needs a finite positive resolution");
+    }
+    void Add(const PointCloudType &cloud) {
+        size_t rejected = 0;
+        for (const auto &p : cloud) {
+            if (!p.getVector3fMap().allFinite()) {
+                ++rejected;
+                continue;
+            }
+            Cell(p.x);
+            Cell(p.y);
+            slices_[Cell(p.z)].push_back({p.x, p.y, p.z, p.intensity});
+        }
+        if (rejected) LOG(WARNING) << "SliceGrid rejected " << rejected << " non-finite points";
+    }
+
+    void Finish(PointCloudType &out) {
+        size_t total = 0;
+        const auto key = [this](const Sample &p) {
+            return std::make_pair(std::floor(p.y * inverse_), std::floor(p.x * inverse_));
+        };
+        for (auto &[z, row] : slices_) {
+            std::stable_sort(row.begin(), row.end(), [&](const auto &a, const auto &b) {
+                return key(a) < key(b);
+            });
+            size_t written = 0;
+            for (size_t first = 0; first < row.size();) {
+                const auto cell = key(row[first]);
+                Sample sum{};
+                size_t end = first;
+                do {
+                    const auto &p = row[end++];
+                    sum.x += p.x;
+                    sum.y += p.y;
+                    sum.z += p.z;
+                    sum.intensity += p.intensity;
+                } while (end < row.size() && key(row[end]) == cell);
+                const float n = static_cast<float>(end - first);
+                row[written++] = {sum.x / n, sum.y / n, sum.z / n, sum.intensity / n};
+                first = end;
+            }
+            row.resize(written);
+            row.shrink_to_fit();
+            total += written;
+        }
+        out.reserve(total);
+        for (auto &[z, row] : slices_) {
+            for (const auto &s : row) {
+                PointType p{};
+                p.getVector4fMap() << s.x, s.y, s.z, 1.f;
+                p.intensity = s.intensity;
+                p.timestamp = 0;
+                out.push_back(p);
+            }
+        }
+        slices_.clear();
+    }
+};
+}  // namespace
+
+
 CloudPtr LaserMapping::GetGlobalMap(bool use_lio_pose, bool use_voxel, float res,
                                      const std::vector<Keyframe::Ptr> *frames) {
     CloudPtr global_map(new PointCloudType);
+    const bool sliced = frames && adaptive_input_ && !near_field_ && use_voxel &&
+                        std::getenv("LF_EXPERIMENT_COMPACT_DETAIL");
+    SliceGrid grid(sliced ? res : 1.f);
+    const auto collect = [&](const PointCloudType &cloud) {
+        if (sliced) grid.Add(cloud);
+        else *global_map += cloud;
+    };
 
     for (const auto &kf : (frames ? *frames : all_keyframes_)) {
         CloudPtr cloud = kf->GetCloud();
@@ -1035,7 +1182,7 @@ CloudPtr LaserMapping::GetGlobalMap(bool use_lio_pose, bool use_voxel, float res
             pcl::transformPointCloud(*cloud_filter, *cloud_trans, kf->GetOptPose().matrix());
         }
 
-        *global_map += *cloud_trans;
+        collect(*cloud_trans);
 
         LOG(INFO) << "kf " << kf->GetID() << ", pose: " << kf->GetOptPose().translation().transpose();
     }
@@ -1045,11 +1192,14 @@ CloudPtr LaserMapping::GetGlobalMap(bool use_lio_pose, bool use_voxel, float res
         for (const auto &entry : recovered_map_) {
             PointCloudType transformed;
             pcl::transformPointCloud(*entry.second, transformed, entry.first->GetOptPose().matrix());
-            *global_map += transformed;
+            collect(transformed);
         }
     }
     CloudPtr global_map_filtered(new PointCloudType);
-    if (use_voxel) {
+    if (sliced) {
+        grid.Finish(*global_map_filtered);
+        LOG(INFO) << "Map export: compact views and slice grid";
+    } else if (use_voxel) {
         global_map_filtered = VoxelGrid(global_map, res);
     } else {
         global_map_filtered = global_map;

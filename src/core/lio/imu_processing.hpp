@@ -233,7 +233,13 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
         acc = acc_avr;
         gyro = angvel_avr;
 
-        if (dt > 0.1) {
+        // Keep the original error path for unbounded or invalid gaps. Only bridge a
+        // short, fully bracketed interval after IMU filtering, without fabricating
+        // packets or feeding estimates back into the filter.
+        const bool bridge = dt > 0.1 && dt <= 0.2 && head->timestamp >= integration_start &&
+                            std::getenv("LF_EXPERIMENT_BOUNDED_IMU_GAP") &&
+                            gyro.allFinite() && acc.allFinite() && mean_acc_.norm() > 1e-6;
+        if (dt > 0.1 && !bridge) {
             LOG(ERROR) << "get abnormal dt: " << dt;
             kf_state.SetTime((*it_imu)->timestamp);
             break;
@@ -243,7 +249,22 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
         Q_.block<3, 3>(3, 3).diagonal() = cov_acc_;
         Q_.block<3, 3>(6, 6).diagonal() = cov_bias_gyr_;
         Q_.block<3, 3>(9, 9).diagonal() = cov_bias_acc_;
-        kf_state.Predict(dt, Q_, gyro, acc);
+        if (bridge) {
+            const int steps = static_cast<int>(std::ceil(dt / 0.01));
+            LOG(WARNING) << "Bridging bounded IMU gap: " << dt << " s, substeps=" << steps;
+            // Predict injects dt^2 * Q. Keep that first-order noise budget across
+            // substeps, since the interpolated inputs are not independent samples.
+            const ESKF::ProcessNoiseType gap_noise = Q_ * steps;
+            for (int k = 0; k < steps; ++k) {
+                const double u = (k + 0.5) / steps;
+                gyro = (1.0 - u) * head->angular_velocity + u * tail->angular_velocity;
+                acc = ((1.0 - u) * head->linear_acceleration + u * tail->linear_acceleration) *
+                      (G_m_s2 / mean_acc_.norm());
+                kf_state.Predict(dt / steps, gap_noise, gyro, acc);
+            }
+        } else {
+            kf_state.Predict(dt, Q_, gyro, acc);
+        }
 
         // LOG(INFO) << "gyro: " << gyro.transpose() << ", dt: " << dt;
 

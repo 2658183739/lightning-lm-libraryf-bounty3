@@ -1,0 +1,43 @@
+{
+  "raw_headers": 11098,
+  "raw_reversals": 191,
+  "worst_reversal_ms": 9.893655776977539,
+  "loop_back_errors": 0,
+  "nonincreasing_odom": 0,
+  "buffered": 1,
+  "checked": 1,
+  "accepted": 1,
+  "fused_scans": [
+    1
+  ],
+  "rejected_or_unbracketed": 0,
+  "guarded_intervals": 0,
+  "preprocessed": 12991,
+  "fresh": 12964,
+  "tested": 5368,
+  "supported_accepted": 3476,
+  "max_bracket_s": 0.262968,
+  "first_odom_s": 1722373472.589884,
+  "last_odom_s": 1722374581.403104,
+  "min_dt_s": 0.07094502449035645,
+  "odom_updates": 5544,
+  "end_xyz_m": [
+    -44.19273619889693,
+    -221.2081982578206,
+    3.241995842539196
+  ],
+  "end_norm_m": 225.60269379211678,
+  "path_m": 1405.5277605352376,
+  "max_step_m": 0.5343756950743832,
+  "peak_step_speed_m_s": 2.6722268969237155,
+  "min_support": 346,
+  "median_support": 875.5,
+  "near_field": false,
+  "export_counts": [
+    [
+      "692",
+      "2384"
+    ]
+  ],
+  "final_console": "Lightning-LM | Mapping offline | stopped | 160 s | Hz (wall): LiDAR 0.0 | IMU 0.0 | LIO 0.0   received 5549/213167 | LIO updates 5544 | keyframes 692 | points 1687 / matched 1585 | LIO xyz -44.19 -221.21 3.24 m | warnings 1 | errors 0 | WARNING: Bridging bounded IMU gap: 0.115014 s, substeps=12"
+}

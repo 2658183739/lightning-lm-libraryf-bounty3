@@ -5,6 +5,7 @@
 #include "core/loop_closing/loop_closing.h"
 #include "core/loop_closing/revisit_geometry.h"
 #include <chrono>
+#include <cstdlib>
 #include "common/keyframe.h"
 #include "common/loop_candidate.h"
 #include "utils/pointcloud_utils.h"
@@ -49,8 +50,10 @@ void LoopClosing::Init(const std::string yaml_path) {
         YAML_IO yaml(yaml_path);
 
         options_.loop_kf_gap_ = yaml.GetValue<int>("loop_closing", "loop_kf_gap");
-        options_.loop_retry_kf_gap_ =
-            YAML::LoadFile(yaml_path)["loop_closing"]["loop_retry_kf_gap"].as<int>(5);
+        const auto config_yaml = YAML::LoadFile(yaml_path);
+        sparse_corrections_ = std::getenv("LF_EXPERIMENT_SPARSE_INPUT") ||
+                              (config_yaml["fasterlio"] && config_yaml["fasterlio"]["skip_lidar_num"].as<int>(1) >= 2);
+        options_.loop_retry_kf_gap_ = config_yaml["loop_closing"]["loop_retry_kf_gap"].as<int>(5);
         if (options_.loop_retry_kf_gap_ < 1) throw std::invalid_argument("loop_retry_kf_gap must be positive");
         options_.min_id_interval_ = yaml.GetValue<int>("loop_closing", "min_id_interval");
         options_.closest_id_th_ = yaml.GetValue<int>("loop_closing", "closest_id_th");

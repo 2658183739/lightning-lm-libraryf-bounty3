@@ -12,7 +12,9 @@ bash reproduce.sh localize SRC BUILD DB3 MAPPING_RUN NEW_RUN
 bash reproduce.sh measure DB3 BASELINE_RUN CANDIDATE_RUN NEW_RESULTS
 bash reproduce.sh verify-bag DB3
 
+Set LIBRARYF_V15=1 for compact detail views with sliced map export and source-plane headings (includes v1.4).
 Set LIBRARYF_V14=1 for adaptive input and map detail (includes v1.3).
+Set LIBRARYF_INPUT_PHASE=0 or 1 to keep even or odd M20 scans before SLAM (offline only).
 Set LIBRARYF_HALF_RATE=1 for the offline every-second-update stress test.
 Set LIBRARYF_V13=1 for confidence-weighted candidate mapping and guarded
 tracking refinement on localize. The default remains the released v1.
@@ -111,6 +113,10 @@ if [[ $command == offline && $5 != baseline && $5 != candidate ]]; then
     usage >&2
     exit 2
 fi
+if [[ ${LIBRARYF_V15:-0} == 1 && ( $command != offline || $5 == candidate ) ]]; then
+    export LIBRARYF_V14=1 LF_EXPERIMENT_COMPACT_DETAIL=1 LF_EXPERIMENT_SOURCE_HEADING=1
+    export LF_EXPERIMENT_BOUNDED_IMU_GAP=1
+fi
 if [[ ${LIBRARYF_V14:-0} == 1 && ( $command != offline || $5 == candidate ) ]]; then
     export LIBRARYF_V13=1 LF_EXPERIMENT_ADAPTIVE_INPUT=1
 fi
@@ -121,6 +127,15 @@ if [[ $command == online || ( $command == offline && $5 == candidate ) ]]; then
     if [[ ${LIBRARYF_V13:-0} == 1 ]]; then export LF_EXPERIMENT_PLANE_CONFIDENCE=1; fi
 fi
 
+input_args=()
+if [[ -n ${LIBRARYF_INPUT_PHASE:-} ]]; then
+    if [[ $command != offline || ${LIBRARYF_HALF_RATE:-0} != 0 || ! $LIBRARYF_INPUT_PHASE =~ ^[01]$ ]]; then
+        echo "Choose input phase 0 or 1 for offline mapping without HALF_RATE" >&2
+        exit 2
+    fi
+    input_args+=(--lidar_phase="$LIBRARYF_INPUT_PHASE")
+    if [[ $5 == candidate && ${LIBRARYF_V15:-0} == 1 ]]; then export LF_EXPERIMENT_SPARSE_INPUT=1; fi
+fi
 bag=$(realpath -e -- "$3")
 destination=$4
 if [[ $command == localize ]]; then
@@ -134,6 +149,10 @@ run=$PWD
 config="$run/m20_pro.yaml"
 sed -E 's/^(  (with_ui|optimize_on_every_keyframe):) true/\1 false/' \
     "$src/config/m20_pro.yaml" > "$config"
+# Same sampling budget for either phase of the sparse-input test.
+if [[ ${LF_EXPERIMENT_SPARSE_INPUT:-0} == 1 ]]; then
+    sed -i -E 's/^(  (filter_size_scan|filter_size_map):) 0\.5$/\1 0.425/' "$config"
+fi
 if [[ $command == offline && ${LIBRARYF_HALF_RATE:-0} == 1 ]]; then
     sed -i -E 's/^(  skip_lidar_num:) 0/\1 2/' "$config"
     grep -q '^  skip_lidar_num: 2$' "$config"
@@ -143,6 +162,7 @@ if [[ $command == online ]]; then
 fi
 {
     sha256sum "$config"
+    if [[ -n ${LIBRARYF_INPUT_PHASE:-} ]]; then echo "LIBRARYF_INPUT_PHASE=$LIBRARYF_INPUT_PHASE"; fi
     (env | LC_ALL=C sort | grep '^LF_EXPERIMENT_' || true)
 } > run-config.txt
 
@@ -152,7 +172,7 @@ case "$command" in
         exe="$src/bin/run_slam_offline"
         status=0
         /usr/bin/time -v -o timing.txt "$exe" --config "$config" \
-            --input_bag "$bag" --map_path "$run/map/" > console.log 2>&1 || status=$?
+            --input_bag "$bag" --map_path "$run/map/" "${input_args[@]}" > console.log 2>&1 || status=$?
         printf '%s\n' "$status" > exit-code.txt
         [[ $status == 0 ]] || exit "$status"
         sha256sum map/global.pcd map/places.bin > map-sha256.txt
