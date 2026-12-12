@@ -11,6 +11,9 @@
 #include "common/options.h"
 #include "core/lightning_math.hpp"
 #include "laser_mapping.h"
+#include "structure_grid.h"
+#include <pcl/io/pcd_io.h>
+#include <stdexcept>
 #include "core/lio/imu_processing.hpp"
 #include "ui/pangolin_window.h"
 #include "wrapper/ros_utils.h"
@@ -1022,7 +1025,22 @@ void LaserMapping::SelectDetailScans(const Keyframe::Ptr &next) {
                 if (cloud->empty()) continue;
             }
             cloud->points.shrink_to_fit();
-            detail_scans_.back().push_back(std::make_shared<Keyframe>(0, cloud, view->GetState()));
+            auto state = view->GetState();
+            // Adjacent sweeps share high-frequency roll/pitch jitter. Only the
+            // supplemental view gets a limited two-sample estimate. Preserve
+            // the original clock, odometry, translation and all graph anchors.
+            if (bounded && std::getenv("LF_EXPERIMENT_DETAIL_TILT")) {
+                const auto newer = samples[j + 1]->GetState();
+                const double dt = newer.timestamp_ - state.timestamp_;
+                if (dt > 0. && dt <= .16) {
+                    Vec3d step = (newer.rot_ * state.rot_.inverse()).log();
+                    step.z() = 0.;
+                    step *= .5;
+                    if (step.norm() > .02) step *= .02 / step.norm();
+                    state.rot_ = SO3::exp(step) * state.rot_;
+                }
+            }
+            detail_scans_.back().push_back(std::make_shared<Keyframe>(0, cloud, state));
         }
         return;
     }
@@ -1217,6 +1235,22 @@ CloudPtr LaserMapping::GetGlobalMap(bool use_lio_pose, bool use_voxel, float res
     CloudPtr global_map_filtered(new PointCloudType);
     if (sliced) {
         grid.Finish(*global_map_filtered);
+        if (const char* dense = std::getenv("LF_EXPERIMENT_STRUCTURE")) {
+            if (skip_lidar_num_ < 2 && !std::getenv("LF_EXPERIMENT_SPARSE_INPUT") &&
+                !use_lio_pose && !global_map_filtered->empty()) {
+                global_map_filtered->height = 1;
+                global_map_filtered->width = global_map_filtered->size();
+                global_map_filtered->is_dense = false;
+                if (pcl::io::savePCDFileBinaryCompressed(dense, *global_map_filtered) < 0) {
+                    throw std::runtime_error("Cannot save dense map");
+                }
+                std::vector<Vec3d> path;
+                for (const auto& kf : all_keyframes_) path.push_back(kf->GetOptPose().translation());
+                const auto before = global_map_filtered->size();
+                structure::Compact(*global_map_filtered, path);
+                LOG(INFO) << "Structure export: " << before << " -> " << global_map_filtered->size();
+            }
+        }
         LOG(INFO) << "Map export: compact views and slice grid";
     } else if (use_voxel) {
         global_map_filtered = VoxelGrid(global_map, res);

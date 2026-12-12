@@ -1,5 +1,38 @@
 # Lightning-LM · LibraryF 赛道三
 
+## v1.8.0 · LibraryF 弯道、墙面与定位
+
+[实验说明与复现](submission/libraryf/v18/README.md) · [全部 106 项](submission/libraryf/v18/comparison.md) · [逐对结果](submission/libraryf/v18/head-to-head.json) · [保留的 v1.7.0](https://github.com/2658183739/lightning-lm-libraryf-bounty3/tree/v1.7.0)
+
+在同一份 LibraryF 录包上，按 v1.7 已公布的 106 项统计比较，**本版 106 项均低于 PR #6 的本地复跑值**，包括此前落后的 −1.5 秒低处窗口和东西墙。与 v1.7 相比，88 项改善、4 项持平、14 项回退。下表各项越低越好。
+
+| 指标 | PR #6 | v1.7 | v1.8 |
+|---|---:|---:|---:|
+| 弯道回访高差 P90 | 13.00 cm | 10.23 cm | **9.70 cm** |
+| 弯道回访高差 P95 | 18.30 cm | 14.10 cm | **13.40 cm** |
+| 高差超过 20 cm 的格观测 | 675 | 405 | **358** |
+| −1.5 秒窗口低处 P90 | 7.16 cm | 7.56 cm | **6.94 cm** |
+| 固定原始点最大墙面角偏差 | 0.695° | 0.492° | **0.146°** |
+| 导出地图最大墙面角偏差 | 0.870° | **0.576°** | 0.577° |
+| 导出地图西墙 RMS | 33.14 cm | 64.47 cm | **26.60 cm** |
+| 导出地图东墙 RMS | 24.61 cm | 45.20 cm | **19.23 cm** |
+
+跨关键帧追踪大尺度墙面，限制补充扫描的倾角更新。运行时同时导出完整点云与定位地图，定位地图优先保留近地几何及跨高度的连续结构。定位急转时结合实测运动和配准分歧约束异常修正。
+
+**如何解读**　106 项包含 90 项弯道统计、8 项相同原始点的几何统计及 8 项定位地图几何统计。定位地图保留 78.81% 的点和全部 74,581 个已占用的 1 米体素。换成完整点云复核为 **104/106**，东西墙 RMS 仍高于对照。100 对回访中有 66 对的全点 P90 更低。多个窗口共用数据，且参数在同一路线上筛选过，不能推断官方排名或未知场景表现。
+
+```bash
+# 无需 ROS，复核公开数据和核验程序
+python3 -B submission/libraryf/v18/verify.py
+python3 -B submission/libraryf/v18/test_verify.py
+
+# ROS 2 Humble 环境，指定尚不存在的工作目录，楼梯包可选
+bash submission/libraryf/v18/run.sh /data/libraryf_0.db3 /tmp/libraryf-18 /data/m20-front-stairs_0.db3
+```
+
+<details>
+<summary>历史版本与原始参赛说明</summary>
+
 ## v1.7.0 · 弯道回访与定位跟踪
 
 [复现与完整结果](submission/libraryf/v17/README.md) · [106 项明细](submission/libraryf/v17/comparison.md) · [逐对数据](submission/libraryf/v17/head-to-head.json) · [保留的 v1.6.0](https://github.com/2658183739/lightning-lm-libraryf-bounty3/tree/v1.6.0)
@@ -136,6 +169,8 @@ bash submission/libraryf/v14/run.sh /data/libraryf_0.db3 /tmp/libraryf-14
 其余设备、构建和部署流程见下方上游 Lightning-LM 使用手册。许可见 [LICENSE.txt](LICENSE.txt)。
 
 ---
+
+</details>
 
 ## Lightning-LM
 

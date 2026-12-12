@@ -18,6 +18,7 @@ Set LIBRARYF_V15=1 for compact detail views with sliced map export and source-pl
 Set LIBRARYF_V14=1 for adaptive input and map detail (includes v1.3).
 Set LIBRARYF_INPUT_PHASE=0 or 1 to keep even or odd M20 scans before SLAM (offline only).
 Set LIBRARYF_HALF_RATE=1 for the offline every-second-update stress test.
+Set LIBRARYF_V18=1 for facade refinement, detail tilt and two map resolutions.
 Set LIBRARYF_V13=1 for confidence-weighted candidate mapping and guarded
 tracking refinement on localize. The default remains the released v1.
 EOF
@@ -115,6 +116,10 @@ if [[ $command == offline && $5 != baseline && $5 != candidate ]]; then
     usage >&2
     exit 2
 fi
+if [[ ${LIBRARYF_V18:-0} == 1 && ( $command != offline || $5 == candidate ) ]]; then
+    export LIBRARYF_V17=1 LF_EXPERIMENT_FACADE_TRACKS=1 LF_EXPERIMENT_DETAIL_TILT=1
+    if [[ $command == localize ]]; then export LF_EXPERIMENT_TRACKING_CONTINUITY=1; fi
+fi
 if [[ ${LIBRARYF_V17:-0} == 1 && ( $command != offline || $5 == candidate ) ]]; then
     export LIBRARYF_V16=1 LF_EXPERIMENT_UPRIGHT_WALL=1 LF_EXPERIMENT_TRACKING_TRUST=1
 fi
@@ -154,6 +159,9 @@ fi
 mkdir -- "$destination"
 cd -- "$destination"
 run=$PWD
+if [[ $command == offline && ${LIBRARYF_V18:-0} == 1 && $5 == candidate ]]; then
+    export LF_EXPERIMENT_STRUCTURE="$run/dense.pcd"
+fi
 config="$run/m20_pro.yaml"
 sed -E 's/^(  (with_ui|optimize_on_every_keyframe):) true/\1 false/' \
     "$src/config/m20_pro.yaml" > "$config"

@@ -1,5 +1,13 @@
 # Lightning-LM 开源悬赏 3 · LibraryF 复现说明
 
+## v1.8.0 复现实验
+
+建议从 [v1.8.0 操作说明](v18/README.md) 开始，使用 `bash submission/libraryf/v18/run.sh` 和说明中的录包、工作目录参数。单独调用 `reproduce.sh` 时设置 `LIBRARYF_V18=1`。原申请版和旧版开关均保留。
+
+仅核对[固定的 106 项](v18/comparison.md)可运行 `python3 -B submission/libraryf/v18/verify.py`。脚本同时给出定位地图 106/106 和完整点云 104/106 的对照，后者在东西墙 RMS 上仍落后。两者共用同一份回放轨迹。
+
+## 原申请版
+
 这是 LibraryF 建图修正的源代码配套材料。目标是让官方能够从同一原始包重建上游基线与申请版，复核屋顶几何和上方回访段的层叠情况。对照使用[赛道三原帖](https://developer.deeprobotics.cn/community/t/3-15-000-libraryf/338)链接的 [Lightning-LM 上游](https://github.com/DeepRoboticsLab/lightning-lm-deep-robotics)，锁定提交 `9eb9f9381ca5aea8d3d0008a3ca94e6265c9ecbf`。
 
 ## 方案和代码入口

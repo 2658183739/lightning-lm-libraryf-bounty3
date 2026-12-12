@@ -1,5 +1,6 @@
 #include "core/loop_closing/loop_closing.h"
 
+#include "facade_tracks.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -378,7 +379,7 @@ class WallTiltEdge : public miao::BaseUnaryEdge<1, double, miao::VertexSE3> {
     Vec3d normal_;
 };
 
-void AddWallHeadingEdges(miao::Optimizer& graph, const Vertices& vertices, const std::vector<double>& traveled,
+double AddWallHeadingEdges(miao::Optimizer& graph, const Vertices& vertices, const std::vector<double>& traveled,
                          const std::vector<WallHeading>& walls, bool upright) {
     constexpr double kRegionSpan = 12.0;
     std::map<size_t, Vec2d> votes;
@@ -392,7 +393,7 @@ void AddWallHeadingEdges(miao::Optimizer& graph, const Vertices& vertices, const
         const double strength = vote.norm();
         if (strength > 1e-9) consensus += vote / strength;
     }
-    if (votes.size() < 6 || consensus.norm() < 0.45 * votes.size()) return;
+    if (votes.size() < 6 || consensus.norm() < 0.45 * votes.size()) return std::numeric_limits<double>::quiet_NaN();
     double heading = std::atan2(consensus.y(), consensus.x()) / 4.0;
     std::array<double, 2> family_weight{};
     std::map<size_t, double> supported_regions;
@@ -407,7 +408,7 @@ void AddWallHeadingEdges(miao::Optimizer& graph, const Vertices& vertices, const
         offset += wall.weight * difference;
     }
     if (supported_regions.size() < 6 || std::min(family_weight[0], family_weight[1]) <
-                                           0.12 * (family_weight[0] + family_weight[1])) return;
+                                           0.12 * (family_weight[0] + family_weight[1])) return std::numeric_limits<double>::quiet_NaN();
     heading += offset / (family_weight[0] + family_weight[1]);
     size_t edges = 0;
     for (const auto& wall : walls) {
@@ -435,6 +436,7 @@ void AddWallHeadingEdges(miao::Optimizer& graph, const Vertices& vertices, const
     }
     LOG(INFO) << "wall heading: angle=" << heading << " supported_regions=" << supported_regions.size()
               << " family_weight=" << family_weight[0] << "," << family_weight[1] << " edges=" << edges;
+    return heading;
 }
 
 }  // namespace
@@ -683,10 +685,14 @@ void LoopClosing::FinalizeVerifiedRevisits() {
             vertices[i]->SetEstimate(estimate);
         }
     } else {
-        if (wall_heading) AddWallHeadingEdges(*graph, vertices, traveled, wall_observations, upright);
+        double heading = std::numeric_limits<double>::quiet_NaN();
+        if (wall_heading) heading = AddWallHeadingEdges(*graph, vertices, traveled, wall_observations, upright);
         graph->InitializeOptimization();
         graph->SetVerbose(false);
         if (graph->Optimize(12) < 0) return;
+        if (upright && std::getenv("LF_EXPERIMENT_FACADE_TRACKS")) {
+            facade::Refine(all_keyframes_, vertices, heading);
+        }
     }
     std::vector<Vec6d> updates;
     double max_translation = 0.0;

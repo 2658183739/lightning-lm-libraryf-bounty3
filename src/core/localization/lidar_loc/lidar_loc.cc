@@ -86,7 +86,7 @@ bool PreferFineGeometry(const pcl::KdTreeFLANN<PointType>& tree, const CloudPtr&
 
 // Fit small corrections around the live odometry prediction, never a saved pose.
 bool RefineTracking(const pcl::KdTreeFLANN<PointType>& tree, const CloudPtr& cloud,
-                    const SE3& prediction, SE3& result) {
+                    const SE3& prediction, SE3& result, bool rapid_turn) {
     using V6 = Eigen::Matrix<double, 6, 1>;
     using H6 = Eigen::Matrix<double, 6, 6>;
     const auto target = tree.getInputCloud();
@@ -100,6 +100,12 @@ bool RefineTracking(const pcl::KdTreeFLANN<PointType>& tree, const CloudPtr& clo
     const char* trust = std::getenv("LF_EXPERIMENT_TRACKING_TRUST");
     const bool regularize = trust && std::string(trust) == "1";
     if (regularize) prior *= 2.;
+    // During a rapid turn, stabilize the point fit with the latest LO increment.
+    // A persistent disagreement in ordinary motion must remain observable.
+    if (rapid_turn) {
+        prior.head<3>() *= 2.;
+        prior.tail<3>() *= 12.;
+    }
     const double scale2 = regularize ? .12 * .12 : .09 * .09;
     SE3 pose = prediction;
     std::vector<int> indices(1);
@@ -805,19 +811,24 @@ void LidarLoc::Align(const CloudPtr& input, double scan_end_time) {
         last_lo_pose_set_ && current_lo_pose_set_ && !options_.force_2d_) {
         UL lock(match_mutex_);
         SE3 refined = current_pose_esti;
-        if (tracking_tree_ && RefineTracking(*tracking_tree_, input, guess_from_lo, refined)) {
+        const char* continuity = std::getenv("LF_EXPERIMENT_TRACKING_CONTINUITY");
+        const double elapsed = current_timestamp_ - last_timestamp_;
+        const bool rapid_turn = continuity && std::string(continuity) == "1" && lo_reliable_ &&
+                                match_fail_count_ == 0 && elapsed > 0. && elapsed <= .35 &&
+                                (last_lo_pose_.so3().inverse() * current_lo_pose_.so3()).log().norm() > .07 &&
+                                (guess_from_lo.so3().inverse() * current_pose_esti.so3()).log().norm() > .04;
+        if (tracking_tree_ && RefineTracking(*tracking_tree_, input, guess_from_lo, refined, rapid_turn)) {
             const double support = TrackingScore(*pcl_ndt_, input, refined);
             constexpr double margin = 0.60;
             const char* arbitrate = std::getenv("LF_EXPERIMENT_TRACKING_SUPPORT");
-            const double dt = current_timestamp_ - last_timestamp_;
             const double turn = (guess_from_lo.so3().inverse() * current_pose_esti.so3()).log().norm();
-            const bool stable_prior = lo_reliable_ && match_fail_count_ == 0 && dt > 0. && dt <= .35 &&
+            const bool stable_prior = lo_reliable_ && match_fail_count_ == 0 && elapsed > 0. && elapsed <= .35 &&
                                       turn > .04 && turn < .35 &&
                                       (guess_from_lo.translation() - current_pose_esti.translation()).norm() < .6 &&
                                       (guess_from_lo.translation() - refined.translation()).norm() < .10 &&
                                       (guess_from_lo.so3().inverse() * refined.so3()).log().norm() < .015;
             if (std::isfinite(support) && support >= options_.min_tracking_confidence_ &&
-                (support + margin >= fitness_score ||
+                (support + margin >= fitness_score || (rapid_turn && stable_prior) ||
                  (arbitrate && std::string(arbitrate) == "1" &&
                   PreferFineGeometry(*tracking_tree_, input, current_pose_esti, refined, stable_prior)))) {
                 if (support + margin < fitness_score) LOG(INFO) << "Tracking geometry arbitration: " << support;
