@@ -213,7 +213,8 @@ bool SlamSystem::SaveMap(const std::string& path) {
     }
     if (lc_) lc_->FinalizeVerifiedRevisits();
     // auto global_map_no_loop = lio_->GetGlobalMap(true);
-    auto global_map = lio_->GetGlobalMap(!options_.with_loop_closing_);
+    const auto frames = lio_->ExportKeyframes();
+    auto global_map = lio_->GetGlobalMap(!options_.with_loop_closing_, true, 0.1, &frames);
     if (!global_map || global_map->empty()) return false;
     // auto global_map_raw = lio_->GetGlobalMap(!options_.with_loop_closing_, false, 0.1);
 
@@ -225,7 +226,7 @@ bool SlamSystem::SaveMap(const std::string& path) {
     tm.ConvertFromFullPCD(global_map, start_pose, save_path);
 
     if (pcl::io::savePCDFileBinaryCompressed(save_path + "/global.pcd", *global_map) < 0) return false;
-    if (!loc::GlobalLocalization::SaveIndex(save_path, lio_->GetAllKeyframes(), options_.with_loop_closing_)) {
+    if (!loc::GlobalLocalization::SaveIndex(save_path, frames, options_.with_loop_closing_)) {
         LOG(WARNING) << "Map saved without a global initialization index; use a manual initial pose";
     }
     // pcl::io::savePCDFileBinaryCompressed(save_path + "/global_no_loop.pcd", *global_map_no_loop);

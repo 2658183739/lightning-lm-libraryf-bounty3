@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <cstdlib>
+#include <type_traits>
 #include <execution>
 
 #include <pcl/common/transforms.h>
@@ -19,6 +21,91 @@
 #include "utils/pointcloud_utils.h"
 
 namespace lightning::loc {
+
+namespace {
+// Evaluate a candidate on the same seven NDT cells used by the tracker.
+template <class Ndt>
+double TrackingScore(Ndt& ndt, const CloudPtr& cloud, const SE3& pose) {
+    auto& grid = ndt.getTargetGrid();
+    const double outliers = ndt.getOulierRatio();
+    const double c1 = 10. * (1. - outliers), c2 = outliers / std::pow(ndt.getResolution(), 3);
+    const double d3 = -std::log(c2), d1 = -std::log(c1 + c2) - d3;
+    const double d2 = -2. * std::log((-std::log(c1 * std::exp(-.5) + c2) - d3) / d1);
+    std::vector<typename std::decay_t<decltype(grid)>::LeafConstPtr> leaves;
+    double score = 0.;
+    for (const auto& p : cloud->points) {
+        const Vec3d v(p.x, p.y, p.z);
+        if (!v.allFinite()) continue;
+        const Vec3d q = pose * v;
+        PointType query{};
+        query.x = q.x();
+        query.y = q.y();
+        query.z = q.z();
+        grid.getNeighborhoodAtPoint7(query, leaves);
+        for (auto leaf : leaves) {
+            const Vec3d diff = q - leaf->mean_;
+            const double w = std::exp(-.5 * d2 * diff.dot(leaf->icov_ * diff));
+            if (d2 * w >= 0 && d2 * w <= 1) score -= d1 * w;
+        }
+    }
+    return cloud->empty() ? 0. : score / cloud->size();
+}
+
+// Use geometry that is too sparse to form a well-conditioned NDT cell.
+// Fit small corrections around the live odometry prediction, never a saved pose.
+bool RefineTracking(const pcl::KdTreeFLANN<PointType>& tree, const CloudPtr& cloud,
+                    const SE3& prediction, SE3& result) {
+    using V6 = Eigen::Matrix<double, 6, 1>;
+    using H6 = Eigen::Matrix<double, 6, 6>;
+    const auto target = tree.getInputCloud();
+    if (!target || target->empty() || !prediction.matrix().allFinite()) return false;
+    // Translation and rotation regularization, in the sensor-centred frame.
+    V6 prior;
+    prior << 30., 30., 30., 900., 900., 900.;
+    constexpr double scale2 = 0.09 * 0.09;
+    SE3 pose = prediction;
+    std::vector<int> indices(1);
+    std::vector<float> distances(1);
+    for (int step = 0; step < 8; ++step) {
+        H6 H = H6::Zero();
+        V6 b = V6::Zero();
+        int support = 0;
+        const Eigen::Matrix3d R = pose.so3().matrix();
+        for (const auto& p : cloud->points) {
+            const Vec3d v(p.x, p.y, p.z);
+            if (!v.allFinite() || v.squaredNorm() > 35. * 35.) continue;
+            const Vec3d r = R * v;
+            const Vec3d q = pose.translation() + r;
+            PointType query{};
+            query.x = q.x();
+            query.y = q.y();
+            query.z = q.z();
+            if (!tree.nearestKSearch(query, 1, indices, distances) || distances[0] > .25 * .25) continue;
+            const auto& match = target->points[indices[0]];
+            const Vec3d error = q - Vec3d(match.x, match.y, match.z);
+            const double w = 1. / (1. + error.squaredNorm() / scale2);
+            const Eigen::Matrix3d cross = SO3::hat(r);
+            H.topLeftCorner<3, 3>().diagonal().array() += w;
+            H.bottomLeftCorner<3, 3>() += w * cross;
+            H.bottomRightCorner<3, 3>().noalias() += w * (cross * cross.transpose());
+            b.head<3>() += w * error;
+            b.tail<3>() += w * r.cross(error);
+            ++support;
+        }
+        if (support < 40) return false;
+        V6 offset;
+        offset << pose.translation() - prediction.translation(), (pose.so3() * prediction.so3().inverse()).log();
+        H.diagonal() += prior;
+        b += prior.cwiseProduct(offset);
+        const V6 dx = -H.ldlt().solve(b);
+        if (!dx.allFinite() || dx.head<3>().norm() > .2 || dx.tail<3>().norm() > .05) return false;
+        pose = SE3(SO3::exp(dx.tail<3>()) * pose.so3(), pose.translation() + dx.head<3>());
+        if (dx.head<3>().norm() < .001 && dx.tail<3>().norm() < .0002) break;
+    }
+    result = pose;
+    return true;
+}
+}  // namespace
 
 LidarLoc::LidarLoc(LidarLoc::Options options) : options_(options) {
     pcl_ndt_.reset(new NDTType());
@@ -399,6 +486,15 @@ bool LidarLoc::UpdateGlobalMap() {
 
     UL lock(match_mutex_);
     pcl_ndt_ = ndt;
+    const char* refine = std::getenv("LF_EXPERIMENT_TRACKING_POINTS");
+    if (refine && std::string(refine) == "1") {
+        const auto cloud = map_->GetAllMap();
+        tracking_tree_.reset();
+        if (cloud && !cloud->empty()) {
+            tracking_tree_.reset(new pcl::KdTreeFLANN<PointType>());
+            tracking_tree_->setInputCloud(cloud);
+        }
+    }
 
     {
         NDTType::Ptr ndt_rough(new NDTType());
@@ -656,11 +752,31 @@ void LidarLoc::Align(const CloudPtr& input, double scan_end_time) {
         }
     }
 
+    bool dr_fallback = false;
     /// NOTE 如果LO, DR出发点和收敛点不同，但分值相近，说明场景可能处在退化状态，此时使用DR预测的Pose
     if (try_dr && (res_of_lo.translation() - res_of_dr.translation()).head<2>().norm() > 0.2 &&
         fabs(score_lo - score_dr) < 0.2 && score_lo < 1.2) {
         LOG(WARNING) << "判定激光定位进入退化状态，现在会使用DR递推pose而不是激光定位位置";
+        dr_fallback = true;
         current_pose_esti = guess_from_dr;
+    }
+
+    // Tracking only. Keep global initialization, NDT validity and DR recovery intact.
+    const char* refine = std::getenv("LF_EXPERIMENT_TRACKING_POINTS");
+    if (refine && std::string(refine) == "1" && !dr_fallback && loc_success_lo &&
+        last_lo_pose_set_ && current_lo_pose_set_ && !options_.force_2d_) {
+        UL lock(match_mutex_);
+        SE3 refined = current_pose_esti;
+        if (tracking_tree_ && RefineTracking(*tracking_tree_, input, guess_from_lo, refined)) {
+            const double support = TrackingScore(*pcl_ndt_, input, refined);
+            constexpr double margin = 0.60;
+            if (std::isfinite(support) && support >= options_.min_tracking_confidence_ &&
+                support + margin >= fitness_score) {
+                current_pose_esti = refined;
+                fitness_score = support;
+                LOG(INFO) << "Tracking refinement accepted: " << support;
+            }
+        }
     }
 
     if (options_.force_2d_) {

@@ -11,6 +11,11 @@ bash reproduce.sh online SRC BUILD BAG_DIR NEW_RUN
 bash reproduce.sh localize SRC BUILD DB3 MAPPING_RUN NEW_RUN
 bash reproduce.sh measure DB3 BASELINE_RUN CANDIDATE_RUN NEW_RESULTS
 bash reproduce.sh verify-bag DB3
+
+Set LIBRARYF_V14=1 for adaptive input and map detail (includes v1.3).
+Set LIBRARYF_HALF_RATE=1 for the offline every-second-update stress test.
+Set LIBRARYF_V13=1 for confidence-weighted candidate mapping and guarded
+tracking refinement on localize. The default remains the released v1.
 EOF
 }
 
@@ -106,15 +111,20 @@ if [[ $command == offline && $5 != baseline && $5 != candidate ]]; then
     usage >&2
     exit 2
 fi
+if [[ ${LIBRARYF_V14:-0} == 1 && ( $command != offline || $5 == candidate ) ]]; then
+    export LIBRARYF_V13=1 LF_EXPERIMENT_ADAPTIVE_INPUT=1
+fi
 if [[ $command == online || ( $command == offline && $5 == candidate ) ]]; then
     export LF_EXPERIMENT_VERIFIED_REVISITS=1 LF_EXPERIMENT_LOCAL_PLANES=1
     export LF_EXPERIMENT_LOCAL_NORMALS=1 LF_EXPERIMENT_MEDIUM_PLANES=1
     export LF_EXPERIMENT_WALL_HEADING=1
+    if [[ ${LIBRARYF_V13:-0} == 1 ]]; then export LF_EXPERIMENT_PLANE_CONFIDENCE=1; fi
 fi
 
 bag=$(realpath -e -- "$3")
 destination=$4
 if [[ $command == localize ]]; then
+    if [[ ${LIBRARYF_V13:-0} == 1 ]]; then export LF_EXPERIMENT_TRACKING_POINTS=1; fi
     mapping=$(realpath -e -- "$4")
     destination=$5
 fi
@@ -124,6 +134,10 @@ run=$PWD
 config="$run/m20_pro.yaml"
 sed -E 's/^(  (with_ui|optimize_on_every_keyframe):) true/\1 false/' \
     "$src/config/m20_pro.yaml" > "$config"
+if [[ $command == offline && ${LIBRARYF_HALF_RATE:-0} == 1 ]]; then
+    sed -i -E 's/^(  skip_lidar_num:) 0/\1 2/' "$config"
+    grep -q '^  skip_lidar_num: 2$' "$config"
+fi
 if [[ $command == online ]]; then
     sed -i -E 's/^(  sensor_qos:) best_effort/\1 reliable/' "$config"
 fi

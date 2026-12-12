@@ -1,5 +1,28 @@
 # Lightning-LM · LibraryF 赛道三
 
+## v1.4.0 · 自适应扫描保留与延迟点融合
+
+面向云深处赛道三的 M20 Pro 激光惯性建图实验。保留 718 个优化节点，在导出地图和定位索引时补入 1,094 帧真实扫描。对迟到点按时间去重、去畸变，再按局部几何筛选。
+
+| 同包自测（弯道统计覆盖 100 对、16,745 次观测） | v1.0 | PR #6 本地复跑 | v1.4 |
+|---|---:|---:|---:|
+| 弯道高差 P90 | 14.81 cm | 13.00 cm | **11.40 cm** |
+| 高差超过 20 cm 的观测 | 989 | 675 | **483** |
+| 原生地图最大墙角偏差 | 0.581° | 0.870° | **0.516°** |
+| 固定原始点最大墙角偏差 | 1.109° | **0.695°** | 0.902° |
+
+191 次短时雷达时间回退均有部分点通过融合。模拟约 5 Hz 校正时四面墙可拟合。主包峰值内存约 1.39 GiB。所有结果均为同包离线自测，未覆盖机载实测。下方旧版表格采用不同的窗口和选格规则，不能直接比较数字。
+
+[实验报告与复现](submission/libraryf/v14/README.md) · [逐窗口数据](submission/libraryf/v14/ref9-win.json) · [源代码标签](https://github.com/2658183739/lightning-lm-libraryf-bounty3/tree/v1.4.0)
+
+```bash
+# 已按原实验说明配置 ROS 2 Humble 和依赖后，在仓库根目录运行
+bash submission/libraryf/v14/run.sh /data/libraryf_0.db3 /tmp/libraryf-14
+```
+
+
+## v1.0.0 原申请版
+
 面向云深处开源悬赏 3 的 M20 Pro 激光惯性建图改进。本次提交使用同一份 LibraryF 原始录包，对照主图书馆的矩形轮廓和上方弯道回访的路面层叠。
 
 [官方赛题](https://developer.deeprobotics.cn/community/t/3-15-000-libraryf/338) · [完整复现步骤](submission/libraryf/README.md) · [v1.0.0 地图与量测附件](https://github.com/2658183739/lightning-lm-libraryf-bounty3/releases/tag/v1.0.0)

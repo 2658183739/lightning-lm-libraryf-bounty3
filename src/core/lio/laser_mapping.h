@@ -101,7 +101,9 @@ class LaserMapping {
      * @param use_lio_pose
      * @return
      */
-    CloudPtr GetGlobalMap(bool use_lio_pose, bool use_voxel = true, float res = 0.1);
+    std::vector<Keyframe::Ptr> ExportKeyframes();
+    CloudPtr GetGlobalMap(bool use_lio_pose, bool use_voxel = true, float res = 0.1,
+                          const std::vector<Keyframe::Ptr> *frames = nullptr);
 
    private:
     // sync lidar with imu
@@ -167,6 +169,19 @@ class LaserMapping {
     std::mutex mtx_buffer_;
     struct ScanTiming { double begin; double end = 0.0; };
     std::deque<ScanTiming> time_buffer_;
+    // Regressed packets never share the inertial integration cursor.
+    struct DelayedScan { double begin, end; CloudPtr points; };
+    std::deque<DelayedScan> delayed_scans_;
+    std::vector<std::pair<Keyframe::Ptr, CloudPtr>> recovered_map_;
+    void CheckDelayedScans(const NavState &previous);
+    // Preserve original graph nodes. Select extra real scans only for map/index export.
+    bool near_field_ = false;
+    std::vector<Keyframe::Ptr> pending_scans_;
+    std::vector<std::vector<Keyframe::Ptr>> detail_scans_;
+    size_t logged_frames_ = 0;
+    void SelectDetailScans(const Keyframe::Ptr &next);
+    bool adaptive_input_ = false;
+    double last_sync_end_ = 0.;
     double last_point_clock_end_ = 0.0;
     double previous_raw_header_ = 0.0;
 

@@ -1,0 +1,890 @@
+{
+  "runs": {
+    "baseline": {
+      "keyframes": 718,
+      "native": {
+        "alignment": null,
+        "walls": {
+          "north": {
+            "pcd_points": 3971,
+            "tangent_p05_p95_span_m": 67.32288312911987,
+            "supported": true,
+            "angle_deg": 0.42182381326765656,
+            "in_sample_rms_m": 0.4500504436886129
+          },
+          "south": {
+            "pcd_points": 9798,
+            "tangent_p05_p95_span_m": 45.08092737197876,
+            "supported": true,
+            "angle_deg": 0.6291882153673906,
+            "in_sample_rms_m": 0.4768402657066172
+          },
+          "west": {
+            "pcd_points": 9323,
+            "tangent_p05_p95_span_m": 35.0545669555664,
+            "supported": true,
+            "angle_deg": 88.58573513906835,
+            "in_sample_rms_m": 0.5405662700650105
+          },
+          "east": {
+            "pcd_points": 16205,
+            "tangent_p05_p95_span_m": 50.23131103515627,
+            "supported": true,
+            "angle_deg": 87.66518248136435,
+            "in_sample_rms_m": 0.42116892143824025
+          }
+        },
+        "angle_deviations_deg": {
+          "north-east": 2.756641331903296,
+          "east-south": 2.964005734003038,
+          "south-west": 2.043453076299045,
+          "west-north": 1.8360886741993028,
+          "north-south": 0.207364402099734,
+          "east-west": 0.9205526577039933
+        },
+        "max_angle_deviation_deg": 2.964005734003038,
+        "longest_over_shortest_side": 1.056580798601044,
+        "side_lengths_m": [
+          100.48376750963243,
+          104.56683609232584,
+          100.7976879346861,
+          106.16921932176908
+        ],
+        "corner_max_deg": 2.964005734003038,
+        "corner_rms_deg": 2.445982600025982
+      },
+      "raw": {
+        "walls": {
+          "north": {
+            "angle_deg": 0.2715365271420624,
+            "in_sample_rms_m": 0.19617338948301705,
+            "fixed_raw_scans": 11,
+            "raw_scans": 11,
+            "raw_points": 619
+          },
+          "south": {
+            "angle_deg": 1.0398265869070826,
+            "in_sample_rms_m": 0.26111509905996605,
+            "fixed_raw_scans": 14,
+            "raw_scans": 14,
+            "raw_points": 3871
+          },
+          "west": {
+            "angle_deg": 87.38655830609794,
+            "in_sample_rms_m": 0.24557862496610128,
+            "fixed_raw_scans": 7,
+            "raw_scans": 7,
+            "raw_points": 2502
+          },
+          "east": {
+            "angle_deg": 87.4860255914005,
+            "in_sample_rms_m": 0.23084136575529685,
+            "fixed_raw_scans": 13,
+            "raw_scans": 13,
+            "raw_points": 6269
+          }
+        },
+        "angle_deviation_deg": {
+          "north-east": 2.7855109357415557,
+          "east-south": 3.5538009955065775,
+          "south-west": 3.6532682808091437,
+          "west-north": 2.884978221044122,
+          "north-south": 0.7682900597650202,
+          "east-west": 0.09946728530256621
+        },
+        "max_angle_deviation_deg": 3.6532682808091437,
+        "side_lengths_m": {
+          "east": 99.96976237641644,
+          "south": 105.41422346344662,
+          "west": 101.3936286527298,
+          "north": 105.15974357689028
+        },
+        "longest_over_shortest_side": 1.0544610786062503,
+        "corner_max_deg": 3.6532682808091437,
+        "corner_rms_deg": 3.2426085624179355
+      },
+      "height": {
+        "pair_count": 15,
+        "pairs_with_20_cells": 14,
+        "cells": 2793,
+        "cells_used_for_p90": 2793,
+        "pooled_p90_m": 0.8967272030598669,
+        "pairs": [
+          {
+            "bag_row_ids": [
+              3233,
+              195265
+            ],
+            "stamp_s": [
+              1722373488.6000018,
+              1722374395.9031072
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 252,
+            "p90_m": 1.2021608866887368
+          },
+          {
+            "bag_row_ids": [
+              4509,
+              194023
+            ],
+            "stamp_s": [
+              1722373494.9000032,
+              1722374390.203207
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 152,
+            "p90_m": 1.0059223507797346
+          },
+          {
+            "bag_row_ids": [
+              5764,
+              192760
+            ],
+            "stamp_s": [
+              1722373501.0999992,
+              1722374384.403198
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 174,
+            "p90_m": 0.8381615770511437
+          },
+          {
+            "bag_row_ids": [
+              24760,
+              173021
+            ],
+            "stamp_s": [
+              1722373597.9000201,
+              1722374292.5032291
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 214,
+            "p90_m": 0.1556403055333355
+          },
+          {
+            "bag_row_ids": [
+              17487,
+              181120
+            ],
+            "stamp_s": [
+              1722373560.900008,
+              1722374330.408056
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 263,
+            "p90_m": 0.22622280844247986
+          },
+          {
+            "bag_row_ids": [
+              7166,
+              191424
+            ],
+            "stamp_s": [
+              1722373508.200027,
+              1722374378.2032008
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 224,
+            "p90_m": 0.7991514889890131
+          },
+          {
+            "bag_row_ids": [
+              23498,
+              174376
+            ],
+            "stamp_s": [
+              1722373591.5000083,
+              1722374298.803208
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 231,
+            "p90_m": 0.10404433749861419
+          },
+          {
+            "bag_row_ids": [
+              21016,
+              177007
+            ],
+            "stamp_s": [
+              1722373578.9000273,
+              1722374311.1032162
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 222,
+            "p90_m": 0.11228207252634184
+          },
+          {
+            "bag_row_ids": [
+              9615,
+              188753
+            ],
+            "stamp_s": [
+              1722373520.600015,
+              1722374365.803227
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 245,
+            "p90_m": 0.7925131164716589
+          },
+          {
+            "bag_row_ids": [
+              22186,
+              175754
+            ],
+            "stamp_s": [
+              1722373584.9000032,
+              1722374305.203218
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 222,
+            "p90_m": 0.10866930159280586
+          },
+          {
+            "bag_row_ids": [
+              8397,
+              190110
+            ],
+            "stamp_s": [
+              1722373514.6032052,
+              1722374372.1032133
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              16194,
+              182256
+            ],
+            "stamp_s": [
+              1722373554.300002,
+              1722374335.7031739
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 176,
+            "p90_m": 0.7387859871275575
+          },
+          {
+            "bag_row_ids": [
+              10786,
+              187418
+            ],
+            "stamp_s": [
+              1722373526.6131675,
+              1722374359.7032142
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 224,
+            "p90_m": 0.8059327866545966
+          },
+          {
+            "bag_row_ids": [
+              19815,
+              178341
+            ],
+            "stamp_s": [
+              1722373572.5999649,
+              1722374317.4032001
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 69,
+            "p90_m": 0.1562085276549551
+          },
+          {
+            "bag_row_ids": [
+              14951,
+              183580
+            ],
+            "stamp_s": [
+              1722373547.90002,
+              1722374341.903136
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 125,
+            "p90_m": 0.7093867073175645
+          }
+        ],
+        "median_pair_p90_m": 0.7240863472225609,
+        "worst_pair_p90_m": 1.2021608866887368
+      }
+    },
+    "half-v1": {
+      "keyframes": 792,
+      "native": {
+        "alignment": null,
+        "walls": {
+          "north": {
+            "pcd_points": 118,
+            "tangent_p05_p95_span_m": 4.392053222656244,
+            "supported": false
+          },
+          "south": {
+            "pcd_points": 763,
+            "tangent_p05_p95_span_m": 21.33518657684326,
+            "supported": false
+          },
+          "west": {
+            "pcd_points": 321,
+            "tangent_p05_p95_span_m": 15.2960205078125,
+            "supported": false
+          },
+          "east": {
+            "pcd_points": 2349,
+            "tangent_p05_p95_span_m": 30.152099609375,
+            "supported": false
+          }
+        }
+      },
+      "raw": {
+        "walls": {
+          "north": {
+            "angle_deg": 15.495490154495343,
+            "in_sample_rms_m": 0.5931847887627699,
+            "fixed_raw_scans": 11,
+            "raw_scans": 11,
+            "raw_points": 619
+          },
+          "south": {
+            "angle_deg": 175.17401469553036,
+            "in_sample_rms_m": 0.48696301796654295,
+            "fixed_raw_scans": 14,
+            "raw_scans": 14,
+            "raw_points": 3871
+          },
+          "west": {
+            "angle_deg": 107.59786092018906,
+            "in_sample_rms_m": 0.33299688736816924,
+            "fixed_raw_scans": 7,
+            "raw_scans": 7,
+            "raw_points": 2502
+          },
+          "east": {
+            "angle_deg": 87.1886126360646,
+            "in_sample_rms_m": 0.24530391425635978,
+            "fixed_raw_scans": 13,
+            "raw_scans": 13,
+            "raw_points": 6269
+          }
+        },
+        "angle_deviation_deg": {
+          "north-east": 18.30687751843074,
+          "east-south": 2.0145979405342445,
+          "south-west": 22.423846224658703,
+          "west-north": 2.1023707656937205,
+          "north-south": 20.321475458964983,
+          "east-west": 20.40924828412446
+        },
+        "max_angle_deviation_deg": 22.423846224658703,
+        "side_lengths_m": {
+          "east": 157.8496779822552,
+          "south": 83.50798473039214,
+          "west": 120.94071224437073,
+          "north": 132.328664249381
+        },
+        "longest_over_shortest_side": 1.8902345505268423,
+        "corner_max_deg": 22.423846224658703,
+        "corner_rms_deg": 14.546900113773498
+      },
+      "height": {
+        "pair_count": 15,
+        "pairs_with_20_cells": 0,
+        "cells": 0,
+        "cells_used_for_p90": 0,
+        "pooled_p90_m": null,
+        "pairs": [
+          {
+            "bag_row_ids": [
+              3233,
+              195265
+            ],
+            "stamp_s": [
+              1722373488.6000018,
+              1722374395.9031072
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              4509,
+              194023
+            ],
+            "stamp_s": [
+              1722373494.9000032,
+              1722374390.203207
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              5764,
+              192760
+            ],
+            "stamp_s": [
+              1722373501.0999992,
+              1722374384.403198
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              24760,
+              173021
+            ],
+            "stamp_s": [
+              1722373597.9000201,
+              1722374292.5032291
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              17487,
+              181120
+            ],
+            "stamp_s": [
+              1722373560.900008,
+              1722374330.408056
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              7166,
+              191424
+            ],
+            "stamp_s": [
+              1722373508.200027,
+              1722374378.2032008
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              23498,
+              174376
+            ],
+            "stamp_s": [
+              1722373591.5000083,
+              1722374298.803208
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              21016,
+              177007
+            ],
+            "stamp_s": [
+              1722373578.9000273,
+              1722374311.1032162
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              9615,
+              188753
+            ],
+            "stamp_s": [
+              1722373520.600015,
+              1722374365.803227
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              22186,
+              175754
+            ],
+            "stamp_s": [
+              1722373584.9000032,
+              1722374305.203218
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              8397,
+              190110
+            ],
+            "stamp_s": [
+              1722373514.6032052,
+              1722374372.1032133
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              16194,
+              182256
+            ],
+            "stamp_s": [
+              1722373554.300002,
+              1722374335.7031739
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              10786,
+              187418
+            ],
+            "stamp_s": [
+              1722373526.6131675,
+              1722374359.7032142
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              19815,
+              178341
+            ],
+            "stamp_s": [
+              1722373572.5999649,
+              1722374317.4032001
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              14951,
+              183580
+            ],
+            "stamp_s": [
+              1722373547.90002,
+              1722374341.903136
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          }
+        ]
+      }
+    },
+    "half-v13": {
+      "keyframes": 792,
+      "native": {
+        "alignment": null,
+        "walls": {
+          "north": {
+            "pcd_points": 118,
+            "tangent_p05_p95_span_m": 4.392053222656244,
+            "supported": false
+          },
+          "south": {
+            "pcd_points": 763,
+            "tangent_p05_p95_span_m": 21.33518657684326,
+            "supported": false
+          },
+          "west": {
+            "pcd_points": 321,
+            "tangent_p05_p95_span_m": 15.2960205078125,
+            "supported": false
+          },
+          "east": {
+            "pcd_points": 2349,
+            "tangent_p05_p95_span_m": 30.152099609375,
+            "supported": false
+          }
+        }
+      },
+      "raw": {
+        "walls": {
+          "north": {
+            "angle_deg": 15.495490154495343,
+            "in_sample_rms_m": 0.5931847887627699,
+            "fixed_raw_scans": 11,
+            "raw_scans": 11,
+            "raw_points": 619
+          },
+          "south": {
+            "angle_deg": 175.17401469553036,
+            "in_sample_rms_m": 0.48696301796654295,
+            "fixed_raw_scans": 14,
+            "raw_scans": 14,
+            "raw_points": 3871
+          },
+          "west": {
+            "angle_deg": 107.59786092018906,
+            "in_sample_rms_m": 0.33299688736816924,
+            "fixed_raw_scans": 7,
+            "raw_scans": 7,
+            "raw_points": 2502
+          },
+          "east": {
+            "angle_deg": 87.1886126360646,
+            "in_sample_rms_m": 0.24530391425635978,
+            "fixed_raw_scans": 13,
+            "raw_scans": 13,
+            "raw_points": 6269
+          }
+        },
+        "angle_deviation_deg": {
+          "north-east": 18.30687751843074,
+          "east-south": 2.0145979405342445,
+          "south-west": 22.423846224658703,
+          "west-north": 2.1023707656937205,
+          "north-south": 20.321475458964983,
+          "east-west": 20.40924828412446
+        },
+        "max_angle_deviation_deg": 22.423846224658703,
+        "side_lengths_m": {
+          "east": 157.8496779822552,
+          "south": 83.50798473039214,
+          "west": 120.94071224437073,
+          "north": 132.328664249381
+        },
+        "longest_over_shortest_side": 1.8902345505268423,
+        "corner_max_deg": 22.423846224658703,
+        "corner_rms_deg": 14.546900113773498
+      },
+      "height": {
+        "pair_count": 15,
+        "pairs_with_20_cells": 0,
+        "cells": 0,
+        "cells_used_for_p90": 0,
+        "pooled_p90_m": null,
+        "pairs": [
+          {
+            "bag_row_ids": [
+              3233,
+              195265
+            ],
+            "stamp_s": [
+              1722373488.6000018,
+              1722374395.9031072
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              4509,
+              194023
+            ],
+            "stamp_s": [
+              1722373494.9000032,
+              1722374390.203207
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              5764,
+              192760
+            ],
+            "stamp_s": [
+              1722373501.0999992,
+              1722374384.403198
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              24760,
+              173021
+            ],
+            "stamp_s": [
+              1722373597.9000201,
+              1722374292.5032291
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              17487,
+              181120
+            ],
+            "stamp_s": [
+              1722373560.900008,
+              1722374330.408056
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              7166,
+              191424
+            ],
+            "stamp_s": [
+              1722373508.200027,
+              1722374378.2032008
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              23498,
+              174376
+            ],
+            "stamp_s": [
+              1722373591.5000083,
+              1722374298.803208
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              21016,
+              177007
+            ],
+            "stamp_s": [
+              1722373578.9000273,
+              1722374311.1032162
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              9615,
+              188753
+            ],
+            "stamp_s": [
+              1722373520.600015,
+              1722374365.803227
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              22186,
+              175754
+            ],
+            "stamp_s": [
+              1722373584.9000032,
+              1722374305.203218
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              8397,
+              190110
+            ],
+            "stamp_s": [
+              1722373514.6032052,
+              1722374372.1032133
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              16194,
+              182256
+            ],
+            "stamp_s": [
+              1722373554.300002,
+              1722374335.7031739
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              10786,
+              187418
+            ],
+            "stamp_s": [
+              1722373526.6131675,
+              1722374359.7032142
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              19815,
+              178341
+            ],
+            "stamp_s": [
+              1722373572.5999649,
+              1722374317.4032001
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              14951,
+              183580
+            ],
+            "stamp_s": [
+              1722373547.90002,
+              1722374341.903136
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          }
+        ]
+      }
+    }
+  },
+  "shared": {
+    "all": {
+      "used": 0,
+      "pooled": {},
+      "pairs": []
+    },
+    "low": {
+      "used": 0,
+      "pooled": {},
+      "pairs": []
+    }
+  }
+}

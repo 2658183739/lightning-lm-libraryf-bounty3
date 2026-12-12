@@ -35,6 +35,7 @@ Vec3d Xyz(const PointType& point) { return point.getVector3fMap().cast<double>()
 struct Surface {
     Vec3d center;
     Vec3d normal;
+    double variance = 0.;
 };
 
 class ScanGeometry {
@@ -75,7 +76,10 @@ class ScanGeometry {
             const Vec3d values = solver.eigenvalues();
             if (values[1] < 0.025 || values[0] > 0.0016 || values[0] > 0.025 * values.sum()) continue;
             surface_index[i] = surfaces.size();
-            surfaces.push_back({center, solver.eigenvectors().col(0)});
+            // First-order variance of the least certain component of the plane normal.
+            const double gap = values[1] - values[0];
+            const double variance = std::max(0., values[0]) * values[1] / (count * gap * gap);
+            surfaces.push_back({center, solver.eigenvectors().col(0), variance});
         }
     }
 
@@ -127,7 +131,7 @@ Cells Match(const ScanGeometry& target, const ScanGeometry& source, const SE3& t
             if (!source_normal.isZero()) {
                 const Vec3d neighbor = Xyz((*target.points)[ids[j]]);
                 reverse_point = neighbor - plane->normal.dot(neighbor - plane->center) * plane->normal;
-                reverse_plane = {source_surface->center, source_normal};
+                reverse_plane = {source_surface->center, source_normal, source_surface->variance};
             }
             const Cell cell = {static_cast<int>(std::floor(projected.x() / kCellSize)),
                                static_cast<int>(std::floor(projected.y() / kCellSize)),
@@ -449,6 +453,8 @@ void LoopClosing::FinalizeVerifiedRevisits() {
     std::vector<ValidationSample> validation;
     std::vector<ValidationSample> local_validation;
     std::vector<HeightObservation> height_observations;
+    const char* confidence_flag = std::getenv("LF_EXPERIMENT_PLANE_CONFIDENCE");
+    const bool plane_confidence = confidence_flag && std::string(confidence_flag) == "1";
     const bool wall_heading = std::getenv("LF_EXPERIMENT_WALL_HEADING");
     std::vector<WallHeading> wall_observations;
     const bool height_drift = std::getenv("LF_EXPERIMENT_HEIGHT_DRIFT");
@@ -478,9 +484,15 @@ void LoopClosing::FinalizeVerifiedRevisits() {
                     continue;
                 }
 
+                // Both scans contribute uncertainty to an angular measurement.
+                // Scale angular terms only. The held-out checks above keep their original weights.
+                constexpr double reference_variance = 0.03 * 0.03;  // rad^2
+                const double precision = reference_variance /
+                    (reference_variance + sample.plane.variance + sample.reverse_plane.variance);
+                const double angular_weight = plane_confidence ? 1.5 * precision : 1.0;
                 if (wall_heading && local && std::abs(vertical_component) < 0.20 && !sample.source_normal.isZero()) {
                     const Vec3d normal = initial[a].so3() * sample.plane.normal;
-                    wall_observations.push_back({a, sample.plane.normal, std::atan2(normal.y(), normal.x()), weight});
+                    wall_observations.push_back({a, sample.plane.normal, std::atan2(normal.y(), normal.x()), weight * angular_weight});
                 }
                 if (height_drift) {
                     // Solve a relative vertical correction from surfaces visible in both scans.
@@ -503,7 +515,10 @@ void LoopClosing::FinalizeVerifiedRevisits() {
                     ++training_count;
                 };
                 const bool use_reverse = !local && symmetric_revisits && !sample.source_normal.isZero();
-                add_distance(edge, use_reverse ? 0.5 * weight : weight);
+                // One-sided planes are retained with less influence, especially across revisits.
+                const double confidence = plane_confidence && sample.source_normal.isZero() ?
+                                          (local ? 0.125 : 0.0625) : 1.0;
+                add_distance(edge, (use_reverse ? 0.5 * weight : weight) * confidence);
                 if (use_reverse) {
                     const Observation reverse{sample.reverse_point, sample.reverse_plane, sample.squared_distance,
                                               Vec3d::Zero(), Vec3d::Zero(), sample.plane};
@@ -513,7 +528,7 @@ void LoopClosing::FinalizeVerifiedRevisits() {
                     add_distance(reverse_edge, 0.5 * weight);
                 }
                 if (!(local ? normal_edges : revisit_normals) || sample.source_normal.isZero()) continue;
-                const double normal_weight = (local ? 36.0 : 9.0) * weight;
+                const double normal_weight = (local ? 36.0 : 9.0) * weight * angular_weight;
                 auto normal = std::make_shared<NormalEdge>(sample);
                 normal->SetVertex(0, vertices[a]);
                 normal->SetVertex(1, vertices[b]);

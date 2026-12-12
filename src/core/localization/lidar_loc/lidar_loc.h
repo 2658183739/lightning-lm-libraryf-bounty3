@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pcl/registration/icp.h>
+#include <pcl/kdtree/kdtree_flann.h>
 #include <chrono>
 #include <deque>
 #include <iostream>
@@ -195,6 +196,7 @@ class LidarLoc {
 
     using NDTType = pclomp::NormalDistributionsTransform<PointType, PointType>;
     NDTType::Ptr pcl_ndt_ = nullptr;
+    pcl::KdTreeFLANN<PointType>::Ptr tracking_tree_;
     NDTType::Ptr pcl_ndt_rough_ = nullptr;  // 粗分辨率
 
     using ICPType = pcl::IterativeClosestPoint<PointType, PointType>;

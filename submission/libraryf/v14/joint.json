@@ -1,0 +1,2024 @@
+{
+  "runs": {
+    "baseline": {
+      "keyframes": 718,
+      "native": {
+        "alignment": null,
+        "walls": {
+          "north": {
+            "pcd_points": 3971,
+            "tangent_p05_p95_span_m": 67.32288312911987,
+            "supported": true,
+            "angle_deg": 0.42182381326765656,
+            "in_sample_rms_m": 0.4500504436886129
+          },
+          "south": {
+            "pcd_points": 9798,
+            "tangent_p05_p95_span_m": 45.08092737197876,
+            "supported": true,
+            "angle_deg": 0.6291882153673906,
+            "in_sample_rms_m": 0.4768402657066172
+          },
+          "west": {
+            "pcd_points": 9323,
+            "tangent_p05_p95_span_m": 35.0545669555664,
+            "supported": true,
+            "angle_deg": 88.58573513906835,
+            "in_sample_rms_m": 0.5405662700650105
+          },
+          "east": {
+            "pcd_points": 16205,
+            "tangent_p05_p95_span_m": 50.23131103515627,
+            "supported": true,
+            "angle_deg": 87.66518248136435,
+            "in_sample_rms_m": 0.42116892143824025
+          }
+        },
+        "angle_deviations_deg": {
+          "north-east": 2.756641331903296,
+          "east-south": 2.964005734003038,
+          "south-west": 2.043453076299045,
+          "west-north": 1.8360886741993028,
+          "north-south": 0.207364402099734,
+          "east-west": 0.9205526577039933
+        },
+        "max_angle_deviation_deg": 2.964005734003038,
+        "longest_over_shortest_side": 1.056580798601044,
+        "side_lengths_m": [
+          100.48376750963243,
+          104.56683609232584,
+          100.7976879346861,
+          106.16921932176908
+        ],
+        "corner_max_deg": 2.964005734003038,
+        "corner_rms_deg": 2.445982600025982
+      },
+      "raw": {
+        "walls": {
+          "north": {
+            "angle_deg": 0.2715365271420624,
+            "in_sample_rms_m": 0.19617338948301705,
+            "fixed_raw_scans": 11,
+            "raw_scans": 11,
+            "raw_points": 619
+          },
+          "south": {
+            "angle_deg": 1.0398265869070826,
+            "in_sample_rms_m": 0.26111509905996605,
+            "fixed_raw_scans": 14,
+            "raw_scans": 14,
+            "raw_points": 3871
+          },
+          "west": {
+            "angle_deg": 87.38655830609794,
+            "in_sample_rms_m": 0.24557862496610128,
+            "fixed_raw_scans": 7,
+            "raw_scans": 7,
+            "raw_points": 2502
+          },
+          "east": {
+            "angle_deg": 87.4860255914005,
+            "in_sample_rms_m": 0.23084136575529685,
+            "fixed_raw_scans": 13,
+            "raw_scans": 13,
+            "raw_points": 6269
+          }
+        },
+        "angle_deviation_deg": {
+          "north-east": 2.7855109357415557,
+          "east-south": 3.5538009955065775,
+          "south-west": 3.6532682808091437,
+          "west-north": 2.884978221044122,
+          "north-south": 0.7682900597650202,
+          "east-west": 0.09946728530256621
+        },
+        "max_angle_deviation_deg": 3.6532682808091437,
+        "side_lengths_m": {
+          "east": 99.96976237641644,
+          "south": 105.41422346344662,
+          "west": 101.3936286527298,
+          "north": 105.15974357689028
+        },
+        "longest_over_shortest_side": 1.0544610786062503,
+        "corner_max_deg": 3.6532682808091437,
+        "corner_rms_deg": 3.2426085624179355
+      },
+      "height": {
+        "pair_count": 15,
+        "pairs_with_20_cells": 14,
+        "cells": 2793,
+        "cells_used_for_p90": 2793,
+        "pooled_p90_m": 0.8967272030598669,
+        "pairs": [
+          {
+            "bag_row_ids": [
+              3233,
+              195265
+            ],
+            "stamp_s": [
+              1722373488.6000018,
+              1722374395.9031072
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 252,
+            "p90_m": 1.2021608866887368
+          },
+          {
+            "bag_row_ids": [
+              4509,
+              194023
+            ],
+            "stamp_s": [
+              1722373494.9000032,
+              1722374390.203207
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 152,
+            "p90_m": 1.0059223507797346
+          },
+          {
+            "bag_row_ids": [
+              5764,
+              192760
+            ],
+            "stamp_s": [
+              1722373501.0999992,
+              1722374384.403198
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 174,
+            "p90_m": 0.8381615770511437
+          },
+          {
+            "bag_row_ids": [
+              24760,
+              173021
+            ],
+            "stamp_s": [
+              1722373597.9000201,
+              1722374292.5032291
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 214,
+            "p90_m": 0.1556403055333355
+          },
+          {
+            "bag_row_ids": [
+              17487,
+              181120
+            ],
+            "stamp_s": [
+              1722373560.900008,
+              1722374330.408056
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 263,
+            "p90_m": 0.22622280844247986
+          },
+          {
+            "bag_row_ids": [
+              7166,
+              191424
+            ],
+            "stamp_s": [
+              1722373508.200027,
+              1722374378.2032008
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 224,
+            "p90_m": 0.7991514889890131
+          },
+          {
+            "bag_row_ids": [
+              23498,
+              174376
+            ],
+            "stamp_s": [
+              1722373591.5000083,
+              1722374298.803208
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 231,
+            "p90_m": 0.10404433749861419
+          },
+          {
+            "bag_row_ids": [
+              21016,
+              177007
+            ],
+            "stamp_s": [
+              1722373578.9000273,
+              1722374311.1032162
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 222,
+            "p90_m": 0.11228207252634184
+          },
+          {
+            "bag_row_ids": [
+              9615,
+              188753
+            ],
+            "stamp_s": [
+              1722373520.600015,
+              1722374365.803227
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 245,
+            "p90_m": 0.7925131164716589
+          },
+          {
+            "bag_row_ids": [
+              22186,
+              175754
+            ],
+            "stamp_s": [
+              1722373584.9000032,
+              1722374305.203218
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 222,
+            "p90_m": 0.10866930159280586
+          },
+          {
+            "bag_row_ids": [
+              8397,
+              190110
+            ],
+            "stamp_s": [
+              1722373514.6032052,
+              1722374372.1032133
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 0,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              16194,
+              182256
+            ],
+            "stamp_s": [
+              1722373554.300002,
+              1722374335.7031739
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 176,
+            "p90_m": 0.7387859871275575
+          },
+          {
+            "bag_row_ids": [
+              10786,
+              187418
+            ],
+            "stamp_s": [
+              1722373526.6131675,
+              1722374359.7032142
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 224,
+            "p90_m": 0.8059327866545966
+          },
+          {
+            "bag_row_ids": [
+              19815,
+              178341
+            ],
+            "stamp_s": [
+              1722373572.5999649,
+              1722374317.4032001
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 69,
+            "p90_m": 0.1562085276549551
+          },
+          {
+            "bag_row_ids": [
+              14951,
+              183580
+            ],
+            "stamp_s": [
+              1722373547.90002,
+              1722374341.903136
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 125,
+            "p90_m": 0.7093867073175645
+          }
+        ],
+        "median_pair_p90_m": 0.7240863472225609,
+        "worst_pair_p90_m": 1.2021608866887368
+      }
+    },
+    "control-v1": {
+      "keyframes": 718,
+      "native": {
+        "alignment": null,
+        "walls": {
+          "north": {
+            "pcd_points": 3525,
+            "tangent_p05_p95_span_m": 65.6358657836914,
+            "supported": true,
+            "angle_deg": 0.4252190036982597,
+            "in_sample_rms_m": 0.375868726191704
+          },
+          "south": {
+            "pcd_points": 1897,
+            "tangent_p05_p95_span_m": 58.07207183837889,
+            "supported": true,
+            "angle_deg": 0.14522565702682755,
+            "in_sample_rms_m": 0.3560539971422574
+          },
+          "west": {
+            "pcd_points": 3017,
+            "tangent_p05_p95_span_m": 47.45824584960937,
+            "supported": true,
+            "angle_deg": 90.72612544219743,
+            "in_sample_rms_m": 0.65096703680707
+          },
+          "east": {
+            "pcd_points": 8349,
+            "tangent_p05_p95_span_m": 55.40958557128906,
+            "supported": true,
+            "angle_deg": 90.58249065851685,
+            "in_sample_rms_m": 0.4124845563752218
+          }
+        },
+        "angle_deviations_deg": {
+          "north-east": 0.15727165481858663,
+          "east-south": 0.4372650014900188,
+          "south-west": 0.580899785170601,
+          "west-north": 0.30090643849916887,
+          "north-south": 0.27999334667143216,
+          "east-west": 0.14363478368058225
+        },
+        "max_angle_deviation_deg": 0.580899785170601,
+        "longest_over_shortest_side": 1.0057570777445912,
+        "side_lengths_m": [
+          101.1335133133118,
+          100.55461259104787,
+          100.6431313512202,
+          100.80436604846021
+        ],
+        "corner_max_deg": 0.580899785170601,
+        "corner_rms_deg": 0.40122446961736624
+      },
+      "raw": {
+        "walls": {
+          "north": {
+            "angle_deg": 0.703605302052411,
+            "in_sample_rms_m": 0.1663509186681536,
+            "fixed_raw_scans": 11,
+            "raw_scans": 11,
+            "raw_points": 619
+          },
+          "south": {
+            "angle_deg": 0.7544778032765862,
+            "in_sample_rms_m": 0.2593103798618153,
+            "fixed_raw_scans": 14,
+            "raw_scans": 14,
+            "raw_points": 3871
+          },
+          "west": {
+            "angle_deg": 91.81292238705096,
+            "in_sample_rms_m": 0.2529592907915039,
+            "fixed_raw_scans": 7,
+            "raw_scans": 7,
+            "raw_points": 2502
+          },
+          "east": {
+            "angle_deg": 90.79167464930201,
+            "in_sample_rms_m": 0.25420461708775394,
+            "fixed_raw_scans": 13,
+            "raw_scans": 13,
+            "raw_points": 6269
+          }
+        },
+        "angle_deviation_deg": {
+          "north-east": 0.08806934724960058,
+          "east-south": 0.037196846025423724,
+          "south-west": 1.0584445837743743,
+          "west-north": 1.1093170849985512,
+          "north-south": 0.05087250122417519,
+          "east-west": 1.0212477377489506
+        },
+        "max_angle_deviation_deg": 1.1093170849985512,
+        "side_lengths_m": {
+          "east": 103.5494734532313,
+          "south": 100.31037762736781,
+          "west": 103.65784381136385,
+          "north": 102.15799079612596
+        },
+        "longest_over_shortest_side": 1.0333710854566929,
+        "corner_max_deg": 1.1093170849985512,
+        "corner_rms_deg": 0.7681193180864222
+      },
+      "height": {
+        "pair_count": 15,
+        "pairs_with_20_cells": 14,
+        "cells": 2445,
+        "cells_used_for_p90": 2440,
+        "pooled_p90_m": 0.10782240644704007,
+        "pairs": [
+          {
+            "bag_row_ids": [
+              3233,
+              195265
+            ],
+            "stamp_s": [
+              1722373488.6000018,
+              1722374395.9031072
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 65,
+            "p90_m": 0.32756854297702287
+          },
+          {
+            "bag_row_ids": [
+              4509,
+              194023
+            ],
+            "stamp_s": [
+              1722373494.9000032,
+              1722374390.203207
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 33,
+            "p90_m": 0.4041121628597298
+          },
+          {
+            "bag_row_ids": [
+              5764,
+              192760
+            ],
+            "stamp_s": [
+              1722373501.0999992,
+              1722374384.403198
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 90,
+            "p90_m": 0.09502856336839045
+          },
+          {
+            "bag_row_ids": [
+              24760,
+              173021
+            ],
+            "stamp_s": [
+              1722373597.9000201,
+              1722374292.5032291
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 231,
+            "p90_m": 0.126401106470291
+          },
+          {
+            "bag_row_ids": [
+              17487,
+              181120
+            ],
+            "stamp_s": [
+              1722373560.900008,
+              1722374330.408056
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 267,
+            "p90_m": 0.05323287889859857
+          },
+          {
+            "bag_row_ids": [
+              7166,
+              191424
+            ],
+            "stamp_s": [
+              1722373508.200027,
+              1722374378.2032008
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 113,
+            "p90_m": 0.10330991572855693
+          },
+          {
+            "bag_row_ids": [
+              23498,
+              174376
+            ],
+            "stamp_s": [
+              1722373591.5000083,
+              1722374298.803208
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 269,
+            "p90_m": 0.07363256333773119
+          },
+          {
+            "bag_row_ids": [
+              21016,
+              177007
+            ],
+            "stamp_s": [
+              1722373578.9000273,
+              1722374311.1032162
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 246,
+            "p90_m": 0.04370037387745429
+          },
+          {
+            "bag_row_ids": [
+              9615,
+              188753
+            ],
+            "stamp_s": [
+              1722373520.600015,
+              1722374365.803227
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 222,
+            "p90_m": 0.17703711277303133
+          },
+          {
+            "bag_row_ids": [
+              22186,
+              175754
+            ],
+            "stamp_s": [
+              1722373584.9000032,
+              1722374305.203218
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 262,
+            "p90_m": 0.08445326516999228
+          },
+          {
+            "bag_row_ids": [
+              8397,
+              190110
+            ],
+            "stamp_s": [
+              1722373514.6032052,
+              1722374372.1032133
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 5,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              16194,
+              182256
+            ],
+            "stamp_s": [
+              1722373554.300002,
+              1722374335.7031739
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 198,
+            "p90_m": 0.11991387281129967
+          },
+          {
+            "bag_row_ids": [
+              10786,
+              187418
+            ],
+            "stamp_s": [
+              1722373526.6131675,
+              1722374359.7032142
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 183,
+            "p90_m": 0.12461862531308356
+          },
+          {
+            "bag_row_ids": [
+              19815,
+              178341
+            ],
+            "stamp_s": [
+              1722373572.5999649,
+              1722374317.4032001
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 99,
+            "p90_m": 0.12553468846092974
+          },
+          {
+            "bag_row_ids": [
+              14951,
+              183580
+            ],
+            "stamp_s": [
+              1722373547.90002,
+              1722374341.903136
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 162,
+            "p90_m": 0.12091899915825192
+          }
+        ],
+        "median_pair_p90_m": 0.1204164359847758,
+        "worst_pair_p90_m": 0.4041121628597298
+      }
+    },
+    "pr6": {
+      "keyframes": 1770,
+      "native": {
+        "alignment": null,
+        "walls": {
+          "north": {
+            "pcd_points": 4291,
+            "tangent_p05_p95_span_m": 67.56006240844727,
+            "supported": true,
+            "angle_deg": 179.25195777688347,
+            "in_sample_rms_m": 0.3282043367263927
+          },
+          "south": {
+            "pcd_points": 2815,
+            "tangent_p05_p95_span_m": 60.7800178527832,
+            "supported": true,
+            "angle_deg": 178.51662038700104,
+            "in_sample_rms_m": 0.48939025900151084
+          },
+          "west": {
+            "pcd_points": 9235,
+            "tangent_p05_p95_span_m": 49.21789245605467,
+            "supported": true,
+            "angle_deg": 89.38680326147956,
+            "in_sample_rms_m": 0.3313689317883386
+          },
+          "east": {
+            "pcd_points": 10440,
+            "tangent_p05_p95_span_m": 55.32435836791993,
+            "supported": true,
+            "angle_deg": 89.03572310156667,
+            "in_sample_rms_m": 0.24608228439166935
+          }
+        },
+        "angle_deviations_deg": {
+          "north-east": 0.21623467531679808,
+          "east-south": 0.5191027145656335,
+          "south-west": 0.870182874478516,
+          "west-north": 0.13484548459608448,
+          "north-south": 0.7353373898824316,
+          "east-west": 0.35108015991288255
+        },
+        "max_angle_deviation_deg": 0.870182874478516,
+        "longest_over_shortest_side": 1.014340924025345,
+        "side_lengths_m": [
+          101.47698283619805,
+          100.04228404143781,
+          100.19262435745877,
+          100.65282184988168
+        ],
+        "corner_max_deg": 0.870182874478516,
+        "corner_rms_deg": 0.5224046809778833
+      },
+      "raw": {
+        "walls": {
+          "north": {
+            "angle_deg": 179.1318308419654,
+            "in_sample_rms_m": 0.21848759193572667,
+            "fixed_raw_scans": 11,
+            "raw_scans": 11,
+            "raw_points": 619
+          },
+          "south": {
+            "angle_deg": 179.09140628432527,
+            "in_sample_rms_m": 0.2624291460917789,
+            "fixed_raw_scans": 14,
+            "raw_scans": 14,
+            "raw_points": 3871
+          },
+          "west": {
+            "angle_deg": 89.61601861689226,
+            "in_sample_rms_m": 0.18097248536570262,
+            "fixed_raw_scans": 7,
+            "raw_scans": 7,
+            "raw_points": 2502
+          },
+          "east": {
+            "angle_deg": 88.9215005447729,
+            "in_sample_rms_m": 0.29538878499018795,
+            "fixed_raw_scans": 13,
+            "raw_scans": 13,
+            "raw_points": 6269
+          }
+        },
+        "angle_deviation_deg": {
+          "north-east": 0.21033029719251317,
+          "east-south": 0.16990573955237664,
+          "south-west": 0.5246123325669885,
+          "west-north": 0.48418777492685194,
+          "north-south": 0.04042455764013653,
+          "east-west": 0.6945180721193651
+        },
+        "max_angle_deviation_deg": 0.6945180721193651,
+        "side_lengths_m": {
+          "east": 103.46038444671159,
+          "south": 99.92791261721429,
+          "west": 103.3928758582229,
+          "north": 101.18141419745093
+        },
+        "longest_over_shortest_side": 1.0353502013299212,
+        "corner_max_deg": 0.5246123325669885,
+        "corner_rms_deg": 0.3816944770100569
+      },
+      "height": {
+        "pair_count": 15,
+        "pairs_with_20_cells": 14,
+        "cells": 2916,
+        "cells_used_for_p90": 2911,
+        "pooled_p90_m": 0.11744457645628059,
+        "pairs": [
+          {
+            "bag_row_ids": [
+              3233,
+              195265
+            ],
+            "stamp_s": [
+              1722373488.6000018,
+              1722374395.9031072
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 204,
+            "p90_m": 0.13192315392848628
+          },
+          {
+            "bag_row_ids": [
+              4509,
+              194023
+            ],
+            "stamp_s": [
+              1722373494.9000032,
+              1722374390.203207
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 145,
+            "p90_m": 0.0689224929660222
+          },
+          {
+            "bag_row_ids": [
+              5764,
+              192760
+            ],
+            "stamp_s": [
+              1722373501.0999992,
+              1722374384.403198
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 186,
+            "p90_m": 0.12402506471455121
+          },
+          {
+            "bag_row_ids": [
+              24760,
+              173021
+            ],
+            "stamp_s": [
+              1722373597.9000201,
+              1722374292.5032291
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 228,
+            "p90_m": 0.18190850073226128
+          },
+          {
+            "bag_row_ids": [
+              17487,
+              181120
+            ],
+            "stamp_s": [
+              1722373560.900008,
+              1722374330.408056
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 268,
+            "p90_m": 0.1502216143109972
+          },
+          {
+            "bag_row_ids": [
+              7166,
+              191424
+            ],
+            "stamp_s": [
+              1722373508.200027,
+              1722374378.2032008
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 242,
+            "p90_m": 0.04835657790916299
+          },
+          {
+            "bag_row_ids": [
+              23498,
+              174376
+            ],
+            "stamp_s": [
+              1722373591.5000083,
+              1722374298.803208
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 278,
+            "p90_m": 0.11495718555190004
+          },
+          {
+            "bag_row_ids": [
+              21016,
+              177007
+            ],
+            "stamp_s": [
+              1722373578.9000273,
+              1722374311.1032162
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 225,
+            "p90_m": 0.059510247430748016
+          },
+          {
+            "bag_row_ids": [
+              9615,
+              188753
+            ],
+            "stamp_s": [
+              1722373520.600015,
+              1722374365.803227
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 239,
+            "p90_m": 0.08141507669190166
+          },
+          {
+            "bag_row_ids": [
+              22186,
+              175754
+            ],
+            "stamp_s": [
+              1722373584.9000032,
+              1722374305.203218
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 249,
+            "p90_m": 0.08810875918079644
+          },
+          {
+            "bag_row_ids": [
+              8397,
+              190110
+            ],
+            "stamp_s": [
+              1722373514.6032052,
+              1722374372.1032133
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 5,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              16194,
+              182256
+            ],
+            "stamp_s": [
+              1722373554.300002,
+              1722374335.7031739
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 177,
+            "p90_m": 0.055892425835226495
+          },
+          {
+            "bag_row_ids": [
+              10786,
+              187418
+            ],
+            "stamp_s": [
+              1722373526.6131675,
+              1722374359.7032142
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 230,
+            "p90_m": 0.16105027905233085
+          },
+          {
+            "bag_row_ids": [
+              19815,
+              178341
+            ],
+            "stamp_s": [
+              1722373572.5999649,
+              1722374317.4032001
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 90,
+            "p90_m": 0.0904742487735568
+          },
+          {
+            "bag_row_ids": [
+              14951,
+              183580
+            ],
+            "stamp_s": [
+              1722373547.90002,
+              1722374341.903136
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 150,
+            "p90_m": 0.10606224386140403
+          }
+        ],
+        "median_pair_p90_m": 0.0982682463174804,
+        "worst_pair_p90_m": 0.18190850073226128
+      }
+    },
+    "mapping": {
+      "keyframes": 718,
+      "native": {
+        "alignment": null,
+        "walls": {
+          "north": {
+            "pcd_points": 3513,
+            "tangent_p05_p95_span_m": 65.85262355804443,
+            "supported": true,
+            "angle_deg": 0.503886329940042,
+            "in_sample_rms_m": 0.3856772266304737
+          },
+          "south": {
+            "pcd_points": 2240,
+            "tangent_p05_p95_span_m": 60.06894636154174,
+            "supported": true,
+            "angle_deg": 0.22853314214560783,
+            "in_sample_rms_m": 0.3866380965226526
+          },
+          "west": {
+            "pcd_points": 3299,
+            "tangent_p05_p95_span_m": 46.46312255859371,
+            "supported": true,
+            "angle_deg": 90.65353314116649,
+            "in_sample_rms_m": 0.6523810199262692
+          },
+          "east": {
+            "pcd_points": 9330,
+            "tangent_p05_p95_span_m": 55.23991012573242,
+            "supported": true,
+            "angle_deg": 90.6895050465051,
+            "in_sample_rms_m": 0.42587183603902473
+          }
+        },
+        "angle_deviations_deg": {
+          "north-east": 0.18561871656505957,
+          "east-south": 0.4609719043594964,
+          "south-west": 0.4249999990208835,
+          "west-north": 0.14964681122644663,
+          "north-south": 0.2753531877944342,
+          "east-west": 0.03597190533861294
+        },
+        "max_angle_deviation_deg": 0.4609719043594964,
+        "longest_over_shortest_side": 1.0048208947239656,
+        "side_lengths_m": [
+          100.94709921340747,
+          100.73937281416471,
+          100.46277873345642,
+          100.67356735996022
+        ],
+        "corner_max_deg": 0.4609719043594964,
+        "corner_rms_deg": 0.33539848383157433
+      },
+      "raw": {
+        "walls": {
+          "north": {
+            "angle_deg": 0.8345155100551058,
+            "in_sample_rms_m": 0.1630634684296103,
+            "fixed_raw_scans": 11,
+            "raw_scans": 11,
+            "raw_points": 619
+          },
+          "south": {
+            "angle_deg": 0.8400692945905348,
+            "in_sample_rms_m": 0.25747554527924266,
+            "fixed_raw_scans": 14,
+            "raw_scans": 14,
+            "raw_points": 3871
+          },
+          "west": {
+            "angle_deg": 91.74095868652033,
+            "in_sample_rms_m": 0.2588222009709358,
+            "fixed_raw_scans": 7,
+            "raw_scans": 7,
+            "raw_points": 2502
+          },
+          "east": {
+            "angle_deg": 90.86425227458561,
+            "in_sample_rms_m": 0.2580136301721454,
+            "fixed_raw_scans": 13,
+            "raw_scans": 13,
+            "raw_points": 6269
+          }
+        },
+        "angle_deviation_deg": {
+          "north-east": 0.02973676453049734,
+          "east-south": 0.024182979995075016,
+          "south-west": 0.9008893919297947,
+          "west-north": 0.906443176465217,
+          "north-south": 0.005553784535428985,
+          "east-west": 0.8767064119347197
+        },
+        "max_angle_deviation_deg": 0.906443176465217,
+        "side_lengths_m": {
+          "east": 103.45315099903836,
+          "south": 100.45689773275203,
+          "west": 103.47582352159324,
+          "north": 102.04016710266147
+        },
+        "longest_over_shortest_side": 1.0300519512047102,
+        "corner_max_deg": 0.906443176465217,
+        "corner_rms_deg": 0.6392788946027728
+      },
+      "height": {
+        "pair_count": 15,
+        "pairs_with_20_cells": 14,
+        "cells": 2460,
+        "cells_used_for_p90": 2457,
+        "pooled_p90_m": 0.10497718166952207,
+        "pairs": [
+          {
+            "bag_row_ids": [
+              3233,
+              195265
+            ],
+            "stamp_s": [
+              1722373488.6000018,
+              1722374395.9031072
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 57,
+            "p90_m": 1.4649056599483823
+          },
+          {
+            "bag_row_ids": [
+              4509,
+              194023
+            ],
+            "stamp_s": [
+              1722373494.9000032,
+              1722374390.203207
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 32,
+            "p90_m": 0.11153521534743917
+          },
+          {
+            "bag_row_ids": [
+              5764,
+              192760
+            ],
+            "stamp_s": [
+              1722373501.0999992,
+              1722374384.403198
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 88,
+            "p90_m": 0.09203837738367072
+          },
+          {
+            "bag_row_ids": [
+              24760,
+              173021
+            ],
+            "stamp_s": [
+              1722373597.9000201,
+              1722374292.5032291
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 228,
+            "p90_m": 0.13265670090446288
+          },
+          {
+            "bag_row_ids": [
+              17487,
+              181120
+            ],
+            "stamp_s": [
+              1722373560.900008,
+              1722374330.408056
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 275,
+            "p90_m": 0.056697331793416156
+          },
+          {
+            "bag_row_ids": [
+              7166,
+              191424
+            ],
+            "stamp_s": [
+              1722373508.200027,
+              1722374378.2032008
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 117,
+            "p90_m": 0.09994745763370658
+          },
+          {
+            "bag_row_ids": [
+              23498,
+              174376
+            ],
+            "stamp_s": [
+              1722373591.5000083,
+              1722374298.803208
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 266,
+            "p90_m": 0.07002087673851631
+          },
+          {
+            "bag_row_ids": [
+              21016,
+              177007
+            ],
+            "stamp_s": [
+              1722373578.9000273,
+              1722374311.1032162
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 255,
+            "p90_m": 0.044822623218762604
+          },
+          {
+            "bag_row_ids": [
+              9615,
+              188753
+            ],
+            "stamp_s": [
+              1722373520.600015,
+              1722374365.803227
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 223,
+            "p90_m": 0.17946909499921468
+          },
+          {
+            "bag_row_ids": [
+              22186,
+              175754
+            ],
+            "stamp_s": [
+              1722373584.9000032,
+              1722374305.203218
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 258,
+            "p90_m": 0.0810308391773891
+          },
+          {
+            "bag_row_ids": [
+              8397,
+              190110
+            ],
+            "stamp_s": [
+              1722373514.6032052,
+              1722374372.1032133
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 3,
+            "p90_m": null
+          },
+          {
+            "bag_row_ids": [
+              16194,
+              182256
+            ],
+            "stamp_s": [
+              1722373554.300002,
+              1722374335.7031739
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 202,
+            "p90_m": 0.12152659092769308
+          },
+          {
+            "bag_row_ids": [
+              10786,
+              187418
+            ],
+            "stamp_s": [
+              1722373526.6131675,
+              1722374359.7032142
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 183,
+            "p90_m": 0.11203102223286242
+          },
+          {
+            "bag_row_ids": [
+              19815,
+              178341
+            ],
+            "stamp_s": [
+              1722373572.5999649,
+              1722374317.4032001
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 100,
+            "p90_m": 0.12480543759036068
+          },
+          {
+            "bag_row_ids": [
+              14951,
+              183580
+            ],
+            "stamp_s": [
+              1722373547.90002,
+              1722374341.903136
+            ],
+            "trajectory_covers_both_scans": true,
+            "cells": 173,
+            "p90_m": 0.1492750075569607
+          }
+        ],
+        "median_pair_p90_m": 0.11178311879015079,
+        "worst_pair_p90_m": 1.4649056599483823
+      }
+    }
+  },
+  "shared": {
+    "all": {
+      "used": 14,
+      "pooled": {
+        "control-v1": {
+          "cells": 2644,
+          "p50_m": 0.028608205908242146,
+          "p90_m": 0.09986257858994432,
+          "p95_m": 0.13672061422729737
+        },
+        "pr6": {
+          "cells": 2644,
+          "p50_m": 0.039744554202608584,
+          "p90_m": 0.14165404628018322,
+          "p95_m": 0.18610395217854855
+        },
+        "mapping": {
+          "cells": 2644,
+          "p50_m": 0.028247018087688702,
+          "p90_m": 0.1017232116776921,
+          "p95_m": 0.14231439861557593
+        }
+      },
+      "pairs": [
+        {
+          "rows": [
+            3233,
+            195265
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 101,
+              "p50_m": 0.022745478566991162,
+              "p90_m": 0.18532356644643322,
+              "p95_m": 0.7866109980537628
+            },
+            "pr6": {
+              "cells": 101,
+              "p50_m": 0.09554294448640432,
+              "p90_m": 0.12613236769198677,
+              "p95_m": 0.8475306594232945
+            },
+            "mapping": {
+              "cells": 101,
+              "p50_m": 0.027228898790073952,
+              "p90_m": 0.10919428138222464,
+              "p95_m": 0.8113732978081911
+            }
+          }
+        },
+        {
+          "rows": [
+            4509,
+            194023
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 72,
+              "p50_m": 0.02355363623363338,
+              "p90_m": 0.086600375754132,
+              "p95_m": 0.1401199451455226
+            },
+            "pr6": {
+              "cells": 72,
+              "p50_m": 0.05984874586893185,
+              "p90_m": 0.14507319271054034,
+              "p95_m": 0.1831548762267403
+            },
+            "mapping": {
+              "cells": 72,
+              "p50_m": 0.026487468176321416,
+              "p90_m": 0.06793127186378342,
+              "p95_m": 0.1106968998052538
+            }
+          }
+        },
+        {
+          "rows": [
+            5764,
+            192760
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 125,
+              "p50_m": 0.053379620767072034,
+              "p90_m": 0.08757100057993408,
+              "p95_m": 0.1038557345477809
+            },
+            "pr6": {
+              "cells": 125,
+              "p50_m": 0.11105641424865886,
+              "p90_m": 0.20655188992851783,
+              "p95_m": 0.21881691640716983
+            },
+            "mapping": {
+              "cells": 125,
+              "p50_m": 0.05171384898399145,
+              "p90_m": 0.09300836453550408,
+              "p95_m": 0.10706561383048498
+            }
+          }
+        },
+        {
+          "rows": [
+            24760,
+            173021
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 226,
+              "p50_m": 0.023968018917551626,
+              "p90_m": 0.142289248742258,
+              "p95_m": 0.1764043134375564
+            },
+            "pr6": {
+              "cells": 226,
+              "p50_m": 0.04079527694335694,
+              "p90_m": 0.20341327575254975,
+              "p95_m": 0.272880517537323
+            },
+            "mapping": {
+              "cells": 226,
+              "p50_m": 0.026432421587085697,
+              "p90_m": 0.1475533330543738,
+              "p95_m": 0.17996123994021282
+            }
+          }
+        },
+        {
+          "rows": [
+            17487,
+            181120
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 281,
+              "p50_m": 0.016500573782230576,
+              "p90_m": 0.05917442441503029,
+              "p95_m": 0.09257176422468882
+            },
+            "pr6": {
+              "cells": 281,
+              "p50_m": 0.054814890820229056,
+              "p90_m": 0.17633358198880966,
+              "p95_m": 0.20722080666164566
+            },
+            "mapping": {
+              "cells": 281,
+              "p50_m": 0.015137779975047394,
+              "p90_m": 0.05865763385946687,
+              "p95_m": 0.09358646513446356
+            }
+          }
+        },
+        {
+          "rows": [
+            7166,
+            191424
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 152,
+              "p50_m": 0.022675577590903773,
+              "p90_m": 0.0743233856703369,
+              "p95_m": 0.12660817018961906
+            },
+            "pr6": {
+              "cells": 152,
+              "p50_m": 0.027309299276459392,
+              "p90_m": 0.07662197034086625,
+              "p95_m": 0.08872905156671168
+            },
+            "mapping": {
+              "cells": 152,
+              "p50_m": 0.021522211335854635,
+              "p90_m": 0.07492335321986157,
+              "p95_m": 0.10230102670089664
+            }
+          }
+        },
+        {
+          "rows": [
+            23498,
+            174376
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 275,
+              "p50_m": 0.02714221501538261,
+              "p90_m": 0.07218671180794423,
+              "p95_m": 0.08944313525960607
+            },
+            "pr6": {
+              "cells": 275,
+              "p50_m": 0.05676188344957289,
+              "p90_m": 0.11605350813756911,
+              "p95_m": 0.14176429587386596
+            },
+            "mapping": {
+              "cells": 275,
+              "p50_m": 0.025953132804465984,
+              "p90_m": 0.06886307375109485,
+              "p95_m": 0.08388168286837575
+            }
+          }
+        },
+        {
+          "rows": [
+            21016,
+            177007
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 252,
+              "p50_m": 0.018364346622963768,
+              "p90_m": 0.04543160827005199,
+              "p95_m": 0.06117633739905821
+            },
+            "pr6": {
+              "cells": 252,
+              "p50_m": 0.015052245145531495,
+              "p90_m": 0.05112778093708022,
+              "p95_m": 0.06525829754788669
+            },
+            "mapping": {
+              "cells": 252,
+              "p50_m": 0.01878935361887224,
+              "p90_m": 0.04595994062255345,
+              "p95_m": 0.061174826526072694
+            }
+          }
+        },
+        {
+          "rows": [
+            9615,
+            188753
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 232,
+              "p50_m": 0.03988385212024481,
+              "p90_m": 0.150358490222486,
+              "p95_m": 0.2113239845495888
+            },
+            "pr6": {
+              "cells": 232,
+              "p50_m": 0.04093299084125612,
+              "p90_m": 0.15511223902550617,
+              "p95_m": 0.19087680388595893
+            },
+            "mapping": {
+              "cells": 232,
+              "p50_m": 0.04332881308688852,
+              "p90_m": 0.1589131999871197,
+              "p95_m": 0.2239441126437798
+            }
+          }
+        },
+        {
+          "rows": [
+            22186,
+            175754
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 261,
+              "p50_m": 0.025680098332080403,
+              "p90_m": 0.08508276571286,
+              "p95_m": 0.10180330837306661
+            },
+            "pr6": {
+              "cells": 261,
+              "p50_m": 0.028331149365835584,
+              "p90_m": 0.09881812353061104,
+              "p95_m": 0.12391021670765756
+            },
+            "mapping": {
+              "cells": 261,
+              "p50_m": 0.02698089341523857,
+              "p90_m": 0.08403998622696274,
+              "p95_m": 0.10194240659623333
+            }
+          }
+        },
+        {
+          "rows": [
+            16194,
+            182256
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 204,
+              "p50_m": 0.04204964411249279,
+              "p90_m": 0.10219196766654925,
+              "p95_m": 0.14769299361929109
+            },
+            "pr6": {
+              "cells": 204,
+              "p50_m": 0.022613804656734238,
+              "p90_m": 0.07339721083992792,
+              "p95_m": 0.18019164889791758
+            },
+            "mapping": {
+              "cells": 204,
+              "p50_m": 0.03821384710965925,
+              "p90_m": 0.10671905707207698,
+              "p95_m": 0.17006377853406834
+            }
+          }
+        },
+        {
+          "rows": [
+            10786,
+            187418
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 200,
+              "p50_m": 0.046460528761376185,
+              "p90_m": 0.10960645289275431,
+              "p95_m": 0.1293596040123734
+            },
+            "pr6": {
+              "cells": 200,
+              "p50_m": 0.047778235002944425,
+              "p90_m": 0.11807911388270156,
+              "p95_m": 0.1387451322266086
+            },
+            "mapping": {
+              "cells": 200,
+              "p50_m": 0.04276933330700505,
+              "p90_m": 0.11254787055005953,
+              "p95_m": 0.14363497263103123
+            }
+          }
+        },
+        {
+          "rows": [
+            19815,
+            178341
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 95,
+              "p50_m": 0.07467718702508463,
+              "p90_m": 0.13556390614295274,
+              "p95_m": 0.219328084813189
+            },
+            "pr6": {
+              "cells": 95,
+              "p50_m": 0.05651935101740824,
+              "p90_m": 0.09863856159211239,
+              "p95_m": 0.1592626412890202
+            },
+            "mapping": {
+              "cells": 95,
+              "p50_m": 0.06961936375987432,
+              "p90_m": 0.11877309048150972,
+              "p95_m": 0.20136001558757513
+            }
+          }
+        },
+        {
+          "rows": [
+            14951,
+            183580
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 168,
+              "p50_m": 0.026527586243038748,
+              "p90_m": 0.12256741770792837,
+              "p95_m": 0.1642378939021116
+            },
+            "pr6": {
+              "cells": 168,
+              "p50_m": 0.014078930519313637,
+              "p90_m": 0.16706411126658188,
+              "p95_m": 0.24009856902744092
+            },
+            "mapping": {
+              "cells": 168,
+              "p50_m": 0.025839383318436493,
+              "p90_m": 0.13740749590261442,
+              "p95_m": 0.19319192299234775
+            }
+          }
+        }
+      ]
+    },
+    "low": {
+      "used": 14,
+      "pooled": {
+        "control-v1": {
+          "cells": 2207,
+          "p50_m": 0.023890621446154947,
+          "p90_m": 0.08035700724587486,
+          "p95_m": 0.10046661909344214
+        },
+        "pr6": {
+          "cells": 2207,
+          "p50_m": 0.03617935665914951,
+          "p90_m": 0.11368655646364999,
+          "p95_m": 0.14469651057923566
+        },
+        "mapping": {
+          "cells": 2207,
+          "p50_m": 0.024580511401306238,
+          "p90_m": 0.08050790276188863,
+          "p95_m": 0.10274286758841714
+        }
+      },
+      "pairs": [
+        {
+          "rows": [
+            3233,
+            195265
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 84,
+              "p50_m": 0.018776764177653504,
+              "p90_m": 0.06088667392777552,
+              "p95_m": 0.06669564550787249
+            },
+            "pr6": {
+              "cells": 84,
+              "p50_m": 0.095532736768831,
+              "p90_m": 0.12267309803957875,
+              "p95_m": 0.12599530388761582
+            },
+            "mapping": {
+              "cells": 84,
+              "p50_m": 0.025002663568407968,
+              "p90_m": 0.059952423813466285,
+              "p95_m": 0.06827239075086412
+            }
+          }
+        },
+        {
+          "rows": [
+            4509,
+            194023
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 86,
+              "p50_m": 0.023744932986900502,
+              "p90_m": 0.14121083221637354,
+              "p95_m": 0.18334695366800968
+            },
+            "pr6": {
+              "cells": 86,
+              "p50_m": 0.060159342934753224,
+              "p90_m": 0.14956630114162445,
+              "p95_m": 0.1745483789730758
+            },
+            "mapping": {
+              "cells": 86,
+              "p50_m": 0.026487468176321416,
+              "p90_m": 0.12357281504455053,
+              "p95_m": 0.17371205312074844
+            }
+          }
+        },
+        {
+          "rows": [
+            5764,
+            192760
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 130,
+              "p50_m": 0.05214696698099619,
+              "p90_m": 0.08781950104145513,
+              "p95_m": 0.10376901036080309
+            },
+            "pr6": {
+              "cells": 130,
+              "p50_m": 0.11137485965048521,
+              "p90_m": 0.20589720023941557,
+              "p95_m": 0.21840891540566512
+            },
+            "mapping": {
+              "cells": 130,
+              "p50_m": 0.05371240972753055,
+              "p90_m": 0.09246249848617626,
+              "p95_m": 0.10691496566447635
+            }
+          }
+        },
+        {
+          "rows": [
+            24760,
+            173021
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 176,
+              "p50_m": 0.019146366381182,
+              "p90_m": 0.06880272326553766,
+              "p95_m": 0.09174279942866864
+            },
+            "pr6": {
+              "cells": 176,
+              "p50_m": 0.03459103411343345,
+              "p90_m": 0.11251960518229098,
+              "p95_m": 0.13140208522608982
+            },
+            "mapping": {
+              "cells": 176,
+              "p50_m": 0.021470785820939753,
+              "p90_m": 0.07245940831138675,
+              "p95_m": 0.0953156230289667
+            }
+          }
+        },
+        {
+          "rows": [
+            17487,
+            181120
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 219,
+              "p50_m": 0.013152206306517034,
+              "p90_m": 0.032655812693557135,
+              "p95_m": 0.0480865470308722
+            },
+            "pr6": {
+              "cells": 219,
+              "p50_m": 0.04576512498378582,
+              "p90_m": 0.12791393597332273,
+              "p95_m": 0.14238528717728782
+            },
+            "mapping": {
+              "cells": 219,
+              "p50_m": 0.013184964193435844,
+              "p90_m": 0.031102697578225074,
+              "p95_m": 0.04425399047501952
+            }
+          }
+        },
+        {
+          "rows": [
+            7166,
+            191424
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 144,
+              "p50_m": 0.021923062414079375,
+              "p90_m": 0.055526213971563536,
+              "p95_m": 0.07406998827440049
+            },
+            "pr6": {
+              "cells": 144,
+              "p50_m": 0.02672302414728739,
+              "p90_m": 0.0822177227312602,
+              "p95_m": 0.09160658192214943
+            },
+            "mapping": {
+              "cells": 144,
+              "p50_m": 0.01954305175637594,
+              "p90_m": 0.06731702447140918,
+              "p95_m": 0.08046450319863284
+            }
+          }
+        },
+        {
+          "rows": [
+            23498,
+            174376
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 192,
+              "p50_m": 0.020667917899991117,
+              "p90_m": 0.05693941012723557,
+              "p95_m": 0.06594081593744834
+            },
+            "pr6": {
+              "cells": 192,
+              "p50_m": 0.05017086830775275,
+              "p90_m": 0.09189562802968278,
+              "p95_m": 0.10161005809260912
+            },
+            "mapping": {
+              "cells": 192,
+              "p50_m": 0.020810251892153575,
+              "p90_m": 0.05164886132480119,
+              "p95_m": 0.06084813880031088
+            }
+          }
+        },
+        {
+          "rows": [
+            21016,
+            177007
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 175,
+              "p50_m": 0.015032031200435947,
+              "p90_m": 0.029122758893047627,
+              "p95_m": 0.03574632302604608
+            },
+            "pr6": {
+              "cells": 175,
+              "p50_m": 0.010855519203400332,
+              "p90_m": 0.03060144774732989,
+              "p95_m": 0.03683240798135252
+            },
+            "mapping": {
+              "cells": 175,
+              "p50_m": 0.016726680883727196,
+              "p90_m": 0.03199810643055114,
+              "p95_m": 0.035729955917792273
+            }
+          }
+        },
+        {
+          "rows": [
+            9615,
+            188753
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 200,
+              "p50_m": 0.032263751027240106,
+              "p90_m": 0.11089510907761652,
+              "p95_m": 0.12799043698567145
+            },
+            "pr6": {
+              "cells": 200,
+              "p50_m": 0.03717453655877356,
+              "p90_m": 0.14159602669114582,
+              "p95_m": 0.15580330292576733
+            },
+            "mapping": {
+              "cells": 200,
+              "p50_m": 0.03451839169164139,
+              "p90_m": 0.12165005714537871,
+              "p95_m": 0.14034505950451295
+            }
+          }
+        },
+        {
+          "rows": [
+            22186,
+            175754
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 208,
+              "p50_m": 0.019693361810920074,
+              "p90_m": 0.06441095591711986,
+              "p95_m": 0.08362994449051284
+            },
+            "pr6": {
+              "cells": 208,
+              "p50_m": 0.026784203681155527,
+              "p90_m": 0.07095786782487304,
+              "p95_m": 0.08608810607760613
+            },
+            "mapping": {
+              "cells": 208,
+              "p50_m": 0.02218106441007972,
+              "p90_m": 0.06440649908268314,
+              "p95_m": 0.08241995318642359
+            }
+          }
+        },
+        {
+          "rows": [
+            16194,
+            182256
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 178,
+              "p50_m": 0.04000174171288373,
+              "p90_m": 0.08558057248392928,
+              "p95_m": 0.09866410404922998
+            },
+            "pr6": {
+              "cells": 178,
+              "p50_m": 0.019425934530925615,
+              "p90_m": 0.04289619069557873,
+              "p95_m": 0.04704507198747285
+            },
+            "mapping": {
+              "cells": 178,
+              "p50_m": 0.03672559785987117,
+              "p90_m": 0.09111227604679377,
+              "p95_m": 0.10185369473369897
+            }
+          }
+        },
+        {
+          "rows": [
+            10786,
+            187418
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 179,
+              "p50_m": 0.044136228541277855,
+              "p90_m": 0.0925693006270289,
+              "p95_m": 0.10836610905086094
+            },
+            "pr6": {
+              "cells": 179,
+              "p50_m": 0.046988385250895215,
+              "p90_m": 0.11608981226789161,
+              "p95_m": 0.1263034506479023
+            },
+            "mapping": {
+              "cells": 179,
+              "p50_m": 0.03942363705790619,
+              "p90_m": 0.08614137663245536,
+              "p95_m": 0.09829792280514964
+            }
+          }
+        },
+        {
+          "rows": [
+            19815,
+            178341
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 87,
+              "p50_m": 0.07168754625464424,
+              "p90_m": 0.10782405221120347,
+              "p95_m": 0.12567677786494652
+            },
+            "pr6": {
+              "cells": 87,
+              "p50_m": 0.05510623121403335,
+              "p90_m": 0.08020177309405628,
+              "p95_m": 0.0937605131718329
+            },
+            "mapping": {
+              "cells": 87,
+              "p50_m": 0.0681619097025914,
+              "p90_m": 0.10408734316966127,
+              "p95_m": 0.11266186196890131
+            }
+          }
+        },
+        {
+          "rows": [
+            14951,
+            183580
+          ],
+          "metrics": {
+            "control-v1": {
+              "cells": 149,
+              "p50_m": 0.022534455072114046,
+              "p90_m": 0.09464796236177016,
+              "p95_m": 0.11809951160822277
+            },
+            "pr6": {
+              "cells": 149,
+              "p50_m": 0.012678026549776455,
+              "p90_m": 0.14038958652528094,
+              "p95_m": 0.16211036128302028
+            },
+            "mapping": {
+              "cells": 149,
+              "p50_m": 0.02393780451019656,
+              "p90_m": 0.10303776033650007,
+              "p95_m": 0.13113747712620433
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -40,6 +40,7 @@ class ImuProcess {
     void Process(const MeasureGroup &meas, ESKF &kf_state, CloudPtr &scan);
 
     bool IsIMUInited() const { return imu_need_init_ == false; }
+    void SetClockDeskew(bool enabled) { clock_deskew_ = enabled; }
     void SetUseIMUFilter(bool enabled) { use_imu_filter_ = enabled; }
     bool UseIMUFilter() const { return use_imu_filter_; }
 
@@ -76,6 +77,7 @@ class ImuProcess {
     bool b_first_frame_ = true;
     bool imu_need_init_ = true;
 
+    bool clock_deskew_ = false;
     bool use_imu_filter_ = true;
     IMUFilter filter_;
 };
@@ -178,7 +180,7 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
     const bool use_exact_gyro_scale = std::getenv("LF_EXPERIMENT_EXACT_GYRO_SCALE") != nullptr;
 
     /*** add the imu_ of the last frame-tail to the of current frame-head ***/
-    static const bool use_clock_deskew = std::getenv("LF_EXPERIMENT_CLOCK_DESKEW") != nullptr;
+    const bool use_clock_deskew = clock_deskew_ || std::getenv("LF_EXPERIMENT_CLOCK_DESKEW") != nullptr;
     auto v_imu = meas.imu_;
     v_imu.push_front(last_imu_);
     const double &imu_end_time = v_imu.back()->timestamp;
