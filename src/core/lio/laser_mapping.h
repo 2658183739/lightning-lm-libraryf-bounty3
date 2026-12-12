@@ -179,6 +179,9 @@ class LaserMapping {
     std::vector<Keyframe::Ptr> pending_scans_;
     std::vector<std::vector<Keyframe::Ptr>> detail_scans_;
     size_t logged_frames_ = 0;
+    // Export-only observations and small tilt increments. One entry per graph node.
+    std::vector<std::vector<Keyframe::Ptr>> upper_scans_;
+    std::vector<Vec3d> export_tilt_;
     void SelectDetailScans(const Keyframe::Ptr &next);
     bool adaptive_input_ = false;
     double last_sync_end_ = 0.;

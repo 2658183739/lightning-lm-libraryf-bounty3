@@ -818,15 +818,57 @@ void LidarLoc::Align(const CloudPtr& input, double scan_end_time) {
                                 (last_lo_pose_.so3().inverse() * current_lo_pose_.so3()).log().norm() > .07 &&
                                 (guess_from_lo.so3().inverse() * current_pose_esti.so3()).log().norm() > .04;
         if (tracking_tree_ && RefineTracking(*tracking_tree_, input, guess_from_lo, refined, rapid_turn)) {
-            const double support = TrackingScore(*pcl_ndt_, input, refined);
+            double support = TrackingScore(*pcl_ndt_, input, refined);
             constexpr double margin = 0.60;
             const char* arbitrate = std::getenv("LF_EXPERIMENT_TRACKING_SUPPORT");
             const double turn = (guess_from_lo.so3().inverse() * current_pose_esti.so3()).log().norm();
+            // In a sharp turn the coarse NDT optimum can lie far from the
+            // odometry-supported surface. Search locally only if the fine fit
+            // failed the usual support or continuity test. Keep the confidence
+            // threshold, the trust region and the original fallback intact.
+            const auto near_prior = [&](const SE3& pose) {
+                return (guess_from_lo.translation() - pose.translation()).norm() < .10 &&
+                       (guess_from_lo.so3().inverse() * pose.so3()).log().norm() < .015;
+            };
+            const char* guard = std::getenv("LF_EXPERIMENT_TURN_SHOCK");
+            if (guard && std::string(guard) == "1" && rapid_turn && turn > .09 && turn < .35 &&
+                (guess_from_lo.translation() - current_pose_esti.translation()).norm() < .6 &&
+                std::isfinite(support) && (support < options_.min_tracking_confidence_ || !near_prior(refined))) {
+                SE3 best = near_prior(refined) ? refined : guess_from_lo;
+                double score = TrackingScore(*pcl_ndt_, input, best);
+                for (int i = 0; i < 6 && score < options_.min_tracking_confidence_; ++i) {
+                    const SE3 center = best;
+                    const double previous = score;
+                    for (int axis = 0; axis < 6; ++axis) {
+                        for (double sign : {-1., 1.}) {
+                            SE3 trial = center;
+                            const Vec3d direction = sign * Vec3d::Unit(axis % 3);
+                            if (axis < 3) {
+                                trial.translation() += .02 * direction;
+                            } else {
+                                trial.so3() *= SO3::exp(.003 * direction);
+                            }
+                            if (!near_prior(trial)) continue;
+                            const double value = TrackingScore(*pcl_ndt_, input, trial);
+                            if (std::isfinite(value) && value > score) {
+                                best = trial;
+                                score = value;
+                            }
+                        }
+                    }
+                    if (score <= previous) break;
+                }
+                LOG(INFO) << "Turn guard: support=" << support << " -> " << score
+                          << ", shift=" << (best.translation() - guess_from_lo.translation()).norm();
+                if (std::isfinite(score) && score >= options_.min_tracking_confidence_) {
+                    refined = best;
+                    support = score;
+                }
+            }
             const bool stable_prior = lo_reliable_ && match_fail_count_ == 0 && elapsed > 0. && elapsed <= .35 &&
                                       turn > .04 && turn < .35 &&
                                       (guess_from_lo.translation() - current_pose_esti.translation()).norm() < .6 &&
-                                      (guess_from_lo.translation() - refined.translation()).norm() < .10 &&
-                                      (guess_from_lo.so3().inverse() * refined.so3()).log().norm() < .015;
+                                      near_prior(refined);
             if (std::isfinite(support) && support >= options_.min_tracking_confidence_ &&
                 (support + margin >= fitness_score || (rapid_turn && stable_prior) ||
                  (arbitrate && std::string(arbitrate) == "1" &&

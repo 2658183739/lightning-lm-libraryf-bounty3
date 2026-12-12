@@ -7,6 +7,7 @@
 #include <map>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace lightning::structure {
@@ -15,7 +16,8 @@ namespace lightning::structure {
 // geometry at full resolution and look for vertical persistence above it.
 // Count occupied height bands, not hits: a single dense sweep is not a wall.
 template<class Cloud, class Track>
-void Compact(Cloud& cloud, const Track& path) {
+void Compact(Cloud& cloud, const Track& path, const Cloud* reserve = nullptr, Cloud* dense = nullptr) {
+    if (dense) *dense = cloud;
     if (path.empty() || cloud.empty()) return;
     constexpr double radius = .25, voxel = 1.0;
     constexpr int bands = 9;
@@ -40,6 +42,7 @@ void Compact(Cloud& cloud, const Track& path) {
     std::unordered_map<uint64_t, double> heights;
     std::map<std::tuple<int, int, int>, std::pair<int, size_t>> strongest;
     std::vector<unsigned char> keep(end, 0);
+    std::vector<unsigned char> support(reserve ? end : 0);
     for (size_t i = 0; i < end; ++i) {
         const auto& p = cloud[i];
         const int x = grid(p.x), y = grid(p.y);
@@ -79,6 +82,7 @@ void Compact(Cloud& cloud, const Track& path) {
                 }
             }
         }
+        if (reserve) support[i] = static_cast<unsigned char>(score);
         if (score >= bands) keep[i] = 1;
         // Cover every occupied coarse cell with a real observed point. Stable
         // first-hit ties avoid generating centroids in free space.
@@ -86,10 +90,61 @@ void Compact(Cloud& cloud, const Track& path) {
         if (score + 1 > best.first) best = {score + 1, i};
     }
     for (const auto& entry : strongest) keep[entry.second.second] = 1;
+    // Freeze all support decisions on the original grid. Upper returns from
+    // unused scans cannot create new coarse cells or vote for one another.
+    std::vector<size_t> extra;
+    if (reserve && dense && !reserve->empty()) {
+        struct Bin {
+            int x, y, z;
+            bool operator==(const Bin& b) const { return x == b.x && y == b.y && z == b.z; }
+        };
+        struct Hash {
+            size_t operator()(const Bin& b) const {
+                return (b.x * 73856093u) ^ (b.y * 19349663u) ^ (b.z * 83492791u);
+            }
+        };
+        auto fine = [](float a) { return static_cast<int>(std::floor(a * 20.f)); };
+        std::unordered_set<Bin, Hash> occupied;
+        occupied.reserve(end);
+        for (const auto& p : cloud) occupied.insert({fine(p.x), fine(p.y), fine(p.z)});
+        for (const auto& p : *reserve) {
+            if (!(std::abs(p.x) < 1.e7 && std::abs(p.y) < 1.e7 && std::abs(p.z) < 1.e7)) continue;
+            const int x = grid(p.x), y = grid(p.y);
+            const auto height = heights.find(key(x, y));
+            if (height == heights.end() || p.z < height->second + 2.5) continue;
+            if (!strongest.count({x, y, grid(p.z)})) continue;
+            const Bin bin{fine(p.x), fine(p.y), fine(p.z)};
+            if (occupied.count(bin)) continue;
+            const int u = xy(p.x), v = xy(p.y);
+            double best = .20 * .20;  // two base voxels, within one column radius
+            size_t nearest = end;
+            for (int a = u - 1; a <= u + 1; ++a) {
+                for (int b = v - 1; b <= v + 1; ++b) {
+                    const auto cell = columns.find(key(a, b));
+                    if (cell == columns.end()) continue;
+                    for (size_t j = cell->second; j < end; j = next[j]) {
+                        const auto& q = cloud[j];
+                        const double dx = double(q.x) - p.x, dy = double(q.y) - p.y, dz = double(q.z) - p.z;
+                        const double d = dx * dx + dy * dy + dz * dz;
+                        if (d < best || (d == best && j < nearest)) {
+                            best = d;
+                            nearest = j;
+                        }
+                    }
+                }
+            }
+            if (nearest == end || support[nearest] < bands) continue;
+            occupied.insert(bin);
+            // Require two additional occupied height bands for localization.
+            if (support[nearest] >= bands + 2) extra.push_back(dense->size());
+            dense->push_back(p);
+        }
+    }
     size_t written = 0;
     for (size_t i = 0; i < end; ++i) {
         if (keep[i]) cloud[written++] = cloud[i];
     }
     cloud.resize(written);
+    for (const auto i : extra) cloud.push_back((*dense)[i]);
 }
 }  // namespace lightning::structure

@@ -999,6 +999,41 @@ std::vector<size_t> DetailChain(const std::vector<Keyframe::Ptr> &samples, bool 
     std::reverse(chain.begin(), chain.end());
     return chain;
 }
+
+// Apply the same trajectory correction to indexed views and spare scans.
+// Neither stream changes the graph or the odometry used for interpolation.
+template <class Visitor>
+void ProjectInterval(const Keyframe::Ptr& a, const Keyframe::Ptr& b,
+                     const std::vector<Keyframe::Ptr>& scans, Visitor visit) {
+    if (scans.empty()) return;
+    const SE3 la = a->GetLIOPose(), lb = b->GetLIOPose();
+    const SE3 oa = a->GetOptPose(), ob = b->GetOptPose();
+    const auto ra = oa.so3() * la.so3().inverse();
+    const auto rb = ob.so3() * lb.so3().inverse();
+    const Vec3d dr = (ra.inverse() * rb).log();
+    const double t0 = a->GetState().timestamp_;
+    const double dt = b->GetState().timestamp_ - t0;
+    if (!(dt > 0.)) return;
+    for (const auto &p : scans) {
+        const double u = (p->GetState().timestamp_ - t0) / dt;
+        if (!(u > 0. && u < 1.)) continue;
+        const auto rc = ra * Sophus::SO3d::exp(u * dr);
+        const SE3 q = p->GetLIOPose();
+        const Vec3d local = q.translation() - (1.-u)*la.translation() - u*lb.translation();
+        const Vec3d pos = (1.-u)*oa.translation() + u*ob.translation() + rc*local;
+        visit(p, SE3(rc*q.so3(), pos));
+    }
+}
+
+Vec3d SweepTilt(const Keyframe::Ptr& a, const Keyframe::Ptr& b) {
+    const auto from = a->GetState(), to = b->GetState();
+    const double dt = to.timestamp_ - from.timestamp_;
+    if (!(dt > 0. && dt <= .16)) return Vec3d::Zero();
+    Vec3d inc = (to.rot_ * from.rot_.inverse()).log();
+    inc.z() = 0.;
+    return inc;
+}
+
 }  // namespace
 
 
@@ -1006,7 +1041,15 @@ std::vector<size_t> DetailChain(const std::vector<Keyframe::Ptr> &samples, bool 
 // checks yaw and translation when there are enough intermediate scans.
 void LaserMapping::SelectDetailScans(const Keyframe::Ptr &next) {
     detail_scans_.emplace_back();
-    if (!last_kf_ || pending_scans_.empty()) return;
+    const bool reserve = !near_field_ && std::getenv("LF_EXPERIMENT_RESERVE") &&
+                         std::getenv("LF_EXPERIMENT_COMPACT_DETAIL") &&
+                         std::getenv("LF_EXPERIMENT_MOTION_DETAIL") && skip_lidar_num_ < 2 &&
+                         !std::getenv("LF_EXPERIMENT_SPARSE_INPUT");
+    if (reserve) {
+        upper_scans_.emplace_back();
+        export_tilt_.emplace_back(Vec3d::Zero());
+    }
+    if (!last_kf_ || (!reserve && pending_scans_.empty())) return;
     std::vector<Keyframe::Ptr> samples{last_kf_};
     samples.insert(samples.end(), pending_scans_.begin(), pending_scans_.end());
     pending_scans_.clear();
@@ -1014,7 +1057,29 @@ void LaserMapping::SelectDetailScans(const Keyframe::Ptr &next) {
     if (!near_field_ && std::getenv("LF_EXPERIMENT_COMPACT_DETAIL")) {
         const bool bounded = std::getenv("LF_EXPERIMENT_MOTION_DETAIL") && skip_lidar_num_ < 2 &&
                              !std::getenv("LF_EXPERIMENT_SPARSE_INPUT");
-        for (size_t j : DetailChain(samples, bounded)) {
+        const auto selected = DetailChain(samples, bounded);
+        if (reserve) {
+            // Small symmetric second difference for the exported graph poses.
+            // Receive each half once, when that interval has closed.
+            const size_t i = export_tilt_.size() - 1;
+            if (i) export_tilt_[i-1] += .04 * SweepTilt(samples[0], samples[1]);
+            export_tilt_[i] -= .04 * SweepTilt(samples[samples.size()-2], next);
+            // Graph and detail frames already contribute to the base. Do not
+            // count them again. Retain real, previously unused upper returns.
+            for (size_t j = 1; j + 1 < samples.size(); ++j) {
+                if (std::find(selected.begin(), selected.end(), j) != selected.end()) continue;
+                const auto &view = samples[j];
+                const auto up = view->GetLIOPose().so3().matrix().row(2).cast<float>().eval();
+                CloudPtr retained(new PointCloudType);
+                for (const auto &p : *view->GetCloud()) {
+                    if (up.dot(p.getVector3fMap()) > 2.5f) retained->push_back(p);
+                }
+                if (retained->empty()) continue;
+                retained->points.shrink_to_fit();
+                upper_scans_.back().push_back(std::make_shared<Keyframe>(0, retained, view->GetState()));
+            }
+        }
+        for (size_t j : selected) {
             const auto &view = samples[j];
             // The full graph keyframes retain their original range and resolution.
             auto cloud = VoxelGrid(view->GetCloud(), bounded ? .45f : .30f);
@@ -1026,10 +1091,16 @@ void LaserMapping::SelectDetailScans(const Keyframe::Ptr &next) {
             }
             cloud->points.shrink_to_fit();
             auto state = view->GetState();
-            // Adjacent sweeps share high-frequency roll/pitch jitter. Only the
-            // supplemental view gets a limited two-sample estimate. Preserve
-            // the original clock, odometry, translation and all graph anchors.
-            if (bounded && std::getenv("LF_EXPERIMENT_DETAIL_TILT")) {
+            if (reserve) {
+                // Attenuate the estimate at reversals and clip the angular step.
+                const Vec3d ahead = SweepTilt(view, samples[j+1]);
+                const Vec3d behind = SweepTilt(samples[j-1], view);
+                const double ratio = (ahead - behind).norm() / (4. * ((ahead + behind).norm() + 1.e-6));
+                Vec3d step = .72 * ahead - .10 * behind;
+                if (step.norm() > .04) step *= .04 / step.norm();
+                step *= std::max(0., 1. - ratio * ratio);
+                state.rot_ = SO3::exp(step) * state.rot_;
+            } else if (bounded && std::getenv("LF_EXPERIMENT_DETAIL_TILT")) {
                 const auto newer = samples[j + 1]->GetState();
                 const double dt = newer.timestamp_ - state.timestamp_;
                 if (dt > 0. && dt <= .16) {
@@ -1084,26 +1155,15 @@ std::vector<Keyframe::Ptr> LaserMapping::ExportKeyframes() {
     };
     for (size_t i = 0; i < all_keyframes_.size(); ++i) {
         const auto &b = all_keyframes_[i];
-        if (i && !detail_scans_[i].empty()) {
-            const auto &a = all_keyframes_[i-1];
-            const SE3 la = a->GetLIOPose(), lb = b->GetLIOPose();
-            const SE3 oa = a->GetOptPose(), ob = b->GetOptPose();
-            const auto ra = oa.so3() * la.so3().inverse();
-            const auto rb = ob.so3() * lb.so3().inverse();
-            const Vec3d dr = (ra.inverse() * rb).log();
-            const double t0 = a->GetState().timestamp_;
-            const double dt = b->GetState().timestamp_ - t0;
-            for (const auto &p : detail_scans_[i]) {
-                const double u = (p->GetState().timestamp_ - t0) / dt;
-                if (!(u > 0. && u < 1.)) continue;
-                const auto rc = ra * Sophus::SO3d::exp(u * dr);
-                const SE3 q = p->GetLIOPose();
-                const Vec3d local = q.translation() - (1.-u)*la.translation() - u*lb.translation();
-                const Vec3d pos = (1.-u)*oa.translation() + u*ob.translation() + rc*local;
-                append(p, SE3(rc*q.so3(), pos));
-            }
+        if (i) ProjectInterval(all_keyframes_[i-1], b, detail_scans_[i], append);
+        SE3 opt = b->GetOptPose();
+        if (export_tilt_.size() == all_keyframes_.size()) {
+            Vec3d step = export_tilt_[i];
+            if (step.norm() > .004) step *= .004 / step.norm();
+            const auto raw = b->GetLIOPose().so3();
+            opt = SE3(opt.so3() * raw.inverse() * SO3::exp(step) * raw, opt.translation());
         }
-        append(b, b->GetOptPose());
+        append(b, opt);
     }
     LOG(INFO) << "Map export: graph " << all_keyframes_.size() << " indexed scans " << frames.size();
     return frames;
@@ -1241,13 +1301,34 @@ CloudPtr LaserMapping::GetGlobalMap(bool use_lio_pose, bool use_voxel, float res
                 global_map_filtered->height = 1;
                 global_map_filtered->width = global_map_filtered->size();
                 global_map_filtered->is_dense = false;
-                if (pcl::io::savePCDFileBinaryCompressed(dense, *global_map_filtered) < 0) {
-                    throw std::runtime_error("Cannot save dense map");
+                const char* uniform = std::getenv("LF_EXPERIMENT_RESERVE");
+                if (pcl::io::savePCDFileBinaryCompressed(uniform ? uniform : dense, *global_map_filtered) < 0) {
+                    throw std::runtime_error("Cannot save uniform map");
                 }
                 std::vector<Vec3d> path;
                 for (const auto& kf : all_keyframes_) path.push_back(kf->GetOptPose().translation());
                 const auto before = global_map_filtered->size();
-                structure::Compact(*global_map_filtered, path);
+                if (uniform) {
+                    if (upper_scans_.size() != all_keyframes_.size()) {
+                        throw std::runtime_error("Missing upper scan intervals");
+                    }
+                    PointCloudType extra, complete;
+                    auto collect_upper = [&](const Keyframe::Ptr& p, const SE3& pose) {
+                        PointCloudType aligned;
+                        pcl::transformPointCloud(*p->GetCloud(), aligned, pose.matrix());
+                        extra += aligned;
+                    };
+                    for (size_t i = 1; i < upper_scans_.size(); ++i) {
+                        ProjectInterval(all_keyframes_[i-1], all_keyframes_[i], upper_scans_[i], collect_upper);
+                    }
+                    structure::Compact(*global_map_filtered, path, &extra, &complete);
+                    if (pcl::io::savePCDFileBinaryCompressed(dense, complete) < 0) {
+                        throw std::runtime_error("Cannot save multiresolution map");
+                    }
+                    LOG(INFO) << "Upper returns: " << extra.size() << " retained " << complete.size() - before;
+                } else {
+                    structure::Compact(*global_map_filtered, path);
+                }
                 LOG(INFO) << "Structure export: " << before << " -> " << global_map_filtered->size();
             }
         }

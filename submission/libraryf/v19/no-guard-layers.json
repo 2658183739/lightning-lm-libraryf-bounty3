@@ -1,0 +1,252 @@
+{
+  "uniform_points": 2316671,
+  "original_points_preserved": 2316671,
+  "added_fine_voxels": 286356,
+  "uniform_sha256": "9d3502e0d3ffd78d8e465f7e1c9b0a7e4db9fcb9ce0ba09b6e8bfe92ef072dbd",
+  "uniform_native": {
+    "alignment": null,
+    "walls": {
+      "north": {
+        "pcd_points": 10217,
+        "tangent_p05_p95_span_m": 65.48740463256836,
+        "supported": true,
+        "angle_deg": 1.0376898999021509,
+        "in_sample_rms_m": 0.3116931499645244
+      },
+      "south": {
+        "pcd_points": 8438,
+        "tangent_p05_p95_span_m": 58.368026733398445,
+        "supported": true,
+        "angle_deg": 0.4411842737591769,
+        "in_sample_rms_m": 0.4108346489223914
+      },
+      "west": {
+        "pcd_points": 10181,
+        "tangent_p05_p95_span_m": 47.83732604980469,
+        "supported": true,
+        "angle_deg": 91.15149056514322,
+        "in_sample_rms_m": 0.4899823313272058
+      },
+      "east": {
+        "pcd_points": 18957,
+        "tangent_p05_p95_span_m": 55.28569030761719,
+        "supported": true,
+        "angle_deg": 90.86018209929226,
+        "in_sample_rms_m": 0.4512618653498248
+      }
+    },
+    "angle_deviations_deg": {
+      "north-east": 0.17750780060988802,
+      "east-south": 0.41899782553308285,
+      "south-west": 0.7103062913840432,
+      "west-north": 0.11380066524107235,
+      "north-south": 0.596505626142974,
+      "east-west": 0.2913084658509604
+    },
+    "max_angle_deviation_deg": 0.7103062913840432,
+    "longest_over_shortest_side": 1.0120198409398142,
+    "side_lengths_m": [
+      101.54004136265826,
+      100.33404213534283,
+      100.49519473117871,
+      100.84278795015605
+    ],
+    "corner_max_deg": 0.7103062913840432,
+    "corner_rms_deg": 0.4256036348728343
+  },
+  "dense_sha256": "9a5a9ac56bc7b4c00ff8cebaddbab887c0b0abf1a656bf5687fbba8079534710",
+  "native_sha256": "22377eafbc777ae2531db0216420945ccef981b63708cf87edd9dddc83473f54",
+  "dense_points": 2603027,
+  "native_points": 1879709,
+  "occupied_metre_cells": 75560,
+  "retained_metre_cells": 75560,
+  "near_ground_points": 1707225,
+  "retained_near_ground": 1707225,
+  "dense_native": {
+    "alignment": null,
+    "walls": {
+      "north": {
+        "pcd_points": 24211,
+        "tangent_p05_p95_span_m": 59.87757587432861,
+        "supported": true,
+        "angle_deg": 1.0893099869325873,
+        "in_sample_rms_m": 0.2361290397717382
+      },
+      "south": {
+        "pcd_points": 23083,
+        "tangent_p05_p95_span_m": 54.656288528442374,
+        "supported": true,
+        "angle_deg": 0.5356409471185088,
+        "in_sample_rms_m": 0.4490042102371924
+      },
+      "west": {
+        "pcd_points": 26382,
+        "tangent_p05_p95_span_m": 40.27498016357421,
+        "supported": true,
+        "angle_deg": 91.11252382480909,
+        "in_sample_rms_m": 0.3216589272046236
+      },
+      "east": {
+        "pcd_points": 70259,
+        "tangent_p05_p95_span_m": 56.17960662841796,
+        "supported": true,
+        "angle_deg": 91.07026256978845,
+        "in_sample_rms_m": 0.23226749481564074
+      }
+    },
+    "angle_deviations_deg": {
+      "north-east": 0.019047417144136602,
+      "east-south": 0.5346216226699454,
+      "south-west": 0.5768828776905792,
+      "west-north": 0.023213837876497223,
+      "north-south": 0.5536690398140784,
+      "east-west": 0.042261255020633826
+    },
+    "max_angle_deviation_deg": 0.5768828776905792,
+    "longest_over_shortest_side": 1.0096872738531268,
+    "side_lengths_m": [
+      101.49586037078032,
+      100.77280672753028,
+      100.5220754971547,
+      100.8425702771639
+    ],
+    "corner_max_deg": 0.5768828776905792,
+    "corner_rms_deg": 0.3935466364891296
+  },
+  "bin_shifts": {
+    "north": [
+      {
+        "origin_offset_m": -0.0,
+        "center_m": -117.39999999999993,
+        "points": 17024,
+        "angle_deg": 1.1313916327036169,
+        "rms_m": 0.15938450543226212
+      },
+      {
+        "origin_offset_m": -0.1,
+        "center_m": -117.49999999999993,
+        "points": 17097,
+        "angle_deg": 1.1447538334011174,
+        "rms_m": 0.15858061784765437
+      },
+      {
+        "origin_offset_m": -0.2,
+        "center_m": -117.19999999999993,
+        "points": 16733,
+        "angle_deg": 1.0969542730939275,
+        "rms_m": 0.15624184992614232
+      },
+      {
+        "origin_offset_m": -0.3,
+        "center_m": -117.29999999999993,
+        "points": 16908,
+        "angle_deg": 1.1150551653377219,
+        "rms_m": 0.15916224016233171
+      }
+    ],
+    "south": [
+      {
+        "origin_offset_m": -0.0,
+        "center_m": -219.0,
+        "points": 14666,
+        "angle_deg": 0.8847415588635101,
+        "rms_m": 0.3138668863955015
+      },
+      {
+        "origin_offset_m": -0.1,
+        "center_m": -219.09999999999997,
+        "points": 14666,
+        "angle_deg": 0.8847415588635101,
+        "rms_m": 0.3138668863955015
+      },
+      {
+        "origin_offset_m": -0.2,
+        "center_m": -219.2,
+        "points": 14663,
+        "angle_deg": 0.8842740523267025,
+        "rms_m": 0.3137755184931506
+      },
+      {
+        "origin_offset_m": -0.3,
+        "center_m": -218.89999999999998,
+        "points": 14666,
+        "angle_deg": 0.8847415588635101,
+        "rms_m": 0.3138668863955015
+      }
+    ],
+    "west": [
+      {
+        "origin_offset_m": -0.0,
+        "center_m": 1.000000000000008,
+        "points": 6386,
+        "angle_deg": 91.21071658415634,
+        "rms_m": 0.24907639097733505
+      },
+      {
+        "origin_offset_m": -0.1,
+        "center_m": 1.3000000000000087,
+        "points": 6347,
+        "angle_deg": 91.11874571285543,
+        "rms_m": 0.26724631015494205
+      },
+      {
+        "origin_offset_m": -0.2,
+        "center_m": 1.200000000000009,
+        "points": 6368,
+        "angle_deg": 91.14416325119994,
+        "rms_m": 0.2639196803697895
+      },
+      {
+        "origin_offset_m": -0.3,
+        "center_m": 1.1000000000000076,
+        "points": 6376,
+        "angle_deg": 91.17801397910814,
+        "rms_m": 0.25525269075234447
+      }
+    ],
+    "east": [
+      {
+        "origin_offset_m": -0.0,
+        "center_m": 101.20000000000012,
+        "points": 19188,
+        "angle_deg": 91.11198088804592,
+        "rms_m": 0.16747656545825668
+      },
+      {
+        "origin_offset_m": -0.1,
+        "center_m": 101.10000000000012,
+        "points": 19189,
+        "angle_deg": 91.11207175472708,
+        "rms_m": 0.16793367016067867
+      },
+      {
+        "origin_offset_m": -0.2,
+        "center_m": 101.40000000000012,
+        "points": 19185,
+        "angle_deg": 91.11355850730085,
+        "rms_m": 0.16545880280190867
+      },
+      {
+        "origin_offset_m": -0.3,
+        "center_m": 101.30000000000013,
+        "points": 19187,
+        "angle_deg": 91.11253091053632,
+        "rms_m": 0.1667470609277652
+      }
+    ]
+  },
+  "tracking": {
+    "samples": 5187,
+    "p95_m": 0.03813829777837854,
+    "max_m": 0.2952964745225318,
+    "over_5cm": 102,
+    "longest_over_5cm": 34,
+    "over_10cm": 6,
+    "longest_over_10cm": 3
+  },
+  "sample_times_sha256": "a9902d5b93908f3e59cae9c3f6a767c5876be5148a731b10c9de582e8c757063",
+  "trajectory_sha256": [
+    "a9105672f23b5168f1d79a30fba6989d59b21e26c25add8d1e658e5754ed61b3",
+    "a9105672f23b5168f1d79a30fba6989d59b21e26c25add8d1e658e5754ed61b3"
+  ]
+}
