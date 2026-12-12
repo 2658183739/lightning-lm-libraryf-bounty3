@@ -493,8 +493,6 @@ bool BlockSolver<Traits>::BuildSystem() {
                           e->LinearizeOplus();
                           // 求AtA 和 AtB ，这个也可以并行，但需要锁每个block
                           e->ConstructQuadraticForm();
-                          // 将边的Hessian拷回大的hessian阵
-                          e->CopyHessianToSolver();
                       });
 
         // 将顶点的hessian拷回大的hessian阵
@@ -512,13 +510,18 @@ bool BlockSolver<Traits>::BuildSystem() {
                           e->LinearizeOplus();
                           // 求AtA 和 AtB ，这个也可以并行，但需要锁每个block
                           e->ConstructQuadraticForm();
-                          // 将边的Hessian拷回大的hessian阵
-                          e->CopyHessianToSolver();
                       });
 
         // 将顶点的hessian拷回大的hessian阵
         std::for_each(std::execution::seq, optimizer_->ActiveVertices().begin(), optimizer_->ActiveVertices().end(),
                       [](const auto& v) { v->CopyHessianToSolver(); });
+    }
+
+    // Multiple edges may contribute to the same sparse off-diagonal block.
+    // Accumulate their private Hessians serially to avoid both lost updates and
+    // data races when edge linearization/quadratic-form construction is parallel.
+    for (const auto& e : optimizer_->ActiveEdges()) {
+        e->CopyHessianToSolver();
     }
 
     // flush the current system in a sparse block matrix

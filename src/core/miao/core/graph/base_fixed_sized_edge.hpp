@@ -127,14 +127,20 @@ void BaseFixedSizedEdge<D, E, VertexTypes...>::CopyEdgeHessianM() {
         if (h.hessian_in_solver_ == nullptr) {
             return;
         }
-        memcpy(h.hessian_in_solver_, h.hessian_.data(), sizeof(double) * h.hessian_.rows() * h.hessian_.cols());
+        const auto element_count = h.hessian_.size();
+        for (Eigen::Index i = 0; i < element_count; ++i) {
+            h.hessian_in_solver_[i] += h.hessian_.data()[i];
+        }
         h.hessian_.setZero();
     } else {
         auto &h = std::get<K>(hessian_tuple_);
         if (h.hessian_in_solver_ == nullptr) {
             return;
         }
-        memcpy(h.hessian_in_solver_, h.hessian_.data(), sizeof(double) * h.hessian_.rows() * h.hessian_.cols());
+        const auto element_count = h.hessian_.size();
+        for (Eigen::Index i = 0; i < element_count; ++i) {
+            h.hessian_in_solver_[i] += h.hessian_.data()[i];
+        }
         h.hessian_.setZero();
     }
 }

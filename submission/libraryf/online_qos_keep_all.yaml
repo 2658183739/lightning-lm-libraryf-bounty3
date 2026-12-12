@@ -1,0 +1,7 @@
+/LIDAR/POINTS:
+  reliability: reliable
+  history: keep_all
+/IMU:
+  reliability: reliable
+  history: keep_last
+  depth: 100

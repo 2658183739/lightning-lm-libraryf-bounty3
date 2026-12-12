@@ -106,6 +106,7 @@ class LaserMapping {
    private:
     // sync lidar with imu
     bool SyncPackages();
+    bool NormalizeRoboSenseClock(PointCloudType &cloud, double &begin, double &end);
 
     void ObsModel(NavState &s, ESKF::CustomObservationModel &obs);
 
@@ -164,7 +165,10 @@ class LaserMapping {
     std::vector<Vec4f> plane_coef_;          // plane coeffs
 
     std::mutex mtx_buffer_;
-    std::deque<double> time_buffer_;
+    struct ScanTiming { double begin; double end = 0.0; };
+    std::deque<ScanTiming> time_buffer_;
+    double last_point_clock_end_ = 0.0;
+    double previous_raw_header_ = 0.0;
 
     std::deque<PointCloudType::Ptr> lidar_buffer_;
     std::deque<lightning::IMUPtr> imu_buffer_;

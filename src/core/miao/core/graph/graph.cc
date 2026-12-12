@@ -83,8 +83,10 @@ bool Graph::DetachVertex(std::shared_ptr<Vertex> v) {
     }
 
     assert(it->second == v);
-    for (auto& iter : v->GetEdges()) {
-        auto e = iter;
+    // SetEdgeVertex removes the edge from v's adjacency list, so iterate over
+    // a snapshot rather than invalidating the list being traversed.
+    const auto incident_edges = v->GetEdges();
+    for (const auto& e : incident_edges) {
         for (size_t i = 0; i < e->GetVertices().size(); i++) {
             if (v.get() == e->GetVertex(i)) {
                 SetEdgeVertex(e, i, nullptr);
@@ -105,12 +107,12 @@ bool Graph::RemoveEdge(Edge* e) {
     /// note: 直接在edges里移除it会导致shared_ptr计数清零，e变为dangling pointer
     std::shared_ptr<Edge> edge_to_remove = *it;
     edges_.erase(it);
-    for (const auto& vit : e->GetVertices()) {
+    for (const auto& vit : edge_to_remove->GetVertices()) {
         if (vit == nullptr) {
             continue;
         }
 
-        vit->RemoveEdge((*it).get());
+        vit->RemoveEdge(edge_to_remove.get());
     }
     return true;
 }
@@ -140,7 +142,10 @@ bool Graph::RemoveVertex(std::shared_ptr<Vertex> v, bool detach) {
 
     // remove all edges which are entering or leaving v;
     int cnt_removed_edges = 0;
-    for (auto& e : v->GetEdges()) {
+    // RemoveEdge mutates the adjacency list, so retain the incident edges
+    // before removing them.
+    const auto incident_edges = v->GetEdges();
+    for (const auto& e : incident_edges) {
         RemoveEdge(e);
         cnt_removed_edges++;
     }

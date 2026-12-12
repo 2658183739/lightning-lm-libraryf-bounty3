@@ -1,6 +1,9 @@
 #include <pcl/common/transforms.h>
 #include <yaml-cpp/yaml.h>
+#include <algorithm>
+#include <cstdlib>
 #include <fstream>
+#include <limits>
 
 #include "common/options.h"
 #include "core/lightning_math.hpp"
@@ -377,25 +380,97 @@ void LaserMapping::MakeKF() {
     last_kf_ = kf;
 }
 
+bool LaserMapping::NormalizeRoboSenseClock(PointCloudType &cloud, double &begin, double &end) {
+    constexpr double kHeaderToleranceMs = 350.0;
+    constexpr double kTailMarginMs = 35.0;
+    constexpr double kMinPointTimeSpanMs = 15.0;
+    constexpr size_t kMinTimedPoints = 100;
+
+    std::vector<double> offsets;
+    offsets.reserve(cloud.size());
+    for (const auto &point : cloud) {
+        if (std::isfinite(point.timestamp) && std::abs(point.timestamp) <= kHeaderToleranceMs) {
+            offsets.push_back(point.timestamp);
+        }
+    }
+    // A cloud without a coherent clock must not move the IMU cursor.
+    if (offsets.size() < kMinTimedPoints || offsets.size() < cloud.size() * 0.8) {
+        return false;
+    }
+    const size_t tail = offsets.size() / 100;
+    auto low = offsets.begin() + tail;
+    auto high = offsets.end() - 1 - tail;
+    std::nth_element(offsets.begin(), low, offsets.end());
+    std::nth_element(low + 1, high, offsets.end());
+    if (*high - *low < kMinPointTimeSpanMs) {
+        return false;
+    }
+    const double min_offset = std::max(*low - kTailMarginMs, (last_point_clock_end_ - begin) * 1000.0);
+    const double max_offset = *high + kTailMarginMs;
+
+    double first_offset = std::numeric_limits<double>::infinity();
+    double last_offset = -std::numeric_limits<double>::infinity();
+    auto &points = cloud.points;
+    points.erase(std::remove_if(points.begin(), points.end(), [&](const PointType &point) {
+        const double offset = point.timestamp;
+        if (!std::isfinite(offset) || offset <= min_offset || offset > max_offset ||
+            !std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) {
+            return true;
+        }
+        first_offset = std::min(first_offset, offset);
+        last_offset = std::max(last_offset, offset);
+        return false;
+    }), points.end());
+    if (points.size() < kMinTimedPoints || last_offset - first_offset < kMinPointTimeSpanMs) {
+        return false;
+    }
+
+    end = begin + last_offset / 1000.0;
+    if (end <= last_point_clock_end_) {
+        return false;
+    }
+    begin += first_offset / 1000.0;
+    for (auto &point : points) {
+        point.timestamp -= first_offset;
+    }
+    cloud.width = points.size();
+    last_point_clock_end_ = end;
+    return true;
+}
+
+
 void LaserMapping::ProcessPointCloud2(const sensor_msgs::msg::PointCloud2::SharedPtr &msg) {
     UL lock(mtx_buffer_);
     Timer::Evaluate(
         [&, this]() {
             scan_count_++;
             double timestamp = ToSec(msg->header.stamp);
-            if (timestamp < last_timestamp_lidar_) {
+            static const bool use_point_clock = std::getenv("LF_EXPERIMENT_POINT_CLOCK") != nullptr;
+            const bool normalize = use_point_clock && preprocess_->GetLidarType() == LidarType::ROBOSENSE;
+            const bool header_regressed = timestamp < (normalize ? previous_raw_header_ : last_timestamp_lidar_);
+            previous_raw_header_ = timestamp;
+            if (!normalize && header_regressed) {
                 LOG(ERROR) << "lidar loop back, dt: " << timestamp - last_timestamp_lidar_;
                 return;
             }
 
-            LOG(INFO) << "get cloud at " << std::setprecision(14) << timestamp
-                      << ", latest imu: " << last_timestamp_imu_;
-
             CloudPtr cloud(new PointCloudType());
             preprocess_->Process(msg, cloud);
+            double end = 0.0;
+            if (normalize) {
+                if (!NormalizeRoboSenseClock(*cloud, timestamp, end)) {
+                    LOG(WARNING) << "Discard RoboSense scan with inconsistent point time";
+                    return;
+                }
+                if (header_regressed) {
+                    LOG(INFO) << "Recovered RoboSense scan using point time";
+                }
+            }
 
+            LOG(INFO) << "get cloud at " << std::setprecision(14) << timestamp
+                      << ", latest imu: " << last_timestamp_imu_;
             lidar_buffer_.push_back(cloud);
-            time_buffer_.push_back(timestamp);
+            time_buffer_.push_back({timestamp, end});
             last_timestamp_lidar_ = timestamp;
         },
         "Preprocess (Standard)");
@@ -419,7 +494,7 @@ void LaserMapping::ProcessPointCloud2(const livox_ros_driver2::msg::CustomMsg::S
             preprocess_->Process(msg, cloud);
 
             lidar_buffer_.push_back(cloud);
-            time_buffer_.push_back(timestamp);
+            time_buffer_.push_back({timestamp});
             last_timestamp_lidar_ = timestamp;
         },
         "Preprocess (Standard)");
@@ -440,7 +515,7 @@ void LaserMapping::ProcessPointCloud2(CloudPtr cloud) {
             }
 
             lidar_buffer_.push_back(cloud);
-            time_buffer_.push_back(timestamp);
+            time_buffer_.push_back({timestamp});
             last_timestamp_lidar_ = timestamp;
         },
         "Preprocess (Standard)");
@@ -461,18 +536,25 @@ bool LaserMapping::SyncPackages() {
     /*** push a lidar scan ***/
     if (!lidar_pushed_) {
         measures_.scan_ = lidar_buffer_.front();
-        measures_.lidar_begin_time_ = time_buffer_.front();
+        const auto timing = time_buffer_.front();
+        measures_.lidar_begin_time_ = timing.begin;
 
-        if (measures_.scan_->points.size() <= 1) {
-            LOG(WARNING) << "Too few input point cloud!";
-            lidar_end_time_ = measures_.lidar_begin_time_ + lidar_mean_scantime_;
-        } else if (measures_.scan_->points.back().timestamp / double(1000) < 0.5 * lidar_mean_scantime_) {
-            lidar_end_time_ = measures_.lidar_begin_time_ + lidar_mean_scantime_;
+        if (timing.end > timing.begin) {
+            lidar_end_time_ = timing.end;
+            ++scan_num_;
+            lidar_mean_scantime_ += (timing.end - timing.begin - lidar_mean_scantime_) / scan_num_;
         } else {
-            scan_num_++;
-            lidar_end_time_ = measures_.lidar_begin_time_ + measures_.scan_->points.back().timestamp / double(1000);
-            lidar_mean_scantime_ +=
-                (measures_.scan_->points.back().timestamp / double(1000) - lidar_mean_scantime_) / scan_num_;
+            if (measures_.scan_->points.size() <= 1) {
+                LOG(WARNING) << "Too few input point cloud!";
+                lidar_end_time_ = measures_.lidar_begin_time_ + lidar_mean_scantime_;
+            } else if (measures_.scan_->points.back().timestamp / double(1000) < 0.5 * lidar_mean_scantime_) {
+                lidar_end_time_ = measures_.lidar_begin_time_ + lidar_mean_scantime_;
+            } else {
+                scan_num_++;
+                lidar_end_time_ = measures_.lidar_begin_time_ + measures_.scan_->points.back().timestamp / double(1000);
+                lidar_mean_scantime_ +=
+                    (measures_.scan_->points.back().timestamp / double(1000) - lidar_mean_scantime_) / scan_num_;
+            }
         }
 
         lo::lidar_time_interval = lidar_mean_scantime_;

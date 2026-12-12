@@ -21,6 +21,8 @@ struct LoopCandidate {
     SE3 Tij_;
 
     double ndt_score_ = 0.0;
+    bool has_revisit_information_ = false;
+    Mat6d revisit_information_ = Mat6d::Identity();
 };
 
 }  // namespace lightning

@@ -41,6 +41,7 @@ class LoopClosing {
 
         double rk_loop_th_ = 5.2 / 5;  // 回环的RK阈值
 
+        std::string revisit_geometry_ = "control";
         bool with_height_ = true;
         bool optimize_on_every_keyframe_ = true;
         double height_noise_ = 0.1;
@@ -53,6 +54,7 @@ class LoopClosing {
 
     /// 向回环中添加一个关键帧
     void AddKF(Keyframe::Ptr kf);
+    void FinalizeVerifiedRevisits();
     void WaitUntilIdle() { kf_thread_.WaitUntilIdle(); }
 
     /// 如果检测到新地回环并发生了优化，则调用回调
@@ -69,6 +71,7 @@ class LoopClosing {
 
     /// 计算单个回环候选
     void ComputeForCandidate(LoopCandidate& c);
+    void ComputeIsolatedCandidate(LoopCandidate& c);
 
     /// 优化位姿
     void PoseOptimization();
@@ -92,6 +95,7 @@ class LoopClosing {
     std::vector<std::shared_ptr<miao::VertexSE3>> kf_vert_;
     std::vector<std::shared_ptr<miao::EdgeSE3>> edge_loops_;
 
+    size_t verified_revisit_keyframes_ = 0;
     LoopClosedCallback loop_cb_;
 };
 

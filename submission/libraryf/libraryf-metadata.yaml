@@ -1,0 +1,38 @@
+rosbag2_bagfile_information:
+  version: 5
+  storage_identifier: sqlite3
+  duration:
+    nanoseconds: 1109770724215
+  starting_time:
+    nanoseconds_since_epoch: 1722373471991615025
+  message_count: 235363
+  topics_with_message_count:
+  - topic_metadata:
+      name: /tf
+      type: tf2_msgs/msg/TFMessage
+      serialization_format: cdr
+      offered_qos_profiles: ''
+    message_count: 11098
+  - topic_metadata:
+      name: /IMU
+      type: sensor_msgs/msg/Imu
+      serialization_format: cdr
+      offered_qos_profiles: ''
+    message_count: 213167
+  - topic_metadata:
+      name: /LIDAR/POINTS
+      type: sensor_msgs/msg/PointCloud2
+      serialization_format: cdr
+      offered_qos_profiles: ''
+    message_count: 11098
+  compression_format: ''
+  compression_mode: none
+  relative_file_paths:
+  - libraryf_0.db3
+  files:
+  - path: libraryf_0.db3
+    starting_time:
+      nanoseconds_since_epoch: 1722373471991615025
+    duration:
+      nanoseconds: 1109770724215
+    message_count: 235363

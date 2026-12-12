@@ -3,6 +3,7 @@
 //
 
 #include "core/loop_closing/loop_closing.h"
+#include "core/loop_closing/revisit_geometry.h"
 #include <chrono>
 #include "common/keyframe.h"
 #include "common/loop_candidate.h"
@@ -31,6 +32,7 @@ void LoopClosing::Init(const std::string yaml_path) {
     miao::OptimizerConfig config(miao::AlgorithmType::LEVENBERG_MARQUARDT,
                                  miao::LinearSolverType::LINEAR_SOLVER_SPARSE_EIGEN, false);
     config.incremental_mode_ = true;
+    config.parallel_ = false;
     optimizer_ = miao::SetupOptimizer<6, 3>(config);
 
     info_motion_.setIdentity();
@@ -55,6 +57,14 @@ void LoopClosing::Init(const std::string yaml_path) {
         options_.max_range_ = yaml.GetValue<double>("loop_closing", "max_range");
         options_.ndt_score_th_ = yaml.GetValue<double>("loop_closing", "ndt_score_th");
         options_.with_height_ = yaml.GetValue<bool>("loop_closing", "with_height");
+        options_.revisit_geometry_ = YAML::LoadFile(yaml_path)["loop_closing"]["revisit_geometry"].as<std::string>("control");
+        const auto& geometry = options_.revisit_geometry_;
+        if (geometry != "control" && geometry != "predicted" && geometry != "isolated" &&
+            geometry != "directional" && geometry != "bidirectional" &&
+            geometry != "verified" && geometry != "gravity" && geometry != "wide-isolated" &&
+            geometry != "baseline-verified" && geometry != "baseline-gravity") {
+            throw std::invalid_argument("Unknown loop_closing.revisit_geometry: " + geometry);
+        }
         options_.optimize_on_every_keyframe_ =
             YAML::LoadFile(yaml_path)["loop_closing"]["optimize_on_every_keyframe"].as<bool>(true);
     }
@@ -81,6 +91,10 @@ void LoopClosing::HandleKF(Keyframe::Ptr kf) {
         return;
     }
 
+    const auto& geometry = options_.revisit_geometry_;
+    if (geometry != "control" && geometry != "baseline-verified" && geometry != "baseline-gravity" && last_kf_) {
+        kf->SetOptPose(last_kf_->GetOptPose() * last_kf_->GetLIOPose().inverse() * kf->GetLIOPose());
+    }
     cur_kf_ = kf;
     all_keyframes_.emplace_back(kf);
 
@@ -172,6 +186,12 @@ void LoopClosing::ComputeLoopCandidates() {
 
 void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c) {
     LOG(INFO) << "aligning " << c.idx1_ << " with " << c.idx2_;
+    const auto& geometry = options_.revisit_geometry_;
+    const bool baseline_refinement = geometry == "baseline-verified" || geometry == "baseline-gravity";
+    if (geometry != "control" && geometry != "predicted" && !baseline_refinement) {
+        ComputeIsolatedCandidate(c);
+        return;
+    }
     const int submap_idx_range = 40;
     auto kf1 = all_keyframes_.at(c.idx1_), kf2 = all_keyframes_.at(c.idx2_);
 
@@ -216,7 +236,9 @@ void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c) {
         return;
     }
 
-    Mat4f Tw2 = kf2->GetLIOPose().matrix().cast<float>();
+    const SE3 initial = geometry == "predicted" ?
+        kf1->GetLIOPose() * kf1->GetOptPose().inverse() * kf2->GetOptPose() : kf2->GetLIOPose();
+    Mat4f Tw2 = initial.matrix().cast<float>();
 
     /// 不同分辨率下的匹配
     CloudPtr output(new PointCloudType);
@@ -248,11 +270,91 @@ void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c) {
     Vec3d t = T.block<3, 1>(0, 3);
 
     c.Tij_ = kf1->GetLIOPose().inverse() * SE3(q, t);
+    if (baseline_refinement && c.ndt_score_ > options_.ndt_score_th_) ComputeIsolatedCandidate(c);
 
     // pcl::io::savePCDFileBinaryCompressed(
     //     "./data/lc_" + std::to_string(c.idx1_) + "_" + std::to_string(c.idx2_) + "_out.pcd", *output);
     // pcl::io::savePCDFileBinaryCompressed(
     //     "./data/lc_" + std::to_string(c.idx1_) + "_" + std::to_string(c.idx2_) + "_tgt.pcd", *rough_map1);
+}
+
+void LoopClosing::ComputeIsolatedCandidate(LoopCandidate& candidate) {
+    const int history_id = candidate.idx1_;
+    const int query_id = candidate.idx2_;
+    const auto& history = all_keyframes_.at(history_id);
+    const auto& query = all_keyframes_.at(query_id);
+    const auto build = [this](int anchor, const std::vector<int>& offsets, int last) {
+        CloudPtr submap(new PointCloudType);
+        const SE3 inverse_anchor = all_keyframes_.at(anchor)->GetLIOPose().inverse();
+        for (const int offset : offsets) {
+            const int id = anchor + offset;
+            if (id < 0 || id > last) continue;
+            const auto& frame = all_keyframes_.at(id);
+            const auto state = frame->GetState();
+            const SE3 lidar_to_imu(state.offset_R_lidar_, state.offset_t_lidar_);
+            const SE3 lidar_to_anchor = inverse_anchor * frame->GetLIOPose() * lidar_to_imu;
+            PointCloudType transformed;
+            pcl::transformPointCloud(*frame->GetCloud(), transformed, lidar_to_anchor.matrix());
+            *submap += transformed;
+        }
+        return submap;
+    };
+
+    // Keep both coarse registration and refinement independent of the query traversal.
+    const auto& mode = options_.revisit_geometry_;
+    const auto target = mode == "wide-isolated"
+        ? build(history_id, {-40, -36, -32, -28, -24, -20, -16, -12, -8, -4,
+                             0, 4, 8, 12, 16, 20, 24, 28, 32, 36}, query_id - 9)
+        : build(history_id, {-16, -12, -8, -4, 0, 4, 8, 12, 16}, query_id - 9);
+    if (target->empty()) return;
+    // Preserve the baseline measurement unless held geometry independently supports refinement.
+    if (mode != "baseline-verified" && mode != "baseline-gravity") {
+        const auto source = build(query_id, {0}, query_id);
+        if (source->empty()) return;
+
+        Mat4f pose = (history->GetOptPose().inverse() * query->GetOptPose()).matrix().cast<float>();
+        PointCloudType result;
+        for (const double resolution : {10.0, 5.0, 2.0, 1.0}) {
+            pcl::NormalDistributionsTransform<PointType, PointType> ndt;
+            ndt.setTransformationEpsilon(0.05);
+            ndt.setStepSize(0.7);
+            ndt.setMaximumIterations(40);
+            ndt.setResolution(resolution);
+            ndt.setInputTarget(VoxelGrid(target, 0.1 * resolution));
+            ndt.setInputSource(VoxelGrid(source, 0.1 * resolution));
+            ndt.align(result, pose);
+            pose = ndt.getFinalTransformation();
+            if (!pose.allFinite() || !ndt.hasConverged()) return;
+            if (resolution == 1.0) candidate.ndt_score_ = ndt.getTransformationProbability();
+        }
+        const Mat4d measurement = pose.cast<double>();
+        candidate.Tij_ = SE3(Quatd(measurement.topLeftCorner<3, 3>()).normalized(), measurement.topRightCorner<3, 1>());
+    }
+    if (mode == "isolated" || mode == "wide-isolated" || !(candidate.ndt_score_ > options_.ndt_score_th_)) return;
+
+    constexpr double leaf = 0.26;
+    const revisit::Surfaces fit_history(VoxelGrid(target, leaf));
+    const auto fit_source = build(query_id, {-4, -2, 0}, query_id);
+    const revisit::Surfaces fit_query(VoxelGrid(fit_source, leaf));
+    const bool gravity_only = mode == "gravity" || mode == "baseline-gravity";
+    const bool directional_weights = mode == "bidirectional" || mode == "directional";
+    Mat6d* information = directional_weights ? &candidate.revisit_information_ : nullptr;
+    bool refined = false;
+    if (mode != "directional") {
+        const auto valid_target = build(history_id, {-14, -10, -6, -2, 2, 6, 10, 14}, query_id - 9);
+        const auto valid_source = build(query_id, {-3, -1}, query_id);
+        const revisit::Surfaces held_history(VoxelGrid(valid_target, leaf));
+        const revisit::Surfaces held_query(VoxelGrid(valid_source, leaf));
+        const Vec3d vertical = history->GetLIOPose().so3().inverse() * Vec3d::UnitZ();
+        refined = revisit::Refine(fit_history, fit_query, &held_history, &held_query,
+                                  info_loops_, candidate.Tij_, information, gravity_only ? &vertical : nullptr);
+    } else {
+        refined = revisit::Refine(fit_history, fit_query, nullptr, nullptr, info_loops_, candidate.Tij_, information);
+    }
+    candidate.has_revisit_information_ = refined && directional_weights;
+    if (refined) {
+        LOG(INFO) << "revisit refined " << candidate.idx1_ << " " << candidate.idx2_ << " using " << mode;
+    }
 }
 
 void LoopClosing::PoseOptimization() {
@@ -296,7 +398,7 @@ void LoopClosing::PoseOptimization() {
         e->SetVertex(0, optimizer_->GetVertex(c.idx1_));
         e->SetVertex(1, optimizer_->GetVertex(c.idx2_));
         e->SetMeasurement(c.Tij_);
-        e->SetInformation(info_loops_);
+        e->SetInformation(c.has_revisit_information_ ? c.revisit_information_ : info_loops_);
 
         auto rk = std::make_shared<miao::RobustKernelCauchy>();
         rk->SetDelta(options_.rk_loop_th_);

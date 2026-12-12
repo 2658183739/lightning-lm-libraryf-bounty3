@@ -2,6 +2,7 @@
 // Created by xiang on 25-5-6.
 //
 
+#include <cstdlib>
 #include "core/system/slam.h"
 #include "core/g2p5/g2p5.h"
 #include "core/lio/laser_mapping.h"
@@ -199,6 +200,18 @@ bool SlamSystem::SaveMap(const std::string& path) {
         }
     }
 
+    if (std::getenv("LF_EXPERIMENT_EXPORT_PAIRED_INDEX")) {
+        const auto paired_path = std::filesystem::path(save_path) / "before-verified";
+        std::filesystem::create_directories(paired_path);
+        const auto control_map = lio_->GetGlobalMap(!options_.with_loop_closing_);
+        if (!control_map || control_map->empty() ||
+            pcl::io::savePCDFileBinaryCompressed((paired_path / "global.pcd").string(), *control_map) < 0 ||
+            !loc::GlobalLocalization::SaveIndex(paired_path.string(), lio_->GetAllKeyframes(),
+                                                options_.with_loop_closing_)) {
+            LOG(WARNING) << "Failed to export the paired control map";
+        }
+    }
+    if (lc_) lc_->FinalizeVerifiedRevisits();
     // auto global_map_no_loop = lio_->GetGlobalMap(true);
     auto global_map = lio_->GetGlobalMap(!options_.with_loop_closing_);
     if (!global_map || global_map->empty()) return false;
