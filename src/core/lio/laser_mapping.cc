@@ -944,7 +944,7 @@ namespace {
 // Interpolation is local to one graph interval (up to 64 pending scans).
 // Find the least expensive chain of *real* poses under a hard tilt bound.
 // Adjacent valid poses are always feasible. No map coordinates are used.
-std::vector<size_t> DetailChain(const std::vector<Keyframe::Ptr> &samples) {
+std::vector<size_t> DetailChain(const std::vector<Keyframe::Ptr> &samples, bool bounded) {
     constexpr size_t kMaxSpan = 24;
     constexpr double kMaxTilt = .007;  // rad
     constexpr double kViewCost = 1.;
@@ -968,7 +968,17 @@ std::vector<size_t> DetailChain(const std::vector<Keyframe::Ptr> &samples) {
                 const double u = (samples[j]->GetState().timestamp_ - t0) / (t1 - t0);
                 const auto interp = r0 * Sophus::SO3d::exp(u * dr);
                 const auto actual = samples[j]->GetLIOPose().so3();
-                const double err2 = (interp * actual.inverse()).log().head<2>().squaredNorm();
+                const Vec3d residual = (interp * actual.inverse()).log();
+                const double err2 = residual.head<2>().squaredNorm();
+                if (bounded) {
+                    const Vec3d predicted = (1. - u) * samples[l]->GetLIOPose().translation() +
+                                            u * samples[h]->GetLIOPose().translation();
+                    if (!(std::abs(residual.z()) <= .025) ||
+                        !((predicted - samples[j]->GetLIOPose().translation()).squaredNorm() <= .10 * .10)) {
+                        candidate = std::numeric_limits<double>::infinity();
+                        break;
+                    }
+                }
                 if (!(err2 <= kMaxTilt * kMaxTilt)) {
                     candidate = std::numeric_limits<double>::infinity();
                     break;
@@ -989,8 +999,8 @@ std::vector<size_t> DetailChain(const std::vector<Keyframe::Ptr> &samples) {
 }  // namespace
 
 
-// Split only where interpolation misses the measured roll/pitch. Translation
-// and yaw stay unconstrained. No change to loop candidates or solver weights.
+// Detail poses never form new graph nodes. The optional motion gate also
+// checks yaw and translation when there are enough intermediate scans.
 void LaserMapping::SelectDetailScans(const Keyframe::Ptr &next) {
     detail_scans_.emplace_back();
     if (!last_kf_ || pending_scans_.empty()) return;
@@ -999,9 +1009,18 @@ void LaserMapping::SelectDetailScans(const Keyframe::Ptr &next) {
     pending_scans_.clear();
     samples.emplace_back(next);
     if (!near_field_ && std::getenv("LF_EXPERIMENT_COMPACT_DETAIL")) {
-        for (size_t j : DetailChain(samples)) {
+        const bool bounded = std::getenv("LF_EXPERIMENT_MOTION_DETAIL") && skip_lidar_num_ < 2 &&
+                             !std::getenv("LF_EXPERIMENT_SPARSE_INPUT");
+        for (size_t j : DetailChain(samples, bounded)) {
             const auto &view = samples[j];
-            auto cloud = VoxelGrid(view->GetCloud(), .30f);
+            // The full graph keyframes retain their original range and resolution.
+            auto cloud = VoxelGrid(view->GetCloud(), bounded ? .45f : .30f);
+            if (bounded) {
+                cloud->erase(std::remove_if(cloud->begin(), cloud->end(), [](const auto &point) {
+                    return point.getVector3fMap().squaredNorm() > 30.f * 30.f;
+                }), cloud->end());
+                if (cloud->empty()) continue;
+            }
             cloud->points.shrink_to_fit();
             detail_scans_.back().push_back(std::make_shared<Keyframe>(0, cloud, view->GetState()));
         }

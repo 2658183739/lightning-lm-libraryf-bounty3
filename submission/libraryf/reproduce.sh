@@ -12,6 +12,7 @@ bash reproduce.sh localize SRC BUILD DB3 MAPPING_RUN NEW_RUN
 bash reproduce.sh measure DB3 BASELINE_RUN CANDIDATE_RUN NEW_RESULTS
 bash reproduce.sh verify-bag DB3
 
+Set LIBRARYF_V16=1 for shorter overlaps, motion-aware detail and geometric tracking checks (includes v1.5).
 Set LIBRARYF_V15=1 for compact detail views with sliced map export and source-plane headings (includes v1.4).
 Set LIBRARYF_V14=1 for adaptive input and map detail (includes v1.3).
 Set LIBRARYF_INPUT_PHASE=0 or 1 to keep even or odd M20 scans before SLAM (offline only).
@@ -112,6 +113,9 @@ done
 if [[ $command == offline && $5 != baseline && $5 != candidate ]]; then
     usage >&2
     exit 2
+fi
+if [[ ${LIBRARYF_V16:-0} == 1 && ( $command != offline || $5 == candidate ) ]]; then
+    export LIBRARYF_V15=1 LF_EXPERIMENT_MOTION_DETAIL=1 LF_EXPERIMENT_TRACKING_SUPPORT=1 LF_EXPERIMENT_SHORT_OVERLAP=1
 fi
 if [[ ${LIBRARYF_V15:-0} == 1 && ( $command != offline || $5 == candidate ) ]]; then
     export LIBRARYF_V14=1 LF_EXPERIMENT_COMPACT_DETAIL=1 LF_EXPERIMENT_SOURCE_HEADING=1

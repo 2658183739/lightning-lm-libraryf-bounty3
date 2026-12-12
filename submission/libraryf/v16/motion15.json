@@ -1,0 +1,27 @@
+{
+  "odom_rows": 10903,
+  "graph_nodes": 718,
+  "samples": 5187,
+  "odom_sha256": "3da227e350096091f1c4b60b8ba252823f14169289e665335a5ca802ba28f99a",
+  "sample_times_sha256": "a9902d5b93908f3e59cae9c3f6a767c5876be5148a731b10c9de582e8c757063",
+  "view_reconstruction_max_m": 1.8123987763794907e-08,
+  "translation_m": {
+    "p50": 0.011831331976676069,
+    "p95": 0.035052277720462835,
+    "p99": 0.0541583659990939,
+    "max": 0.29694991320975
+  },
+  "rotation_deg": {
+    "p50": 0.10495247733252944,
+    "p95": 0.3203774412746837,
+    "p99": 0.5009630709759176,
+    "max": 12.564432232733157
+  },
+  "worst_graph_sample": {
+    "time_after_first_node_s": 13.917891025543213,
+    "interval_s": 16.303499937057495,
+    "graph_error_m": 1.4673066179311969,
+    "corrected_odom_error_m": 0.007544719684021861,
+    "reference_separation_m": 1.4712859176389481
+  }
+}

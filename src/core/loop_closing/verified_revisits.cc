@@ -455,6 +455,7 @@ void LoopClosing::FinalizeVerifiedRevisits() {
     std::vector<HeightObservation> height_observations;
     const char* confidence_flag = std::getenv("LF_EXPERIMENT_PLANE_CONFIDENCE");
     const bool plane_confidence = confidence_flag && std::string(confidence_flag) == "1";
+    const bool short_overlap = std::getenv("LF_EXPERIMENT_SHORT_OVERLAP") && !sparse_corrections_;
     const bool source_heading = std::getenv("LF_EXPERIMENT_SOURCE_HEADING");
     const bool wall_heading = std::getenv("LF_EXPERIMENT_WALL_HEADING");
     std::vector<WallHeading> wall_observations;
@@ -507,7 +508,7 @@ void LoopClosing::FinalizeVerifiedRevisits() {
                         vote(a, sample.plane.normal, 2.);
                         vote(b, sample.source_normal, 2.);
                     } else {
-                        vote(b, sample.source_normal, 1.);
+                        vote(b, sample.source_normal, short_overlap ? 8. / 3. : 1.);
                     }
                 }
                 if (height_drift) {
@@ -576,7 +577,9 @@ void LoopClosing::FinalizeVerifiedRevisits() {
         const bool seek_overlap = std::getenv("LF_EXPERIMENT_MEDIUM_OVERLAP");
         for (size_t b = 4; b < count; b += 2) {
             std::vector<size_t> used_anchors;
-            for (const double baseline : {12.0, 20.0, 28.0}) {
+            for (const double nominal : {12.0, 20.0, 28.0}) {
+                // Shorter baselines preserve overlap when the lidar turns along a wall.
+                const double baseline = short_overlap ? nominal - 2.0 : nominal;
                 if (traveled[b] < baseline) continue;
                 const auto earlier = std::lower_bound(traveled.begin(), traveled.begin() + b, traveled[b] - baseline);
                 const auto center = static_cast<ptrdiff_t>(std::distance(traveled.begin(), earlier));

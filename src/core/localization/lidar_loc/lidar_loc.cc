@@ -52,6 +52,38 @@ double TrackingScore(Ndt& ndt, const CloudPtr& cloud, const SE3& pose) {
 }
 
 // Use geometry that is too sparse to form a well-conditioned NDT cell.
+// Arbitrate conflicting NDT and odometry-seeded estimates on the same scan.
+// A missing neighbour contributes zero to the score for either hypothesis.
+bool PreferFineGeometry(const pcl::KdTreeFLANN<PointType>& tree, const CloudPtr& cloud,
+                        const SE3& coarse, const SE3& fine, bool stable_prior) {
+    if (!coarse.matrix().allFinite() || !fine.matrix().allFinite()) return false;
+    int valid = 0, coarse_inliers = 0, fine_inliers = 0;
+    double coarse_score = 0., fine_score = 0.;
+    std::vector<int> indices(1);
+    std::vector<float> distances(1);
+    auto accumulate = [&](const Vec3d& q, int& inliers, double& score) {
+        PointType query{};
+        query.x = q.x();
+        query.y = q.y();
+        query.z = q.z();
+        if (!tree.nearestKSearch(query, 1, indices, distances) || distances[0] > .25 * .25) return;
+        if (distances[0] < .15 * .15) ++inliers;
+        score += 1. / (1. + distances[0] / (.09 * .09));
+    };
+    for (const auto& p : cloud->points) {
+        const Vec3d xyz(p.x, p.y, p.z);
+        if (!xyz.allFinite() || xyz.squaredNorm() > 35. * 35.) continue;
+        ++valid;
+        accumulate(coarse * xyz, coarse_inliers, coarse_score);
+        accumulate(fine * xyz, fine_inliers, fine_score);
+    }
+    if (fine_inliers < 40 || fine_inliers < .20 * valid) return false;
+    if (fine_inliers > coarse_inliers && fine_score > 1.05 * coarse_score) return true;
+    // A short, reliable LO prediction may break a near-tie when NDT
+    // rotates sharply away from it. Never use it to override a lost match.
+    return stable_prior && fine_inliers >= .85 * coarse_inliers && fine_score >= .85 * coarse_score;
+}
+
 // Fit small corrections around the live odometry prediction, never a saved pose.
 bool RefineTracking(const pcl::KdTreeFLANN<PointType>& tree, const CloudPtr& cloud,
                     const SE3& prediction, SE3& result) {
@@ -770,8 +802,19 @@ void LidarLoc::Align(const CloudPtr& input, double scan_end_time) {
         if (tracking_tree_ && RefineTracking(*tracking_tree_, input, guess_from_lo, refined)) {
             const double support = TrackingScore(*pcl_ndt_, input, refined);
             constexpr double margin = 0.60;
+            const char* arbitrate = std::getenv("LF_EXPERIMENT_TRACKING_SUPPORT");
+            const double dt = current_timestamp_ - last_timestamp_;
+            const double turn = (guess_from_lo.so3().inverse() * current_pose_esti.so3()).log().norm();
+            const bool stable_prior = lo_reliable_ && match_fail_count_ == 0 && dt > 0. && dt <= .35 &&
+                                      turn > .04 && turn < .35 &&
+                                      (guess_from_lo.translation() - current_pose_esti.translation()).norm() < .6 &&
+                                      (guess_from_lo.translation() - refined.translation()).norm() < .10 &&
+                                      (guess_from_lo.so3().inverse() * refined.so3()).log().norm() < .015;
             if (std::isfinite(support) && support >= options_.min_tracking_confidence_ &&
-                support + margin >= fitness_score) {
+                (support + margin >= fitness_score ||
+                 (arbitrate && std::string(arbitrate) == "1" &&
+                  PreferFineGeometry(*tracking_tree_, input, current_pose_esti, refined, stable_prior)))) {
+                if (support + margin < fitness_score) LOG(INFO) << "Tracking geometry arbitration: " << support;
                 current_pose_esti = refined;
                 fitness_score = support;
                 LOG(INFO) << "Tracking refinement accepted: " << support;
