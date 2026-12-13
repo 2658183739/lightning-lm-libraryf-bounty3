@@ -14,11 +14,17 @@ bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05" 5 68
 bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-2x" 5 69 2
 ```
 
-最后一个参数为播放倍率，默认 1，2 仅供工作站压力测试。每次分别回放建图与定位，用第一份新地图全局初始化。5/10 是约 10 Hz 雷达输入下的更新档位。两档都检查接收总数。建图结束后分别保存 `map` 和 `map_repeated`，逐文件比较 SHA-256，包括本次生成的附加视图。定位结束复核地图未变化，独立订阅位姿和 TF。检查 `slam/audit.json`、`loc/audit.json` 及两侧 `console.log`。返回 0 表示本次自动检查无异常，2 表示有警告要看详情，其他非零值表示失败或执行中断。即使返回 0，仍要检查几何、图像和时延。
+第 5 个参数为播放倍率，默认 1，2 仅供工作站压力测试。每次分别回放建图与定位，用第一份新地图全局初始化。5/10 是约 10 Hz 雷达输入下的更新档位。两档都检查接收总数。建图结束后分别保存 `map` 和 `map_repeated`，逐文件比较 SHA-256，包括本次生成的附加视图。定位结束复核地图未变化，独立订阅位姿和 TF。检查 `slam/audit.json`、`loc/audit.json` 及两侧 `console.log`。返回 0 表示本次自动检查无异常，2 表示有警告要看详情，其他非零值表示失败或执行中断。即使返回 0，仍要检查几何、图像和时延。
+
+小型静态地图可再做一次对照，定位阶段使用 `loc/resident.yaml`。先核对两次建图的 `slam/map.sha` 是否一致。观察 `transport.max_wall_gap_s`、超过 500 毫秒的位姿和 TF 间隔次数、进程峰值内存以及初始化位置。主机接收间隔与轨迹文件中相邻传感器时间之差含义不同。
+
+```bash
+bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-resident" 5 70 2 --resident-map
+```
 
 建议先跑 1×。查看 `details.buffered`（迟到帧数）、`history_supported`（靠前一区间补验通过的帧数）及 `unbracketed`（没有可用区间）。原始回退仍计数。只接受时间落在位姿区间内且通过几何核查的点，补点仅供建图导出。再核对队列溢出、位姿和 TF 的时间顺序与配对情况。2× 回放用来发现算力不足或启动积压，不能代替机载实测。
 
-复现官方对照时，按[原始复现说明](../submission/libraryf/README.md)另行构建官方基线和本版。候选离线建图与定位沿用 `export LIBRARYF_V19=1`，不要开启其他试验开关。先核对原包，再使用相同坐标窗、色标和比例出图。示例假设官方离线输出在 `$HOME/lf-base`，工作站已安装 NumPy 和 Matplotlib。
+复现官方对照时，按[原始复现说明](../submission/libraryf/README.md)另行构建官方基线和本版。使用本版离线候选时设置 `export LIBRARYF_V112=1`，复查历史 v1.9 数据时单独使用 `export LIBRARYF_V19=1`。先核对原包，再使用相同坐标窗、色标和比例出图。示例假设官方离线输出在 `$HOME/lf-base`，工作站已安装 NumPy 和 Matplotlib。
 
 ```bash
 cd ~/lightning-lm
@@ -114,6 +120,8 @@ python3 scripts/libraryf_observe.py data/m20_run001.csv
 cd "$LIGHTNING_DIR"
 "${lf[@]}" localize data/m20_run001 --global-init --console=plain >data/m20_run001-loc.log 2>&1
 ```
+
+小型静态地图在默认模式验证、确认内存余量后，可另开一轮，在 `--global-init` 后加 `--resident-map`，换用新的日志文件名。它只修改本次定位的运行副本，将分块加载与卸载半径从 2 和 4 调至 8 和 9。最多 16 块，分块合计不超过 220 万点，横纵网格跨度之和不超过 8。启用动态点云、动态区域、动态保存或已修改默认半径的配置不适用。扩大范围可能增加峰值内存、影响首定位和匹配结果。遇到超限、资源紧张或定位异常，停机检查并去掉该参数复测。
 
 B 观察日志。结束时先在 A 按 Ctrl+C，待退出再停止 C。使用本轮启动日志中的路径，不要按文件时间猜测。
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Workstation only. Use an idle, private ROS 2 Humble domain, never a robot's domain.
 set -eo pipefail
-if [[ $# -lt 4 || $# -gt 5 || ! $3 =~ ^(5|10)$ || ! $4 =~ ^[0-9]{1,3}$ || ! ${5-1} =~ ^(1|2)$ ]] || (( 10#$4 < 1 || 10#$4 > 101 )); then
-  echo "usage: bash scripts/libraryf_replay.sh BAG_DIR NEW_DIR 5|10 UNUSED_DOMAIN_1_TO_101 [1|2]" >&2
+if [[ $# -lt 4 || $# -gt 6 || ! $3 =~ ^(5|10)$ || ! $4 =~ ^[0-9]{1,3}$ || ! ${5-1} =~ ^(1|2)$ ||
+      ( $# -eq 6 && $6 != --resident-map ) ]] || (( 10#$4 < 1 || 10#$4 > 101 )); then
+  echo "usage: bash scripts/libraryf_replay.sh BAG_DIR NEW_DIR 5|10 UNUSED_DOMAIN_1_TO_101 [1|2 [--resident-map]]" >&2
   exit 1
 fi
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -72,6 +73,7 @@ fingerprint() {
   (cd "$1"; find . -type f -print0 | sort -z | xargs -0 sha256sum)
 }
 map=$out/slam/data/map
+config=$out/test.yaml
 result=0
 for mode in slam localize; do
   args=()
@@ -82,6 +84,15 @@ for mode in slam localize; do
   else
     cd "$out/loc"
     binary=run_loc_online
+    if [[ ${6:-} == --resident-map ]]; then
+      python3 - "$config" "$map" <<'PY'
+import sys
+from pathlib import Path
+from libraryf_runtime import localization_config
+Path("resident.yaml").write_text(localization_config(Path(sys.argv[1]).read_text(), Path(sys.argv[2]), True, True))
+PY
+      config=$PWD/resident.yaml
+    fi
     args=(--global_init --map_path "$map" --trajectory "$PWD/traj.tum" -- --ros-args
           -r /tf:=/lightning/tf -r /initialpose:=/lightning/initialpose)
     audit=(--trajectory traj.tum --outputs outputs.csv)
@@ -96,7 +107,7 @@ from libraryf_runtime import options
 for key,value in options(sys.argv[1],Path.cwd()).items():
     print('export',key+'='+shlex.quote(value))
 PY
-  (source env.sh; exec "$root/bin/$binary" --config "$out/test.yaml" --rviz --console=plain "${args[@]}") > console.log 2>&1 &
+  (source env.sh; exec "$root/bin/$binary" --config "$config" --rviz --console=plain "${args[@]}") > console.log 2>&1 &
   app=$!
   for i in {1..60}; do
     kill -0 "$app"

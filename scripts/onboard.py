@@ -520,6 +520,8 @@ def main():
     loc = commands.add_parser("localize", help="localize against a saved tiled map")
     loc.add_argument("map", type=Path)
     loc.add_argument("--trajectory", type=Path)
+    loc.add_argument("--resident-map", action="store_true",
+                     help="keep nearby tiles of a small static LibraryF map loaded (needs extra RAM)")
     loc.add_argument("--global-init", action="store_true",
                      help="find the initial location using a map saved with a place index")
     for application in (slam, loc):
@@ -556,6 +558,8 @@ def main():
             raise ValueError("Map IDs may contain letters, numbers, underscores, dots and hyphens.")
         return wait(start([sys.executable, str(Path(__file__).resolve()), "--settings", str(args.settings),
                            "_save", args.map_id], profile))
+    if args.command == "localize" and args.resident_map and not profile.get("libraryf"):
+        raise ValueError("--resident-map requires an M20 LibraryF profile.")
     if args.command == "localize" and not (args.map.expanduser().resolve() / "index.txt").is_file():
         raise ValueError("Localization needs a complete map directory containing index.txt and its tiles.")
     if args.command == "lidar" and profile["platform"] != "agx":

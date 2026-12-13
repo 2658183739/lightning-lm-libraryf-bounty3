@@ -237,6 +237,16 @@ competition, multi-frame confirmation and current-scan verification
 remain active. The launch profile limits OpenMP teams to two threads
 and requests passive waiting to reduce contention with sensor callbacks.
 
+The optional LibraryF `--resident-map` flag expands the Manhattan tile
+load/unload radii from 2/4 to 8/9 in the localization run copy only.
+Keeping the same static tiles loaded reduces target rebuilds at grid
+crossings. The loader still uses the estimated grid, so travel outside
+the map can change the tile set. The preflight limits this mode to 16
+tiles, 2.2 million tile points and a bounding box with a combined X and
+Y span of at most eight cells. These checks do not guarantee available
+RAM. Compare peak RSS, startup, tracking and pose delivery gaps on the
+target before adopting it. Dynamic maps and custom radii are excluded.
+
 `--global_init` selects place recognition before ordinary localization. Mapping
 writes `places.bin` from its retained keyframe scans and the same poses used to
 assemble `global.pcd`. The 20-ring, 60-sector descriptors store maximum local

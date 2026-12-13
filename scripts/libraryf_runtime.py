@@ -85,12 +85,14 @@ def check_pcd(path):
             raise ValueError("Expected a binary Lightning map: " + str(path))
         if size <= 0 or path.stat().st_size != stream.tell() + size:
             raise ValueError("Inconsistent PCD payload size: " + str(path))
+        return int(header[b"POINTS"][0])
 
 
-def check_map(path, global_init):
+def check_map(path, global_init, resident=False):
     lines = (path / "index.txt").read_text().splitlines()
     split = lines.index("# functional points")
     ids, cells = set(), set()
+    points = 0
     if split < 2 or len(lines[0].split()) != 3 or not all(math.isfinite(float(x)) for x in lines[0].split()):
         raise ValueError("Invalid map origin or no tiles.")
     for row in lines[1:split]:
@@ -101,7 +103,12 @@ def check_map(path, global_init):
             raise ValueError("Invalid or duplicate tile: " + row)
         ids.add(number)
         cells.add(cell)
-        check_pcd(path / (number + ".pcd"))
+        points += check_pcd(path / (number + ".pcd"))
+    if resident:
+        # Bound the working set and the Manhattan diameter of the tile box.
+        xs, ys = zip(*cells)
+        if len(ids) > 16 or points > 2_200_000 or max(xs) - min(xs) + max(ys) - min(ys) > 8:
+            raise ValueError("Map exceeds --resident-map limits. Retry without this option.")
     for row in lines[split + 1:]:
         fields = row.split()
         if len(fields) != 8 or not all(math.isfinite(float(x)) for x in fields[1:]):
@@ -122,6 +129,21 @@ def check_map(path, global_init):
     return len(ids)
 
 
+def localization_config(config, path, global_init, resident=False):
+    check_map(path, global_init, resident)
+    if not resident:
+        return config
+    data = yaml.safe_load(config)
+    validate_config(data)
+    maps = data["maps"]
+    if (data["lidar_loc"]["update_dynamic_cloud"] or maps["load_dyn_cloud"] or maps["with_dyn_area"]
+            or maps["save_dyn_when_quit"] or maps["save_dyn_when_unload"]
+            or (maps["load_map_size"], maps["unload_map_size"]) != (2, 4)):
+        raise ValueError("--resident-map requires a static map and default load/unload radii.")
+    maps.update(load_map_size=8, unload_map_size=9)
+    return yaml.safe_dump(data, sort_keys=False)
+
+
 def options(mode, run):
     flags = {"LF_EXPERIMENT_" + key: "1" for key in (COMMON + " " + MODES[mode]).split()}
     if mode == "slam":
@@ -139,7 +161,8 @@ def prepare(root, profile, observed, args):
     config = Path(profile["config"]).read_text()
     validate_config(yaml.safe_load(config))
     if args.command == "localize":
-        check_map(args.map.expanduser().resolve(), args.global_init)
+        config = localization_config(config, args.map.expanduser().resolve(), args.global_init,
+                                     getattr(args, "resident_map", False))
         if args.trajectory is not None and args.trajectory.expanduser().exists():
             raise ValueError("Use a fresh trajectory path for every run.")
     data = root / "data"
