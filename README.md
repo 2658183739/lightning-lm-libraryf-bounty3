@@ -1,10 +1,55 @@
 # Lightning-LM · LibraryF 赛道三
 
-## v1.12.0-rc2 · 迟到点云处理、全局定位启动与小地图加载
+## M20 Pro 实机协测候选 · [v1.12.0-rc2](https://github.com/2658183739/lightning-lm-libraryf-bounty3/tree/v1.12.0-rc2)
 
-[M20 协测与 1× / 2× 回放步骤](doc/libraryf-onboard.md) · [实现说明](doc/implementation.md)
+针对[云深处开源悬赏 3](https://developer.deeprobotics.cn/community/t/3-15-000-libraryf/338)，在同一张原生地图上检查**主图书馆轮廓**和**上方弯道回环分层**，并用保存的地图验证重启后的全局定位。协测源码固定在 `bf820e0`。仅在 M20 上显式启用 `--libraryf`，保留原有传感器预设。
 
-启用 `--libraryf` 后，迟到点云可在前一个有效位姿区间内逐点核查，原始时间戳保持不变。全局定位在地图分块不变时复用精配准目标，保留多帧确认和候选竞争检查。新增首定位用时审计。小型静态地图可选 `--resident-map`，扩大加载范围以减少跨分块时的输出停顿。当前证据来自工作站 ROS 2 回放，M20 实机负载和新路线仍待验证。
+**验证进度**　已在 Ubuntu 22.04、ROS 2 Humble 工作站回放 M20 录包。5 Hz 双速建图审计为 `CLEAN`，定位有配准候选被拒，审计保留 `REVIEW`。M20 机载构建、持续负载、新路线几何和首次正确定位时间仍需现场验证。
+
+[工作站回放与 M20 上机步骤](doc/libraryf-onboard.md) · [实现原理](doc/implementation.md) · [官方基线复现](submission/libraryf/README.md) · [原项目安装与部署](#1-install-and-build)
+
+<details>
+<summary><strong>工作站快速复现 · 从建图到保存、重载和定位</strong></summary>
+
+仅在与机器人隔离的工作站上运行。先按[第 1 节](#1-install-and-build)安装依赖。将官方录包放在 `~/data/libraryf`，保留 `metadata.yaml`。示例使用空闲的本地 ROS 域，每次输出目录须为新路径。
+
+```bash
+cd ~/lightning-lm
+source /opt/ros/humble/setup.bash
+bash scripts/build.sh
+source scripts/setup.bash
+bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05" 5 68
+```
+
+先检查输出目录下的 `slam/audit.json`、`loc/audit.json` 和对应的 `console.log`。脚本会两次保存地图并比较摘要，重载第一份地图定位，再核对位姿与 TF 的时间顺序及配对。退出码 2 表示有警告需要复核。自动检查通过后仍要人工检查几何和定位是否正确。
+
+需要压力测试时，在同一终端分别运行以下命令。第 5 个参数控制播放倍率，5 Hz 表示建图和定位的更新档位。最后一条仅适用于符合限制的静态小地图。比较加载策略前，先确认两轮的 `slam/map.sha` 一致。
+
+```bash
+cd ~/lightning-lm
+bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-2x" 5 69 2
+bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-resident" 5 70 2 --resident-map
+```
+
+</details>
+
+<details>
+<summary><strong>现场复核重点 · 时间戳、首定位和跨分块停顿</strong></summary>
+
+| 环节 | 本版处理 | 现场如何判断 |
+|---|---|---|
+| 雷达时间回退 | 保留原始时间戳，最多向前回看 550 ms，逐点检查时刻和几何一致性。补点只用于地图导出。 | 分开记录原始回退数、历史区间支持帧数和缺少区间帧数，同时看队列是否积压。 |
+| 全局定位启动 | 地图分块未变时复用精配准目标，保留候选竞争和多帧确认。 | 分别记录主机实际等待、轨迹首帧的传感器时间差和现场核实的首次正确定位时间。 |
+| 跨分块加载 | 默认按需加载。静态小地图可选 `--resident-map` 扩大加载范围。 | 在同一张地图上比较位姿和 TF 到达间隔、进程峰值内存与定位稳定性。 |
+
+小地图选项要求默认加载半径、关闭动态点云读写、最多 16 个分块、合计不超过 220 万点且横纵网格跨度之和不超过 8。先用默认配置，确认机载内存余量后再单独对照。
+
+请从同一份 `global.pcd` 导出 XY 俯视图与 XZ 剖面。按[协测指南](doc/libraryf-onboard.md)统一坐标窗口、比例与色标，并保留整图。现场记录表涵盖异地重定位、连续运行和新路线复测。
+
+</details>
+
+<details>
+<summary>历史版本与原始参赛说明（v1.11.0-rc1 及更早）</summary>
 
 ## v1.11.0-rc1 · M20 实机协测候选版
 
@@ -60,9 +105,6 @@ python3 -B submission/libraryf/v18/test_verify.py
 # ROS 2 Humble 环境，指定尚不存在的工作目录，楼梯包可选
 bash submission/libraryf/v18/run.sh /data/libraryf_0.db3 /tmp/libraryf-18 /data/m20-front-stairs_0.db3
 ```
-
-<details>
-<summary>历史版本与原始参赛说明</summary>
 
 ## v1.7.0 · 弯道回访与定位跟踪
 
