@@ -15,10 +15,10 @@ namespace lightning::structure {
 // The dense layer has already been voxelized. For localization keep near-ground
 // geometry at full resolution and look for vertical persistence above it.
 // Count occupied height bands, not hits: a single dense sweep is not a wall.
-template<class Cloud, class Track>
-void Compact(Cloud& cloud, const Track& path, const Cloud* reserve = nullptr, Cloud* dense = nullptr) {
-    if (dense) *dense = cloud;
-    if (path.empty() || cloud.empty()) return;
+template<class Cloud, class Track, class Visit, class Write>
+void CompactStream(Cloud& cloud, const Track& path, Visit visit, bool dense, Write write) {
+    auto unchanged = [&]() { if (dense) write(cloud); };
+    if (path.empty() || cloud.empty()) return unchanged();
     constexpr double radius = .25, voxel = 1.0;
     constexpr int bands = 9;
     const auto key = [](int x, int y) {
@@ -32,7 +32,7 @@ void Compact(Cloud& cloud, const Track& path, const Cloud* reserve = nullptr, Cl
     columns.reserve(end / 3);
     for (size_t i = 0; i < end; ++i) {
         const auto& p = cloud[i];
-        if (!(std::abs(p.x) < 1.e7 && std::abs(p.y) < 1.e7 && std::abs(p.z) < 1.e7)) return;
+        if (!(std::abs(p.x) < 1.e7 && std::abs(p.y) < 1.e7 && std::abs(p.z) < 1.e7)) return unchanged();
         auto& head = columns.emplace(key(xy(p.x), xy(p.y)), end).first->second;
         next[i] = head;
         head = i;
@@ -42,7 +42,7 @@ void Compact(Cloud& cloud, const Track& path, const Cloud* reserve = nullptr, Cl
     std::unordered_map<uint64_t, double> heights;
     std::map<std::tuple<int, int, int>, std::pair<int, size_t>> strongest;
     std::vector<unsigned char> keep(end, 0);
-    std::vector<unsigned char> support(reserve ? end : 0);
+    std::vector<unsigned char> support(dense ? end : 0);
     for (size_t i = 0; i < end; ++i) {
         const auto& p = cloud[i];
         const int x = grid(p.x), y = grid(p.y);
@@ -82,7 +82,7 @@ void Compact(Cloud& cloud, const Track& path, const Cloud* reserve = nullptr, Cl
                 }
             }
         }
-        if (reserve) support[i] = static_cast<unsigned char>(score);
+        if (dense) support[i] = static_cast<unsigned char>(score);
         if (score >= bands) keep[i] = 1;
         // Cover every occupied coarse cell with a real observed point. Stable
         // first-hit ties avoid generating centroids in free space.
@@ -93,9 +93,13 @@ void Compact(Cloud& cloud, const Track& path, const Cloud* reserve = nullptr, Cl
     // Freeze all support decisions on the original grid. Upper returns from
     // unused scans cannot create new coarse cells or vote for one another.
     std::vector<size_t> extra;
-    if (reserve && dense && !reserve->empty()) {
+    Cloud accepted;
+    if (dense) {
         struct Bin {
             int x, y, z;
+            bool operator<(const Bin& b) const {
+                return std::tie(x,y,z) < std::tie(b.x,b.y,b.z);
+            }
             bool operator==(const Bin& b) const { return x == b.x && y == b.y && z == b.z; }
         };
         struct Hash {
@@ -104,17 +108,20 @@ void Compact(Cloud& cloud, const Track& path, const Cloud* reserve = nullptr, Cl
             }
         };
         auto fine = [](float a) { return static_cast<int>(std::floor(a * 20.f)); };
-        std::unordered_set<Bin, Hash> occupied;
+        // Base bins never change. Keep them contiguous and hash only new bins.
+        std::vector<Bin> occupied;
+        std::unordered_set<Bin, Hash> added;
         occupied.reserve(end);
-        for (const auto& p : cloud) occupied.insert({fine(p.x), fine(p.y), fine(p.z)});
-        for (const auto& p : *reserve) {
-            if (!(std::abs(p.x) < 1.e7 && std::abs(p.y) < 1.e7 && std::abs(p.z) < 1.e7)) continue;
+        for (const auto& p : cloud) occupied.push_back({fine(p.x), fine(p.y), fine(p.z)});
+        std::sort(occupied.begin(), occupied.end());
+        visit([&](const auto& p) {
+            if (!(std::abs(p.x) < 1.e7 && std::abs(p.y) < 1.e7 && std::abs(p.z) < 1.e7)) return;
             const int x = grid(p.x), y = grid(p.y);
             const auto height = heights.find(key(x, y));
-            if (height == heights.end() || p.z < height->second + 2.5) continue;
-            if (!strongest.count({x, y, grid(p.z)})) continue;
+            if (height == heights.end() || p.z < height->second + 2.5) return;
+            if (!strongest.count({x, y, grid(p.z)})) return;
             const Bin bin{fine(p.x), fine(p.y), fine(p.z)};
-            if (occupied.count(bin)) continue;
+            if (added.count(bin) || std::binary_search(occupied.begin(), occupied.end(), bin)) return;
             const int u = xy(p.x), v = xy(p.y);
             double best = .20 * .20;  // two base voxels, within one column radius
             size_t nearest = end;
@@ -133,18 +140,38 @@ void Compact(Cloud& cloud, const Track& path, const Cloud* reserve = nullptr, Cl
                     }
                 }
             }
-            if (nearest == end || support[nearest] < bands) continue;
-            occupied.insert(bin);
+            if (nearest == end || support[nearest] < bands) return;
+            added.insert(bin);
             // Require two additional occupied height bands for localization.
-            if (support[nearest] >= bands + 2) extra.push_back(dense->size());
-            dense->push_back(p);
-        }
+            if (support[nearest] >= bands + 2) extra.push_back(end + accepted.size());
+            accepted.push_back(p);
+        });
+    }
+    if (dense) {
+        // Append once, serialize before compaction, then reuse the same storage
+        // for localization. The selected indices stay in increasing order.
+        decltype(columns){}.swap(columns);
+        decltype(heights){}.swap(heights);
+        strongest.clear();
+        decltype(next){}.swap(next);
+        decltype(support){}.swap(support);
+        cloud.reserve(end + accepted.size());
+        for (const auto& p : accepted) cloud.push_back(p);
+        { Cloud release; release.swap(accepted); }
+        write(cloud);
     }
     size_t written = 0;
     for (size_t i = 0; i < end; ++i) {
         if (keep[i]) cloud[written++] = cloud[i];
     }
+    for (const auto i : extra) cloud[written++] = cloud[i];
     cloud.resize(written);
-    for (const auto i : extra) cloud.push_back((*dense)[i]);
+}
+
+template<class Cloud, class Track>
+void Compact(Cloud& cloud, const Track& path, const Cloud* reserve = nullptr, Cloud* dense = nullptr) {
+    CompactStream(cloud, path, [&](const auto& consume) {
+        if (reserve) for (const auto& p : *reserve) consume(p);
+    }, dense != nullptr, [&](const Cloud& full) { *dense = full; });
 }
 }  // namespace lightning::structure

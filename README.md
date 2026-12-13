@@ -1,5 +1,9 @@
 # Lightning-LM · LibraryF 赛道三
 
+## v1.10.0-rc1 · 内存优化候选版
+
+[复跑命令、独立评估和限制](submission/libraryf/v110/README.md) · 主数据峰值 RSS 从 1162.1 降至 843.3 MiB。定位图、定位索引、均匀点云和完整点云与 v1.9.0 逐字节一致。单次回放更慢。新增三维重合与密度检查仍有落后项，水平重访校正默认关闭。
+
 ## v1.9.0 · 保留完整网格，补充高处实测点
 
 [复现与限制](submission/libraryf/v19/README.md) · [14 项回退及全部 106 项对照](submission/libraryf/v19/comparison.md) · [点云审计](submission/libraryf/v19/layers.json) · [v1.8.0 存档](https://github.com/2658183739/lightning-lm-libraryf-bounty3/tree/v1.8.0)

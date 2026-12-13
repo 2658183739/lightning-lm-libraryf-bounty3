@@ -1,6 +1,7 @@
 #include "core/loop_closing/loop_closing.h"
 
 #include "facade_tracks.h"
+#include "planar_revisits.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -159,20 +160,20 @@ Cells Match(const ScanGeometry& target, const ScanGeometry& source, const SE3& t
 
 class SurfaceEdge : public miao::BaseBinaryEdge<1, double, miao::VertexSE3, miao::VertexSE3> {
    public:
-    explicit SurfaceEdge(const Observation& sample) : sample_(sample) {}
+    explicit SurfaceEdge(const Observation& sample) : point_(sample.point), normal_(sample.plane.normal), center_(sample.plane.center) {}
 
     void ComputeError() override {
-        const Vec3d query = Target().inverse() * (Source() * sample_.point);
-        error_[0] = sample_.plane.normal.dot(query - sample_.plane.center);
+        const Vec3d query = Target().inverse() * (Source() * point_);
+        error_[0] = normal_.dot(query - center_);
     }
 
     void LinearizeOplus() override {
-        const Vec3d query = Target().inverse() * (Source() * sample_.point);
-        const Eigen::RowVector3d world_normal = (Target().so3() * sample_.plane.normal).transpose();
+        const Vec3d query = Target().inverse() * (Source() * point_);
+        const Eigen::RowVector3d world_normal = (Target().so3() * normal_).transpose();
         jacobian_oplus_xi_.head<3>() = -world_normal;
-        jacobian_oplus_xi_.tail<3>() = sample_.plane.normal.transpose() * SO3::hat(query);
+        jacobian_oplus_xi_.tail<3>() = normal_.transpose() * SO3::hat(query);
         jacobian_oplus_xj_.head<3>() = world_normal;
-        jacobian_oplus_xj_.tail<3>() = -world_normal * Source().rotationMatrix() * SO3::hat(sample_.point);
+        jacobian_oplus_xj_.tail<3>() = -world_normal * Source().rotationMatrix() * SO3::hat(point_);
     }
 
     double Score() {
@@ -184,7 +185,7 @@ class SurfaceEdge : public miao::BaseBinaryEdge<1, double, miao::VertexSE3, miao
    private:
     const SE3& Target() const { return static_cast<const miao::VertexSE3*>(vertices_[0])->Estimate(); }
     const SE3& Source() const { return static_cast<const miao::VertexSE3*>(vertices_[1])->Estimate(); }
-    Observation sample_;
+    Vec3d point_, normal_, center_;
 };
 
 class NormalEdge : public miao::BaseBinaryEdge<3, Vec3d, miao::VertexSE3, miao::VertexSE3> {
@@ -495,8 +496,21 @@ void LoopClosing::FinalizeVerifiedRevisits() {
     const bool normal_edges = std::getenv("LF_EXPERIMENT_LOCAL_NORMALS");
     const bool symmetric_revisits = std::getenv("LF_EXPERIMENT_SYMMETRIC_REVISITS");
     const bool revisit_normals = std::getenv("LF_EXPERIMENT_REVISIT_NORMALS");
+    // Only two scans participate in any one association. Keep recent neighbours,
+    // including both inputs of Match, and release the index before solving.
+    std::vector<size_t> recent;
+    constexpr size_t capacity = 64;
     const auto scan = [&](size_t i) -> const ScanGeometry& {
-        if (!geometry[i]) geometry[i] = std::make_unique<ScanGeometry>(*all_keyframes_[i]);
+        if (geometry[i]) {
+            recent.erase(std::find(recent.begin(), recent.end(), i));
+        } else {
+            if (recent.size() == capacity) {
+                geometry[recent.front()].reset();
+                recent.erase(recent.begin());
+            }
+            geometry[i] = std::make_unique<ScanGeometry>(*all_keyframes_[i]);
+        }
+        recent.push_back(i);
         return *geometry[i];
     };
     const auto add_surfaces = [&](size_t a, size_t b, const Cells& cells, bool local,
@@ -670,6 +684,7 @@ void LoopClosing::FinalizeVerifiedRevisits() {
             add_surfaces(a, b, cells, false, kPairInformation);
         }
     }
+    geometry.clear();
     LOG(INFO) << "verified revisits: pairs=" << pair_count << " local_pairs=" << local_pairs
               << " medium_pairs=" << medium_pairs << " train=" << training_count << " held_out=" << validation.size();
     if (pair_count < 6 || validation.size() < 40) return;
@@ -687,6 +702,7 @@ void LoopClosing::FinalizeVerifiedRevisits() {
     } else {
         double heading = std::numeric_limits<double>::quiet_NaN();
         if (wall_heading) heading = AddWallHeadingEdges(*graph, vertices, traveled, wall_observations, upright);
+        wall_observations.clear();
         graph->InitializeOptimization();
         graph->SetVerbose(false);
         if (graph->Optimize(12) < 0) return;
@@ -731,6 +747,38 @@ void LoopClosing::FinalizeVerifiedRevisits() {
         }
     }
     if (accepted_fraction == 0.0) return;
+    if (upright && std::getenv("LF_EXPERIMENT_REVISIT_XY")) {
+        revisit_xy::Points centers;
+        std::vector<SE3> saved;
+        for (const auto& node : vertices) {
+            saved.push_back(node->Estimate());
+            centers.push_back(saved.back().translation());
+        }
+        const auto read = [&](int h, const auto& visit) {
+            const auto cloud = all_keyframes_[h]->GetCloud();
+            if (!cloud) return;
+            const auto state = all_keyframes_[h]->GetState();
+            const SE3 world = saved[h] * SE3(state.offset_R_lidar_, state.offset_t_lidar_);
+            for (const auto& sample : *cloud) {
+                const Vec3d point = Xyz(sample);
+                if (point.allFinite() && point.squaredNorm() >= 4.) visit(world * point);
+            }
+        };
+        revisit_xy::Stats stats;
+        const auto u = revisit_xy::Refine(centers, traveled, read, stats);
+        bool accepted = u.size() == count;
+        if (accepted) {
+            for (size_t i = 0; i < count; ++i) {
+                const auto rotation = SO3::exp(Vec3d(0., 0., u[i].z())) * saved[i].so3();
+                vertices[i]->SetEstimate(SE3(rotation, centers[i] + Vec3d(u[i].x(), u[i].y(), 0.)));
+            }
+            accepted = PreservesLocalMotion(vertices, initial) && PreservesLocalMotion(vertices, saved);
+            if (!accepted) for (size_t i = 0; i < count; ++i) vertices[i]->SetEstimate(saved[i]);
+        }
+        LOG(INFO) << "Horizontal revisits: proposed=" << stats.proposed << " consistent=" << stats.supported
+                  << " checked=" << stats.checked << " support=" << stats.before << " -> " << stats.after
+                  << " accepted=" << accepted;
+    }
     for (size_t i = 0; i < count; ++i) {
         kf_vert_[i]->SetEstimate(vertices[i]->Estimate());
         all_keyframes_[i]->SetOptPose(vertices[i]->Estimate());

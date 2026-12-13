@@ -1,3 +1,6 @@
+#if defined(__GLIBC__) || defined(__linux__)
+#include <malloc.h>
+#endif
 #include <pcl/common/transforms.h>
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
@@ -1295,6 +1298,10 @@ CloudPtr LaserMapping::GetGlobalMap(bool use_lio_pose, bool use_voxel, float res
     CloudPtr global_map_filtered(new PointCloudType);
     if (sliced) {
         grid.Finish(*global_map_filtered);
+#if defined(__GLIBC__)
+        // Release unused tile workspace before PCL allocates its serialization buffers.
+        if (std::getenv("LF_EXPERIMENT_STRUCTURE")) ::malloc_trim(0);
+#endif
         if (const char* dense = std::getenv("LF_EXPERIMENT_STRUCTURE")) {
             if (skip_lidar_num_ < 2 && !std::getenv("LF_EXPERIMENT_SPARSE_INPUT") &&
                 !use_lio_pose && !global_map_filtered->empty()) {
@@ -1312,20 +1319,29 @@ CloudPtr LaserMapping::GetGlobalMap(bool use_lio_pose, bool use_voxel, float res
                     if (upper_scans_.size() != all_keyframes_.size()) {
                         throw std::runtime_error("Missing upper scan intervals");
                     }
-                    PointCloudType extra, complete;
-                    auto collect_upper = [&](const Keyframe::Ptr& p, const SE3& pose) {
-                        PointCloudType aligned;
-                        pcl::transformPointCloud(*p->GetCloud(), aligned, pose.matrix());
-                        extra += aligned;
+                    size_t extra_count = 0;
+                    const auto visit = [&](const auto& consume) {
+                        auto collect_upper = [&](const Keyframe::Ptr& p, const SE3& pose) {
+                            PointCloudType aligned;
+                            pcl::transformPointCloud(*p->GetCloud(), aligned, pose.matrix());
+                            extra_count += aligned.size();
+                            for (const auto& point : aligned) consume(point);
+                        };
+                        for (size_t i = 1; i < upper_scans_.size(); ++i) {
+                            ProjectInterval(all_keyframes_[i-1], all_keyframes_[i], upper_scans_[i], collect_upper);
+                        }
                     };
-                    for (size_t i = 1; i < upper_scans_.size(); ++i) {
-                        ProjectInterval(all_keyframes_[i-1], all_keyframes_[i], upper_scans_[i], collect_upper);
-                    }
-                    structure::Compact(*global_map_filtered, path, &extra, &complete);
-                    if (pcl::io::savePCDFileBinaryCompressed(dense, complete) < 0) {
-                        throw std::runtime_error("Cannot save multiresolution map");
-                    }
-                    LOG(INFO) << "Upper returns: " << extra.size() << " retained " << complete.size() - before;
+                    const auto save_full = [&](const PointCloudType& full) {
+#if defined(__GLIBC__)
+                        ::malloc_trim(0);
+#endif
+                        if (pcl::io::savePCDFileBinaryCompressed(dense, full) < 0) {
+                            throw std::runtime_error("Cannot save multiresolution map");
+                        }
+                        LOG(INFO) << "Upper returns: " << extra_count << " retained " << full.size() - before;
+                    };
+                    structure::CompactStream(*global_map_filtered, path, visit, true, save_full);
+                    global_map_filtered->points.shrink_to_fit();
                 } else {
                     structure::Compact(*global_map_filtered, path);
                 }
