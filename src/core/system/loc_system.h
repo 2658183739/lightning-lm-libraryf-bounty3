@@ -15,6 +15,10 @@
 
 #include "livox_ros_driver2/msg/custom_msg.hpp"
 
+#include <cstdint>
+#include <limits>
+#include <mutex>
+
 #include "common/eigen_types.h"
 #include "common/imu.h"
 #include "common/keyframe.h"
@@ -61,6 +65,8 @@ class LocSystem {
 
     std::shared_ptr<loc::Localization> loc_ = nullptr;  // 定位接口
 
+    std::mutex output_mutex_;
+    int64_t last_output_ns_ = std::numeric_limits<int64_t>::min();
     std::atomic_bool loc_started_ = false;  // 是否开启定位
     std::atomic_bool map_loaded_ = false;   // 地图是否已载入
 

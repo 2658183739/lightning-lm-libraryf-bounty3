@@ -3,6 +3,9 @@
 //
 
 #include "core/system/loc_system.h"
+
+#include <cstdlib>
+#include <mutex>
 #include "utils/console.h"
 #include "core/localization/localization.h"
 #include "io/yaml_io.h"
@@ -74,8 +77,27 @@ bool LocSystem::Init(const std::string &yaml_path, const std::string &map_overri
 
     if (options_.pub_tf_) tf_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(node_);
     pose_pub_ = node_->create_publisher<geometry_msgs::msg::PoseStamped>("lightning/pose", 10);
-    loc_->SetTFCallback([this](const geometry_msgs::msg::TransformStamped& transform) {
+    const auto* flag = std::getenv("LF_EXPERIMENT_MONOTONIC_POSE");
+    const bool monotonic = flag && std::string(flag) == "1";
+    loc_->SetTFCallback([this, monotonic](const geometry_msgs::msg::TransformStamped& transform) {
         if (!rclcpp::ok()) return;
+        // Prediction and correction may share a sensor stamp. Publish the first
+        // pair once, without retiming the correction or changing estimator state.
+        std::unique_lock<std::mutex> guard(output_mutex_, std::defer_lock);
+        if (monotonic) {
+            guard.lock();
+            const auto& time = transform.header.stamp;
+            const int64_t stamp = int64_t(time.sec) * 1000000000LL + time.nanosec;
+            if (stamp == last_output_ns_) {
+                LOG_EVERY_N(INFO, 100) << "Duplicate localization output stamp suppressed: " << stamp;
+                return;
+            }
+            if (stamp < last_output_ns_) {
+                LOG(WARNING) << "Backwards localization output stamp: " << stamp << " after " << last_output_ns_;
+                return;
+            }
+            last_output_ns_ = stamp;
+        }
         if (tf_broadcaster_) tf_broadcaster_->sendTransform(transform);
         geometry_msgs::msg::PoseStamped pose;
         pose.header = transform.header;

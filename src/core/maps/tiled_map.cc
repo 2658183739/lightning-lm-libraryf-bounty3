@@ -5,6 +5,7 @@
 #include "core/maps/tiled_map.h"
 #include "io/file_io.h"
 
+#include <stdexcept>
 #include <pcl/io/pcd_io.h>
 #include <opencv2/opencv.hpp>
 
@@ -27,6 +28,7 @@ bool TiledMap::ConvertFromFullPCD(CloudPtr map, const SE3& start_pose, const std
         } else {
             int id = chunk_id_;
             auto new_chunk = std::make_shared<MapChunk>(id, grid, "");
+            new_chunk->AddPoint(pt);
             static_chunks_.emplace(grid, new_chunk);
             id_to_grid_.emplace(id, grid);
             chunk_id_++;
@@ -43,6 +45,7 @@ void TiledMap::SaveToBin(bool only_dynamic) {
     if (!only_dynamic) {
         /// 原点+索引
         std::ofstream fout(options_.map_path_ + "/index.txt");
+        fout.exceptions(std::ios::failbit | std::ios::badbit);
         fout << std::setprecision(18) << origin_[0] << " " << origin_[1] << " " << origin_[2] << std::endl;
 
         for (auto& cp : static_chunks_) {
@@ -51,9 +54,16 @@ void TiledMap::SaveToBin(bool only_dynamic) {
             }
 
             std::string filename = options_.map_path_ + "/" + std::to_string(cp.second->id_) + ".pcd";
-            pcl::io::savePCDFileBinaryCompressed(filename,
-                                                 *math::VoxelGrid(cp.second->cloud_, options_.voxel_size_in_chunk_));
-            fout << cp.second->id_ << " " << cp.first[0] << " " << cp.first[1] << " " << filename << std::endl;
+            const auto tile = math::VoxelGrid(cp.second->cloud_, options_.voxel_size_in_chunk_);
+            // Static centroids have no acquisition time. PCL leaves this custom
+            // field unspecified, so match the sparse voxel implementation.
+            for (auto& point : *tile) point.timestamp = 0.;
+            if (pcl::io::savePCDFileBinaryCompressed(filename, *tile) < 0) {
+                throw std::runtime_error("Failed to write static map tile " + filename);
+            }
+            // Keep a moved or renamed map self-contained. Readers resolve IDs relative to index.txt.
+            fout << cp.second->id_ << " " << cp.first[0] << " " << cp.first[1] << " " << cp.second->id_
+                 << ".pcd" << std::endl;
         }
 
         /// functional points
@@ -65,6 +75,7 @@ void TiledMap::SaveToBin(bool only_dynamic) {
                  << q.z() << " " << q.w() << std::endl;
         }
 
+        fout.close();
         return;
     }
 

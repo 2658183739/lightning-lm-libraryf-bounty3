@@ -95,7 +95,14 @@ void LoopClosing::HandleKF(Keyframe::Ptr kf) {
     }
 
     const auto& geometry = options_.revisit_geometry_;
-    if (geometry != "control" && geometry != "baseline-verified" && geometry != "baseline-gravity" && last_kf_) {
+    // The frontend can create several frames while the online worker optimizes a loop.
+    // Rebuild the same seed as LaserMapping::MakeKF after the preceding keyframe
+    // has been processed. Keep the LIO delta and its multiplication order unchanged.
+    if (options_.online_mode_ && last_kf_ && geometry == "control" &&
+        std::getenv("LF_EXPERIMENT_ORDERED_LOOP_SEED")) {
+        const SE3 delta = last_kf_->GetLIOPose().inverse() * kf->GetLIOPose();
+        kf->SetOptPose(last_kf_->GetOptPose() * delta);
+    } else if (geometry != "control" && geometry != "baseline-verified" && geometry != "baseline-gravity" && last_kf_) {
         kf->SetOptPose(last_kf_->GetOptPose() * last_kf_->GetLIOPose().inverse() * kf->GetLIOPose());
     }
     cur_kf_ = kf;

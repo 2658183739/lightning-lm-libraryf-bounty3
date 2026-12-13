@@ -104,6 +104,14 @@ def configure(args):
     previous = json.loads(args.settings.read_text()) if args.settings.exists() else {}
     if previous and previous.get("platform") != args.platform:
         raise ValueError("This checkout is configured for another robot. Use a separate checkout/settings file.")
+    libraryf = args.libraryf or previous.get("libraryf", False)
+    if libraryf:
+        if args.platform != "m20":
+            raise ValueError("The LibraryF profile requires an M20.")
+        if not previous.get("libraryf") and (previous or args.settings.with_suffix(".yaml").exists()):
+            raise ValueError("Keep the existing settings. Select a fresh --settings path for LibraryF.")
+        if mapping_session(args.settings):
+            raise ValueError("Stop the active mapping session before reconfiguring it.")
     domain = args.domain if args.domain is not None else previous.get(
         "domain", 42 if args.platform == "agx" else int(os.environ.get("ROS_DOMAIN_ID", "0")))
     if not 0 <= domain <= 232:
@@ -133,6 +141,8 @@ def configure(args):
             # Livox manual: IMU origin in LiDAR coordinates is the inverse translation.
             config["fasterlio"]["extrinsic_T"] = [-0.011, -0.02329, 0.04412]
             config["fasterlio"]["extrinsic_R"] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+        if libraryf:
+            config["loop_closing"]["optimize_on_every_keyframe"] = False
         config_text = yaml.safe_dump(config, sort_keys=False)
     profile = dict(version=1, platform=args.platform, config=str(config_path), domain=domain,
                    driver_workspace=driver,
@@ -141,6 +151,10 @@ def configure(args):
                        "app_cpus", "7" if args.platform == "m20" else None)),
                    rviz_cpus=cpu_list(args.rviz_cpus if args.rviz_cpus is not None else previous.get(
                        "rviz_cpus", "6" if args.platform == "m20" else None)))
+    if libraryf:
+        from libraryf_runtime import validate_config
+        validate_config(yaml.safe_load(config_text if config_text is not None else config_path.read_text()))
+        profile["libraryf"] = True
     if config_text is not None:
         write_atomic(config_path, config_text)
     write_atomic(args.settings, json.dumps(profile, indent=2) + "\n")
@@ -250,7 +264,11 @@ def sensor_probe(profile):
     # This branch runs only inside the selected ROS environment. Raw callbacks
     # avoid constructing thousands of Python point objects per Livox scan.
     import rclpy
-    from rclpy.qos import QoSProfile, ReliabilityPolicy
+    from rclpy.qos import QoSProfile
+    try:
+        from rclpy.qos import ReliabilityPolicy
+    except ImportError:  # Foxy uses the older QoS-prefixed name.
+        from rclpy.qos import QoSReliabilityPolicy as ReliabilityPolicy
     from sensor_msgs.msg import Imu, PointCloud2
     common = yaml.safe_load(Path(profile["config"]).read_text())["common"]
     if profile["platform"] == "agx":
@@ -262,14 +280,23 @@ def sensor_probe(profile):
     node = rclpy.create_node("lightning_sensor_check_" + str(os.getpid()))
     counts = dict(lidar=0, imu=0)
     acceleration = []
+    audit = profile.get("libraryf")
+    if audit:
+        from libraryf_runtime import cloud_time, timing
+        stamps = dict(lidar=[], imu=[])
     def callback(key):
-        def receive(_):
+        def receive(raw):
+            if audit:
+                stamps[key].append(cloud_time(raw))
             counts[key] += 1
         return receive
     qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.BEST_EFFORT)
     node.create_subscription(cloud_type, cloud_topic, callback("lidar"), qos, raw=True)
     def receive_imu(message):
         counts["imu"] += 1
+        if audit:
+            t = message.header.stamp
+            stamps["imu"].append(t.sec * 10**9 + t.nanosec if t.nanosec < 10**9 else None)
         a = message.linear_acceleration
         if all(math.isfinite(v) for v in (a.x, a.y, a.z)):
             acceleration.append((a.x, a.y, a.z))
@@ -281,6 +308,8 @@ def sensor_probe(profile):
         result = dict(counts=counts, topics=[cloud_topic, common["imu_topic"]],
                       publishers=[node.count_publishers(t) for t in [cloud_topic, common["imu_topic"]]],
                       nodes=node.get_node_names())
+        if audit:
+            result.update(timing(stamps, result["publishers"]))
         if len(acceleration) >= 20:
             mean = [sum(row[i] for row in acceleration) / len(acceleration) for i in range(3)]
             magnitude = math.sqrt(sum(v * v for v in mean))
@@ -352,6 +381,13 @@ def save_map(settings, map_id):
     node = rclpy.create_node("lightning_map_save_" + str(os.getpid()))
     session = mapping_session(settings)
     try:
+        audit = load_profile(settings).get("libraryf")
+        directory = ROOT / "data" / map_id
+        if audit:
+            if not session or not session.get("run"):
+                raise ValueError("No active LibraryF mapping session for these settings.")
+            if directory.exists():
+                raise ValueError("Use a new map ID to preserve previous evidence.")
         client = node.create_client(SaveMap, "/lightning/save_map")
         if not client.wait_for_service(timeout_sec=5):
             raise ValueError("No mapping save service. Start mapping before saving its map.")
@@ -365,7 +401,21 @@ def save_map(settings, map_id):
         if response != 0:
             raise ValueError("Map save failed (response " + str(response) + "). Check the mapping "
                              "terminal and use a new map ID.")
-        print("Map saved (response: 0):", ROOT / "data" / map_id)
+        if audit:
+            from libraryf_runtime import check_map
+            if mapping_session(settings) != session:
+                raise ValueError("Session changed while saving. Inspect the map before use.")
+            count = check_map(directory, global_init=False)
+            run = Path(session["run"])
+            for name in ("uniform.pcd", "dense.pcd"):
+                sidecar = run / name
+                if sidecar.is_file() and sidecar.stat().st_size:
+                    (directory / "views").mkdir(exist_ok=True)
+                    sidecar.rename(directory / "views" / name)
+            write_atomic(directory / "launch.json", (run / "launch.json").read_text())
+            write_atomic(directory / "runtime.yaml", (run / "runtime.yaml").read_text())
+            print("Verified static tile files:", count)
+        print("Map saved (response: 0):", directory)
         if session and session.get("imu_reference") and mapping_session(settings) == session:
             directory = ROOT / "data" / map_id
             metadata = dict(version=1, source="stationary IMU samples before mapping",
@@ -459,6 +509,7 @@ def main():
     config.add_argument("--driver-workspace", type=str)
     config.add_argument("--driver-model", choices=["mid360", "mid360s"])
     config.add_argument("--config", type=Path, help="copy a calibrated sensor YAML instead of the default")
+    config.add_argument("--libraryf", action="store_true", help="use the M20 LibraryF runtime and checks")
     config.add_argument("--domain", type=int)
     config.add_argument("--app-cpus")
     config.add_argument("--rviz-cpus")
@@ -468,7 +519,7 @@ def main():
                       help="record synchronized SLAM inputs beside the session log for debug replay")
     loc = commands.add_parser("localize", help="localize against a saved tiled map")
     loc.add_argument("map", type=Path)
-    loc.add_argument("--trajectory", type=Path, default=ROOT / "data/localization_onboard.tum")
+    loc.add_argument("--trajectory", type=Path)
     loc.add_argument("--global-init", action="store_true",
                      help="find the initial location using a map saved with a place index")
     for application in (slam, loc):
@@ -525,12 +576,16 @@ def main():
             robot = "M20 Pro" if profile["platform"] == "m20" else "Lite3 EDU / AGX"
             print(f"Checking {robot} sensor inputs (ROS domain {profile['domain']})...", flush=True)
         observed = check_sensors(args, profile)
-        ready = all(observed["counts"].values())
+        issues = observed.get("issues", [])
+        ready = all(observed["counts"].values()) and not issues
         if args.command == "status":
             if args.json:
                 print(json.dumps(observed, indent=2))
             else:
-                report_status(observed, profile)
+                if issues:
+                    print("Sensor check failed:", " / ".join(issues))
+                else:
+                    report_status(observed, profile)
             return 0 if ready else 1
         if args.command == "lidar":
             if ready:
@@ -544,13 +599,23 @@ def main():
                 raise ValueError("Invalid Livox model in settings.")
             launch = "msg_MID360s_launch.py" if model == "mid360s" else "msg_MID360_launch.py"
             return wait(start(["ros2", "launch", "livox_ros_driver2", launch], profile, driver=True))
+        if issues:
+            raise ValueError("Sensor check failed: " + " / ".join(issues))
         if not ready:
             raise ValueError("LiDAR and IMU data are required. Start the sensor driver first "
                              "('python3 scripts/onboard.py lidar' on AGX), then retry.")
         if any(n in observed["nodes"] for n in ("lightning_slam", "lightning_localization")):
             raise ValueError("A Lightning-LM application is already running in this ROS domain. Stop it first.")
+        run = None
+        config = profile["config"]
+        if profile.get("libraryf"):
+            from libraryf_runtime import prepare
+            run = prepare(ROOT, profile, observed, args)
+            config = str(run / "runtime.yaml")
+        elif args.command == "localize" and args.trajectory is None:
+            args.trajectory = ROOT / "data/localization_onboard.tum"
         command = ["ros2", "run", "lightning", "run_slam_online" if args.command == "slam" else "run_loc_online",
-                   "--config", profile["config"], "--rviz", "--console=" + args.console]
+                   "--config", config, "--rviz", "--console=" + args.console]
         if args.command == "slam" and args.record_bag:
             command += ["--record_bag"]
         if args.command == "localize":
@@ -564,6 +629,8 @@ def main():
         session_file = args.settings.with_suffix(".session.json")
         session = dict(pid=os.getpid(), process_start=process_identity(os.getpid()),
                        imu_reference=observed.get("imu_reference"))
+        if run is not None:
+            session["run"] = str(run)
         write_atomic(session_file, json.dumps(session) + "\n")
         if not session["imu_reference"]:
             print("No stable startup gravity reference; saved maps will retain their original view frame.", flush=True)
