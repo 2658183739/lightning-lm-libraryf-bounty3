@@ -114,6 +114,15 @@ keyframes, so waiting alone cannot force recognition.
 
 ## 3. Sensor timing and synchronization
 
+With the LibraryF adaptive input profile, `LF_EXPERIMENT_LATE_HISTORY`
+retains one additional completed pose segment. A scan that ends at or
+before the previous anchor can use this segment only within a 550 ms
+lookback. Each point must fall in the chosen half-open interval (start,
+end] and pass the existing local geometry checks. A supported scan needs
+at least 60 such points and 20% support among tested points. The mapping
+export may use those points. Filter time, graph constraints, raw headers
+and published poses are never rewritten to accommodate these returns.
+
 Pose lookup accepts an exact first sample, including when the queue contains
 only that sample. Interpolation or extrapolation at a different time still
 requires the existing history and time limits. This avoids rejecting the first
@@ -218,6 +227,15 @@ Online pose output uses `/lightning/pose`, with `map` → `base_link` TF.
 `/initialpose` accepts a map-frame pose guess; the estimator stays 3D afterward.
 
 ### 4.1 Optional global initialization
+
+The LibraryF localization profile enables `LF_EXPERIMENT_STARTUP_NDT`
+on the separate candidate matcher. Only the fine NDT target is needed
+there. Reuse it while the static tile set is unchanged, rebuilding on
+tile changes, a missing target or dynamic cloud loading. The live matcher
+still builds its normal tracking structures. Candidate alignment,
+competition, multi-frame confirmation and current-scan verification
+remain active. The launch profile limits OpenMP teams to two threads
+and requests passive waiting to reduce contention with sensor callbacks.
 
 `--global_init` selects place recognition before ordinary localization. Mapping
 writes `places.bin` from its retained keyframe scans and the same poses used to

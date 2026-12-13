@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Workstation only. Use an idle, private ROS 2 Humble domain, never a robot's domain.
 set -eo pipefail
-if [[ $# != 4 || ! $3 =~ ^(5|10)$ || ! $4 =~ ^[0-9]{1,3}$ ]] || (( 10#$4 < 1 || 10#$4 > 101 )); then
-  echo "usage: bash scripts/libraryf_replay.sh BAG_DIR NEW_DIR 5|10 UNUSED_DOMAIN_1_TO_101" >&2
+if [[ $# -lt 4 || $# -gt 5 || ! $3 =~ ^(5|10)$ || ! $4 =~ ^[0-9]{1,3}$ || ! ${5-1} =~ ^(1|2)$ ]] || (( 10#$4 < 1 || 10#$4 > 101 )); then
+  echo "usage: bash scripts/libraryf_replay.sh BAG_DIR NEW_DIR 5|10 UNUSED_DOMAIN_1_TO_101 [1|2]" >&2
   exit 1
 fi
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,6 +17,8 @@ export PYTHONPATH="$root/scripts:${PYTHONPATH:-}"
 for key in ${!LF_EXPERIMENT_@}; do unset "$key"; done
 mkdir -- "$2"
 cd -- "$2"
+rate=${5-1}
+printf '%s\n' "$rate" > rate.txt
 out=$PWD
 mkdir slam loc
 extra=()
@@ -103,7 +105,7 @@ PY
   done
   grep -q 'Hz (wall): LiDAR 0.0' console.log
   if [[ -n $watcher ]]; then kill -0 "$watcher"; fi
-  ros2 bag play "$bag" --delay 6 --rate 1.0 --read-ahead-queue-size 2500 \
+  ros2 bag play "$bag" --delay 6 --rate "$rate" --read-ahead-queue-size 2500 \
     --topics /LIDAR/POINTS /IMU --qos-profile-overrides-path "$out/qos.yaml" > playback.log 2>&1
   n=$(( $(wc -l <console.log) + 1 ))
   for i in {1..90}; do

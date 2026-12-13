@@ -9,11 +9,11 @@ import tempfile
 import yaml
 
 
-COMMON = """ADAPTIVE_INPUT BOUNDED_IMU_GAP COMPACT_DETAIL DETAIL_TILT FACADE_TRACKS
+COMMON = """ADAPTIVE_INPUT BOUNDED_IMU_GAP COMPACT_DETAIL DETAIL_TILT FACADE_TRACKS LATE_HISTORY
 MOTION_DETAIL SHORT_OVERLAP SOURCE_HEADING TRACKING_SUPPORT TRACKING_TRUST UPRIGHT_WALL"""
 MODES = {
     "slam": "ORDERED_LOOP_SEED LOCAL_NORMALS LOCAL_PLANES MEDIUM_PLANES PLANE_CONFIDENCE VERIFIED_REVISITS WALL_HEADING",
-    "localize": "MONOTONIC_POSE TRACKING_CONTINUITY TRACKING_POINTS TURN_SHOCK",
+    "localize": "MONOTONIC_POSE STARTUP_NDT TRACKING_CONTINUITY TRACKING_POINTS TURN_SHOCK",
 }
 
 
@@ -127,6 +127,10 @@ def options(mode, run):
     if mode == "slam":
         flags.update(LF_EXPERIMENT_RESERVE=str(run / "uniform.pcd"),
                      LF_EXPERIMENT_STRUCTURE=str(run / "dense.pcd"))
+    else:
+        # NDT explicitly requests four workers. Bound each OpenMP team and
+        # yield between calls so the sensor callbacks can run on small CPUs.
+        flags.update(OMP_THREAD_LIMIT="2", OMP_WAIT_POLICY="PASSIVE")
     return dict(flags, MALLOC_ARENA_MAX="2", MALLOC_TRIM_THRESHOLD_="131072",
                 OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="1")
 

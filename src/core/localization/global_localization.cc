@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <numeric>
@@ -154,6 +155,7 @@ bool GlobalLocalization::Init(const std::string& config, const std::string& dire
     LidarLoc::Options options;
     options.map_option_.map_path_ = directory;
     options.update_dynamic_cloud_ = false;
+    options.recognition_only_ = std::getenv("LF_EXPERIMENT_STARTUP_NDT") != nullptr;
     options.force_2d_ = false;
     options.recover_pose_path_.clear();
     impl_->matcher.reset(new LidarLoc(options));

@@ -11,6 +11,7 @@
 #include "common/keyframe.h"
 #include "common/measure_group.h"
 #include "common/options.h"
+#include "common/timed_pose.h"
 #include "core/ivox3d/ivox3d.h"
 #include "core/lio/eskf.hpp"
 #include "pointcloud_preprocess.h"
@@ -172,6 +173,8 @@ class LaserMapping {
     // Regressed packets never share the inertial integration cursor.
     struct DelayedScan { double begin, end; CloudPtr points; };
     std::deque<DelayedScan> delayed_scans_;
+    TimedPose prior_scan_start_;
+    bool late_history_ = false;
     std::vector<std::pair<Keyframe::Ptr, CloudPtr>> recovered_map_;
     void CheckDelayedScans(const NavState &previous);
     // Preserve original graph nodes. Select extra real scans only for map/index export.

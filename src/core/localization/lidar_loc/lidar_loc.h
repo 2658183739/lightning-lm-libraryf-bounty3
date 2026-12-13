@@ -46,6 +46,7 @@ class LidarLoc {
         float scan_voxel_size_ = 0.5;
         bool init_with_fp_ = true;                     // 是否使用功能点进行初始化
         bool allow_default_initialization_ = true;    // Global mode must not fall back to the map origin.
+        bool recognition_only_ = false;               // Dedicated fine NDT matcher, never used for tracking.
         bool enable_parking_static_ = false;           // 是否在静止时输出固定位置
         bool enable_icp_adjust_ = false;               // 是否使用icp调整ndt匹配结果提高定位精度
 

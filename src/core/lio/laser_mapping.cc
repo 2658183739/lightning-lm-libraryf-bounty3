@@ -106,6 +106,7 @@ bool LaserMapping::LoadParamsFromYAML(const std::string &yaml_file) {
         skip_lidar_num_ = yaml["fasterlio"]["skip_lidar_num"].as<int>();
         enable_skip_lidar_ = skip_lidar_num_ > 0;
         adaptive_input_ = std::getenv("LF_EXPERIMENT_ADAPTIVE_INPUT") && lidar_type == 3;
+        late_history_ = adaptive_input_ && std::getenv("LF_EXPERIMENT_LATE_HISTORY");
         if (adaptive_input_ && (skip_lidar_num_ >= 2 || std::getenv("LF_EXPERIMENT_SPARSE_INPUT"))) {
             // A causal multi-stage gyro filter adds phase lag between sparse corrections.
             p_imu_->SetUseIMUFilter(false);
@@ -417,20 +418,28 @@ void LaserMapping::CheckDelayedScans(const NavState &previous) {
         }
     }
     for (const auto &scan : ready) {
-        const double dt = state_point_.timestamp_ - previous.timestamp_;
-        if (!last_kf_ || dt <= 0 || dt > .55 || scan.end <= previous.timestamp_) {
-            LOG(WARNING) << "Late lidar unbracketed";
+        // A packet can arrive just after its entire interval has been processed.
+        // Only look back one completed segment. Do not extrapolate through gaps,
+        // replay the filter, or add returns twice from overlapping segments.
+        const bool history = scan.end <= previous.timestamp_;
+        const double begin = history ? prior_scan_start_.timestamp_ : previous.timestamp_;
+        const auto &endpoint = history ? previous : state_point_;
+        const double dt = endpoint.timestamp_ - begin;
+        if (!last_kf_ || !(dt > 0 && dt <= .55) || scan.end <= begin ||
+            (history && (!late_history_ || begin <= 0 || state_point_.timestamp_ - begin > .55))) {
+            LOG(WARNING) << "Late lidar unbracketed, lag_s " << state_point_.timestamp_ - scan.end;
             continue;
         }
-        const SE3 start = previous.GetPose(), finish = state_point_.GetPose();
+        const SE3 start = history ? prior_scan_start_.pose_ : previous.GetPose();
+        const SE3 finish = endpoint.GetPose();
         const auto delta = (start.so3().inverse() * finish.so3()).log().eval();
-        const SE3 extrinsic(state_point_.offset_R_lidar_, state_point_.offset_t_lidar_);
+        const SE3 extrinsic(endpoint.offset_R_lidar_, endpoint.offset_t_lidar_);
         const SE3 anchor = last_kf_->GetLIOPose().inverse();
         CloudPtr checked(new PointCloudType);
         size_t tested = 0;
         for (const auto &raw : *scan.points) {
-            const double u = (scan.begin + raw.timestamp * .001 - previous.timestamp_) / dt;
-            if (u <= 0 || u > 1.) continue;
+            const double u = (scan.begin + raw.timestamp * .001 - begin) / dt;
+            if (!(u > 0 && u <= 1.)) continue;
             const auto rotation = start.so3() * Sophus::SO3d::exp(u * delta);
             const Vec3d x = rotation * (extrinsic * raw.getVector3fMap().cast<double>().eval()) +
                             (1.-u)*start.translation() + u*finish.translation();
@@ -450,8 +459,9 @@ void LaserMapping::CheckDelayedScans(const NavState &previous) {
         const bool supported = checked->size() >= 60 && checked->size() * 5 >= tested;
         if (supported && options_.is_in_slam_mode_) recovered_map_.emplace_back(last_kf_, checked);
         LOG(INFO) << "Late lidar checked " << tested << " supported " << checked->size()
-                  << " accepted " << supported << " bracket_s " << dt;
+                  << " accepted " << supported << " bracket_s " << dt << " history " << history;
     }
+    if (late_history_) prior_scan_start_ = TimedPose(previous.timestamp_, previous.GetPose());
 }
 
 void LaserMapping::MakeKF() {

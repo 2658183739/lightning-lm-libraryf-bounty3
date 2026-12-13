@@ -19,6 +19,7 @@ Set LIBRARYF_V14=1 for adaptive input and map detail (includes v1.3).
 Set LIBRARYF_INPUT_PHASE=0 or 1 to keep even or odd M20 scans before SLAM (offline only).
 Set LIBRARYF_HALF_RATE=1 for the offline every-second-update stress test.
 Set LIBRARYF_V110=1 for memory-bounded v1.9 geometry.
+Set LIBRARYF_V112=1 for bounded late-scan history and localization startup.
 Also set LIBRARYF_PLANAR_TRIAL=1 for experimental full-rate horizontal revisits (mapping only).
 Set LIBRARYF_V19=1 for bounded export tilt and real upper returns from unused scans.
 Set LIBRARYF_V18=1 for facade refinement, detail tilt and two map resolutions.
@@ -118,6 +119,12 @@ done
 if [[ $command == offline && $5 != baseline && $5 != candidate ]]; then
     usage >&2
     exit 2
+fi
+if [[ ${LIBRARYF_V112:-0} == 1 && ( $command != offline || $5 == candidate ) ]]; then
+    export LIBRARYF_V110=1 LF_EXPERIMENT_LATE_HISTORY=1
+    if [[ $command == localize ]]; then
+        export LF_EXPERIMENT_STARTUP_NDT=1 OMP_THREAD_LIMIT=2 OMP_WAIT_POLICY=PASSIVE
+    fi
 fi
 if [[ ${LIBRARYF_V110:-0} == 1 ]]; then
     export MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-2} MALLOC_TRIM_THRESHOLD_=${MALLOC_TRIM_THRESHOLD_:-131072}

@@ -419,7 +419,10 @@ bool LidarLoc::YawSearch(SE3& pose, double& confidence, CloudPtr input, CloudPtr
 bool LidarLoc::RefineInitialCandidate(const CloudPtr& input, SE3& pose, double& confidence) {
     assert(!loc_inited_);
     map_->LoadOnPose(pose);
-    RefreshMap(true);
+    // LoadOnPose flags tile additions/removals. Reuse only the current static
+    // target and still align every candidate, including competing locations.
+    RefreshMap(!options_.recognition_only_ || options_.map_option_.load_dyn_cloud_ ||
+               !pcl_ndt_->getInputTarget());
     CloudPtr output(new PointCloudType);
     return Localize(pose, confidence, input, output);
 }
@@ -530,6 +533,9 @@ bool LidarLoc::UpdateGlobalMap() {
 
     UL lock(match_mutex_);
     pcl_ndt_ = ndt;
+    // RefineInitialCandidate always requests fine NDT with loc_inited_ false.
+    // Keep the coarse grid, ICP and tracking tree on the separate live matcher.
+    if (options_.recognition_only_) return true;
     const char* refine = std::getenv("LF_EXPERIMENT_TRACKING_POINTS");
     if (refine && std::string(refine) == "1") {
         const auto cloud = map_->GetAllMap();

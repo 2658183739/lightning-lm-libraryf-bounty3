@@ -58,6 +58,7 @@ def transport(path):
 
 def trajectory(path):
     previous = None
+    first = None
     rows, gap, step, norm_error = 0, 0., 0., 0.
     with path.open() as stream:
         for line in stream:
@@ -69,6 +70,8 @@ def trajectory(path):
             norm_error = max(norm_error, abs(math.sqrt(sum(x*x for x in pose[4:])) - 1.))
             if norm_error > .001:
                 raise ValueError("Non-unit quaternion at pose %d" % (rows + 1))
+            if first is None:
+                first = pose[0]
             if previous is not None:
                 if pose[0] <= previous[0]:
                     raise ValueError("Non-increasing pose timestamps at pose %d" % (rows + 1))
@@ -78,7 +81,8 @@ def trajectory(path):
             rows += 1
     if rows < 2:
         raise ValueError("Need at least two poses to test continuity")
-    return dict(rows=rows, max_gap_s=gap, max_step_m=step, max_quat_norm_error=norm_error)
+    return dict(rows=rows, first_stamp_s=first, max_gap_s=gap, max_step_m=step,
+                max_quat_norm_error=norm_error)
 
 
 def read_console(path):
@@ -109,6 +113,7 @@ def read_details(directory):
     if not matches or not all(file.is_file() and file.stat().st_size for file in matches):
         raise ValueError("No details.* log in " + str(directory))
     counters = dict(buffered=0, checked=0, supported_scans=0, unbracketed=0,
+                    history_checked=0, history_supported=0, first_cloud_s=None,
                     rejected=0, ndt_rejections=0, overflow_events=0, queue_drops_logged=0,
                     imu_bridges=0, dr_events=0, jumps=0, error_lines=0)
     for file in matches:
@@ -117,11 +122,18 @@ def read_details(directory):
             for line in stream:
                 if re.match(r"^[EF]\d{4} ", line):
                     counters["error_lines"] += 1
+                if counters["first_cloud_s"] is None and "get cloud at " in line:
+                    stamp = re.search(r"get cloud at ([0-9.]+), latest imu:", line)
+                    if stamp:
+                        counters["first_cloud_s"] = float(stamp[1])
                 if "Late lidar buffered " in line:
                     counters["buffered"] += 1
                 elif "Late lidar checked " in line:
                     counters["checked"] += 1
                     counters["supported_scans"] += int(" accepted 1 " in line)
+                    if " history 1" in line:
+                        counters["history_checked"] += 1
+                        counters["history_supported"] += int(" accepted 1 " in line)
                 elif "Late lidar unbracketed" in line:
                     counters["unbracketed"] += 1
                 elif "Late lidar rejected" in line:
@@ -143,7 +155,7 @@ def read_details(directory):
 
 
 def audit(console, details=None, expected=None, map_path=None, tum=None, global_init=False,
-          max_gap=None, outputs=None, max_wall_gap=None):
+          max_gap=None, outputs=None, max_wall_gap=None, max_startup=None):
     data, location = read_console(console)
     info = read_details(details or location)
     data["details"] = info
@@ -171,6 +183,8 @@ def audit(console, details=None, expected=None, map_path=None, tum=None, global_
         fails.append("wall time check requires --outputs")
     if max_gap is not None and tum is None:
         fails.append("TUM time check requires --trajectory")
+    if max_startup is not None and (tum is None or info["first_cloud_s"] is None):
+        fails.append("startup check requires --trajectory and a logged first cloud")
     if data["mode"] == "localize":
         if not data["accepted"]:
             fails.append("no accepted localization matches")
@@ -183,6 +197,14 @@ def audit(console, details=None, expected=None, map_path=None, tum=None, global_
         else:
             try:
                 data["trajectory"] = trajectory(tum)
+                if info["first_cloud_s"] is not None:
+                    # Both stamps are in sensor time. Wall time is measured separately.
+                    delay = data["trajectory"]["first_stamp_s"] - info["first_cloud_s"]
+                    data["first_fix_sensor_s"] = round(delay, 4)
+                    if delay < -0.0001:
+                        fails.append("first pose predates the first logged cloud")
+                    if max_startup is not None and delay > max_startup:
+                        fails.append("first pose exceeds the requested sensor time limit")
                 if data["trajectory"]["rows"] != data["accepted"]:
                     fails.append("trajectory row count differs from accepted matches")
                 if max_gap is not None and data["trajectory"]["max_gap_s"] > max_gap:
@@ -216,8 +238,11 @@ def main():
     p.add_argument("--trajectory", type=Path, dest="tum")
     p.add_argument("--outputs", type=Path, help="CSV from libraryf_observe.py")
     p.add_argument("--max-gap", type=float, help="optional local TUM check, seconds")
+    p.add_argument("--max-startup", type=float, help="first logged cloud to first TUM pose, sensor seconds")
     p.add_argument("--max-wall-gap", type=float, help="optional observer inter-arrival limit in seconds")
     args = p.parse_args()
+    if args.max_startup is not None and (not math.isfinite(args.max_startup) or args.max_startup <= 0):
+        p.error("--max-startup must be finite and positive")
     if args.max_wall_gap is not None and (not math.isfinite(args.max_wall_gap) or args.max_wall_gap <= 0):
         p.error("--max-wall-gap must be finite and positive")
     if args.max_gap is not None and (not math.isfinite(args.max_gap) or args.max_gap <= 0):

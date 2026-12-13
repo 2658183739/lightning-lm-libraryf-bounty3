@@ -11,9 +11,12 @@ cd ~/lightning-lm
 source scripts/setup.bash
 bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-10" 10 67
 bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05" 5 68
+bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-2x" 5 69 2
 ```
 
-每次执行会以 1× 分别回放建图与定位，用第一份新地图全局初始化。5/10 是约 10 Hz 雷达输入下的更新档位。两档都检查接收总数。建图结束后分别保存 `map` 和 `map_repeated`，逐文件比较 SHA-256，包括本次生成的附加视图。定位结束复核地图未变化，独立订阅位姿和 TF。检查 `slam/audit.json`、`loc/audit.json` 及两侧 `console.log`。返回 0 表示本次自动检查无异常，2 表示有警告要看详情，其他非零值表示失败或执行中断。即使返回 0，仍要检查几何、图像和时延。
+最后一个参数为播放倍率，默认 1，2 仅供工作站压力测试。每次分别回放建图与定位，用第一份新地图全局初始化。5/10 是约 10 Hz 雷达输入下的更新档位。两档都检查接收总数。建图结束后分别保存 `map` 和 `map_repeated`，逐文件比较 SHA-256，包括本次生成的附加视图。定位结束复核地图未变化，独立订阅位姿和 TF。检查 `slam/audit.json`、`loc/audit.json` 及两侧 `console.log`。返回 0 表示本次自动检查无异常，2 表示有警告要看详情，其他非零值表示失败或执行中断。即使返回 0，仍要检查几何、图像和时延。
+
+建议先跑 1×。查看 `details.buffered`（迟到帧数）、`history_supported`（靠前一区间补验通过的帧数）及 `unbracketed`（没有可用区间）。原始回退仍计数。只接受时间落在位姿区间内且通过几何核查的点，补点仅供建图导出。再核对队列溢出、位姿和 TF 的时间顺序与配对情况。2× 回放用来发现算力不足或启动积压，不能代替机载实测。
 
 复现官方对照时，按[原始复现说明](../submission/libraryf/README.md)另行构建官方基线和本版。候选离线建图与定位沿用 `export LIBRARYF_V19=1`，不要开启其他试验开关。先核对原包，再使用相同坐标窗、色标和比例出图。示例假设官方离线输出在 `$HOME/lf-base`，工作站已安装 NumPy 和 Matplotlib。
 
@@ -123,6 +126,8 @@ test -n "$run" && python3 scripts/libraryf_audit.py data/m20_run001-loc.log \
 ```
 
 如果未开 C，去掉 `--outputs` 及其文件名，记录为传输未核查。将日志移机后用 `--details` 传入含 `details.*` 的本轮目录。对录包可加 `--expected 雷达总数 IMU总数`。现场可用 `--max-gap` 和 `--max-wall-gap` 单独设置轨迹和观察者到达间隔上限，单位为秒。阈值须事先约定。时延包含调度和观察者影响，不能从到达间隔推断真值误差。
+
+定位审计可加 `--max-startup 10`，示例阈值为 10 秒。审计需要首帧日志和 TUM 轨迹。`first_fix_sensor_s` 是从日志首帧点云到首条定位轨迹的**传感器时间差**，不含进程加载时间。另用同一台主机上首帧接收与初始化成功的日志时刻计算实际等待，回放倍率不能直接用于换算。若原包比接收日志多帧，先查丢帧，不能凭首定位时间判定通过。
 
 ## 4. 建议现场见证表
 
