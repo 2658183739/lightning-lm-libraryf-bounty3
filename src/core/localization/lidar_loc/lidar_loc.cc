@@ -576,11 +576,17 @@ void LidarLoc::PredictTarget(const Vec3d& position) {
     std::vector<int> ids;
     for (const auto& tile : tiles) ids.push_back(tile.id);
     if (ids == pending_ids_) return;
-    pending_target_ = {};
     pending_ids_ = std::move(ids);
     try {
-        pending_target_ = std::async(std::launch::async, &LidarLoc::BuildTarget, std::move(tiles));
+        // A discarded prediction can hold a large grid too. Destroy its ready
+        // state on the worker before allocating the replacement.
+        pending_target_ = std::async(std::launch::async,
+            [prior = std::move(pending_target_), next = std::move(tiles)]() mutable {
+                prior = {};
+                return BuildTarget(std::move(next));
+            });
     } catch (const std::system_error& e) {
+        pending_ids_.clear();
         LOG(WARNING) << "Cannot schedule next target: " << e.what();
     }
 }
@@ -589,7 +595,7 @@ bool LidarLoc::ConsumeTarget() {
     if (!pending_target_.valid() || pending_target_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
         return false;
     const auto active = map_->ActiveTiles();
-    if (active.size() != pending_ids_.size()) return false;
+    if (pending_ids_.empty() || active.size() != pending_ids_.size()) return false;
     for (size_t i = 0; i < active.size(); ++i) if (active[i].id != pending_ids_[i]) return false;
     PreparedTarget ready;
     try {
@@ -610,11 +616,24 @@ bool LidarLoc::ConsumeTarget() {
             if (u.x != v.x || u.y != v.y || u.z != v.z || u.intensity != v.intensity) return false;
         }
     }
-    UL lock(match_mutex_);
-    pcl_ndt_.swap(ready.fine);
-    pcl_ndt_rough_.swap(ready.coarse);
-    tracking_tree_.swap(ready.tree);
+    {
+        UL lock(match_mutex_);
+        pcl_ndt_.swap(ready.fine);
+        pcl_ndt_rough_.swap(ready.coarse);
+        tracking_tree_.swap(ready.tree);
+    }
+    // The old NDT grids and FLANN tree may take longer to free than to
+    // swap. Reuse the single prediction slot so retirement and preparation
+    // never overlap. Release explicitly: the future can own the callable.
     pending_ids_.clear();
+    try {
+        pending_target_ = std::async(std::launch::async, [old = std::move(ready)]() mutable {
+            old = PreparedTarget{};
+            return PreparedTarget{};
+        });
+    } catch (const std::system_error& e) {
+        LOG(WARNING) << "Cannot schedule target retirement: " << e.what();
+    }
     LOG(INFO) << "Prepared target used, tiles=" << active.size();
     return true;
 }
