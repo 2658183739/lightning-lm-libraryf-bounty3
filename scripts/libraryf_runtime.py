@@ -88,11 +88,23 @@ def check_pcd(path):
         return int(header[b"POINTS"][0])
 
 
-def check_map(path, global_init, resident=False):
+def live_window(arrivals, now):
+    """Require a sustained, recent stream even when the two stamp ranges overlap."""
+    issues, ages = [], {}
+    for name, samples in arrivals.items():
+        age = now - samples[-1] if samples else None
+        ages[name] = age
+        if (len(samples) < (3 if name == "lidar" else 20) or
+                samples[-1] - samples[0] < .5 or age > .5):
+            issues.append(name + " is missing, stale or too brief")
+    return dict(age_s=ages, live_issues=issues)
+
+
+def check_map(path, global_init, resident=False, stats=None):
     lines = (path / "index.txt").read_text().splitlines()
     split = lines.index("# functional points")
     ids, cells = set(), set()
-    points = 0
+    points = largest = 0
     if split < 2 or len(lines[0].split()) != 3 or not all(math.isfinite(float(x)) for x in lines[0].split()):
         raise ValueError("Invalid map origin or no tiles.")
     for row in lines[1:split]:
@@ -103,12 +115,16 @@ def check_map(path, global_init, resident=False):
             raise ValueError("Invalid or duplicate tile: " + row)
         ids.add(number)
         cells.add(cell)
-        points += check_pcd(path / (number + ".pcd"))
-    if resident:
-        # Bound the working set and the Manhattan diameter of the tile box.
-        xs, ys = zip(*cells)
-        if len(ids) > 16 or points > 2_200_000 or max(xs) - min(xs) + max(ys) - min(ys) > 8:
-            raise ValueError("Map exceeds --resident-map limits. Retry without this option.")
+        size = check_pcd(path / (number + ".pcd"))
+        points += size
+        largest = max(size, largest)
+    xs, ys = zip(*cells)
+    span = max(xs) - min(xs) + max(ys) - min(ys)
+    small = len(ids) <= 16 and points <= 2_200_000 and span <= 8
+    if stats is not None:
+        stats.update(tiles=len(ids), points=points, span=span, small=small, largest=largest)
+    if resident and not small:
+        raise ValueError("Map exceeds --resident-map limits. Retry without this option.")
     for row in lines[split + 1:]:
         fields = row.split()
         if len(fields) != 8 or not all(math.isfinite(float(x)) for x in fields[1:]):
@@ -129,22 +145,54 @@ def check_map(path, global_init, resident=False):
     return len(ids)
 
 
-def localization_config(config, path, global_init, resident=False):
-    check_map(path, global_init, resident)
-    if not resident:
-        return config
+def memory_headroom():
+    """Conservative Linux estimate. Unknown capacity disables automatic residency."""
+    try:
+        line = next(v for v in Path("/proc/meminfo").read_text().splitlines()
+                    if v.startswith("MemAvailable:"))
+        available = int(line.split()[1]) * 1024
+        for limit, used in (("memory.max", "memory.current"),
+                            ("memory/memory.limit_in_bytes", "memory/memory.usage_in_bytes")):
+            path = Path("/sys/fs/cgroup") / limit
+            if path.is_file():
+                ceiling = path.read_text().strip()
+                if ceiling != "max":
+                    available = min(available, int(ceiling) - int((Path("/sys/fs/cgroup") / used).read_text()))
+        return max(0, available)
+    except (OSError, ValueError, IndexError, StopIteration):
+        return 0
+
+
+def select_map(config, path, global_init, policy="auto", available=None):
+    if policy not in ("auto", "resident", "tiled", "legacy"):
+        raise ValueError("Unknown map loading policy")
+    stats = {}
+    check_map(path, global_init, policy == "resident", stats)
     data = yaml.safe_load(config)
     validate_config(data)
     maps = data["maps"]
-    if (data["lidar_loc"]["update_dynamic_cloud"] or maps["load_dyn_cloud"] or maps["with_dyn_area"]
-            or maps["save_dyn_when_quit"] or maps["save_dyn_when_unload"]
-            or (maps["load_map_size"], maps["unload_map_size"]) != (2, 4)):
-        raise ValueError("--resident-map requires a static map and default load/unload radii.")
-    maps.update(load_map_size=8, unload_map_size=9)
-    return yaml.safe_dump(data, sort_keys=False)
+    static = not (data["lidar_loc"]["update_dynamic_cloud"] or maps["load_dyn_cloud"]
+                  or maps["with_dyn_area"] or maps["save_dyn_when_quit"] or maps["save_dyn_when_unload"]
+                  or (maps["load_map_size"], maps["unload_map_size"]) != (2, 4))
+    free = memory_headroom() if available is None else available
+    stats.update(requested=policy, available_bytes=free, static=static, selected="legacy")
+    if not static or policy == "legacy":
+        if policy == "resident":
+            raise ValueError("--resident-map requires a static map and default load/unload radii.")
+        return config, stats
+    if policy == "resident" or (policy == "auto" and stats["small"] and free >= 2 * 1024**3):
+        maps.update(load_map_size=8, unload_map_size=9)
+        stats["selected"] = "resident"
+        return yaml.safe_dump(data, sort_keys=False), stats
+    stats["selected"] = "prefetch" if free >= 512 * 1024**2 and stats["largest"] <= 500000 else "lazy"
+    return config, stats
 
 
-def options(mode, run):
+def localization_config(config, path, global_init, resident=False):
+    return select_map(config, path, global_init, "resident" if resident else "legacy")[0]
+
+
+def options(mode, run, cpus=None, map_plan=None):
     flags = {"LF_EXPERIMENT_" + key: "1" for key in (COMMON + " " + MODES[mode]).split()}
     if mode == "slam":
         flags.update(LF_EXPERIMENT_RESERVE=str(run / "uniform.pcd"),
@@ -153,16 +201,38 @@ def options(mode, run):
         # NDT explicitly requests four workers. Bound each OpenMP team and
         # yield between calls so the sensor callbacks can run on small CPUs.
         flags.update(OMP_THREAD_LIMIT="2", OMP_WAIT_POLICY="PASSIVE")
+    if mode == "slam":
+        flags.update(LF_EXPERIMENT_PREVIEW_BUDGET="1")
+    if map_plan and map_plan["selected"] in ("prefetch", "lazy"):
+        flags.update(LF_EXPERIMENT_TILE_LAZY="1")
+        if map_plan["selected"] == "prefetch":
+            flags.update(LF_EXPERIMENT_TILE_PREFETCH="1")
+    workers = "2"
+    if cpus:
+        from onboard import cpu_list
+        selected = set()
+        for part in cpu_list(cpus).split(","):
+            bounds = [int(n) for n in part.split("-")]
+            selected.update(range(bounds[0], bounds[-1] + 1))
+        if len(selected) == 1:
+            workers = "1"
+            flags.update(OMP_THREAD_LIMIT="1", OMP_WAIT_POLICY="PASSIVE")
+    if (mode == "localize" and map_plan and map_plan["selected"] == "prefetch"
+            and map_plan["available_bytes"] >= 3 * 1024**3 and workers == "2"
+            and (cpus or len(os.sched_getaffinity(0)) >= 2)):
+        flags["LF_EXPERIMENT_WARM_TARGET"] = "1"
     return dict(flags, MALLOC_ARENA_MAX="2", MALLOC_TRIM_THRESHOLD_="131072",
-                OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="1")
+                OMP_NUM_THREADS=workers, OPENBLAS_NUM_THREADS="1")
 
 
 def prepare(root, profile, observed, args):
     config = Path(profile["config"]).read_text()
     validate_config(yaml.safe_load(config))
+    map_plan = None
     if args.command == "localize":
-        config = localization_config(config, args.map.expanduser().resolve(), args.global_init,
-                                     getattr(args, "resident_map", False))
+        policy = "resident" if getattr(args, "resident_map", False) else getattr(args, "map_policy", "auto")
+        config, map_plan = select_map(config, args.map.expanduser().resolve(), args.global_init, policy)
+        print("LibraryF map policy:", map_plan["selected"], flush=True)
         if args.trajectory is not None and args.trajectory.expanduser().exists():
             raise ValueError("Use a fresh trajectory path for every run.")
     data = root / "data"
@@ -170,10 +240,10 @@ def prepare(root, profile, observed, args):
     run = Path(tempfile.mkdtemp(prefix="lf-" + args.command + "-", dir=str(data)))
     if args.command == "localize" and args.trajectory is None:
         args.trajectory = run / "traj.tum"
-    settings = options(args.command, run)
+    settings = options(args.command, run, profile.get("app_cpus"), map_plan)
     (run / "runtime.yaml").write_text(config)
     (run / "launch.json").write_text(json.dumps(dict(profile=profile, sensors=observed, env=settings,
-                                                    args=vars(args)), default=str, indent=2) + "\n")
+                                                    map_plan=map_plan, args=vars(args)), default=str, indent=2) + "\n")
     for name in list(os.environ):
         if name.startswith("LF_EXPERIMENT_"):
             del os.environ[name]

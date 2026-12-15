@@ -94,7 +94,12 @@ struct SlamRecorder::Impl {
                 // Maintain sequence if unusual scan spans overlap. Exact native
                 // doubles remain in the message; never use these bag times in LIO.
                 last_stamp = std::max(last_stamp + 1, static_cast<int64_t>(input->lidar_end_time * 1e9));
+#ifdef LIGHTNING_ROSBAG_SPLIT_TIMESTAMPS
+                bag->recv_timestamp = last_stamp;
+                bag->send_timestamp = last_stamp;
+#else
                 bag->time_stamp = last_stamp;
+#endif
                 bag->serialized_data = std::shared_ptr<rcutils_uint8_array_t>(
                     new rcutils_uint8_array_t(serialized->get_rcl_serialized_message()),
                     [serialized](rcutils_uint8_array_t* data) { delete data; });

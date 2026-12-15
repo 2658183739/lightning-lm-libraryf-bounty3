@@ -5,6 +5,7 @@
 #include <chrono>
 #include <deque>
 #include <iostream>
+#include <future>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <thread>
 
@@ -196,6 +197,18 @@ class LidarLoc {
     std::mutex match_mutex_;  // 锁定pcl_ndt指针
 
     using NDTType = pclomp::NormalDistributionsTransform<PointType, PointType>;
+    struct PreparedTarget {
+        TiledMap::Snapshot tiles;
+        NDTType::Ptr fine, coarse;
+        pcl::KdTreeFLANN<PointType>::Ptr tree;
+    };
+    std::future<PreparedTarget> pending_target_;
+    std::vector<int> pending_ids_;
+    bool warm_target_ = false;
+    static NDTType::Ptr MakeNdt(bool coarse);
+    static PreparedTarget BuildTarget(TiledMap::Snapshot tiles);
+    void PredictTarget(const Vec3d& position);
+    bool ConsumeTarget();
     NDTType::Ptr pcl_ndt_ = nullptr;
     pcl::KdTreeFLANN<PointType>::Ptr tracking_tree_;
     NDTType::Ptr pcl_ndt_rough_ = nullptr;  // 粗分辨率

@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <mutex>
 #include "utils/console.h"
+#include "utils/replay_match.h"
 #include "core/localization/localization.h"
 #include "io/yaml_io.h"
 #include "wrapper/ros_utils.h"
@@ -160,6 +161,7 @@ void LocSystem::ProcessLidar(const livox_ros_driver2::msg::CustomMsg::SharedPtr 
 
 void LocSystem::Spin() {
     if (node_ != nullptr) {
+        auto replay_match = ReplayMatchTimer(node_, cloud_sub_, imu_sub_);
         spin(node_);
     }
 }

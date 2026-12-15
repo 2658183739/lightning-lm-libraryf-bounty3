@@ -52,6 +52,10 @@ class AsyncMessageProcess {
     /// 退出
     void Quit();
     void WaitUntilIdle();
+    std::pair<size_t, size_t> Pending() {
+        UL lock(mutex_);
+        return {msg_buffer_.size(), queued_bytes_};
+    }
 
     /// 清空跳帧计数器，下一个数据会立即执行
     void CleanSkipCnt();

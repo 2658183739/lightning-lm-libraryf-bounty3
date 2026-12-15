@@ -204,8 +204,8 @@ def environment(profile, driver=False, viewer=False):
     if driver:
         distro_file = ROOT / "install/lightning/share/lightning/ros_distro"
         distro = distro_file.read_text().strip()
-        if distro not in ("foxy", "humble"):
-            raise ValueError("Rebuild Lightning-LM with ROS Foxy or Humble first.")
+        if distro not in ("foxy", "humble", "jazzy"):
+            raise ValueError("Rebuild Lightning-LM with ROS Foxy, Humble or Jazzy (experimental) first.")
         sources = [Path("/opt/ros") / distro / "setup.bash",
                    Path(profile["driver_workspace"]) / "install/setup.bash"]
     else:
@@ -282,11 +282,13 @@ def sensor_probe(profile):
     acceleration = []
     audit = profile.get("libraryf")
     if audit:
-        from libraryf_runtime import cloud_time, timing
+        from libraryf_runtime import cloud_time, timing, live_window
+        arrivals = dict(lidar=[], imu=[])
         stamps = dict(lidar=[], imu=[])
     def callback(key):
         def receive(raw):
             if audit:
+                arrivals[key].append(time.monotonic())
                 stamps[key].append(cloud_time(raw))
             counts[key] += 1
         return receive
@@ -295,6 +297,7 @@ def sensor_probe(profile):
     def receive_imu(message):
         counts["imu"] += 1
         if audit:
+            arrivals["imu"].append(time.monotonic())
             t = message.header.stamp
             stamps["imu"].append(t.sec * 10**9 + t.nanosec if t.nanosec < 10**9 else None)
         a = message.linear_acceleration
@@ -310,6 +313,8 @@ def sensor_probe(profile):
                       nodes=node.get_node_names())
         if audit:
             result.update(timing(stamps, result["publishers"]))
+            result.update(live_window(arrivals, time.monotonic()))
+            result["issues"].extend(result.pop("live_issues"))
         if len(acceleration) >= 20:
             mean = [sum(row[i] for row in acceleration) / len(acceleration) for i in range(3)]
             magnitude = math.sqrt(sum(v * v for v in mean))
@@ -520,7 +525,10 @@ def main():
     loc = commands.add_parser("localize", help="localize against a saved tiled map")
     loc.add_argument("map", type=Path)
     loc.add_argument("--trajectory", type=Path)
-    loc.add_argument("--resident-map", action="store_true",
+    policy = loc.add_mutually_exclusive_group()
+    policy.add_argument("--map-policy", choices=("auto", "tiled", "legacy"), default="auto",
+                        help="LibraryF static tile selection (default auto)")
+    policy.add_argument("--resident-map", action="store_true",
                      help="keep nearby tiles of a small static LibraryF map loaded (needs extra RAM)")
     loc.add_argument("--global-init", action="store_true",
                      help="find the initial location using a map saved with a place index")
@@ -558,8 +566,8 @@ def main():
             raise ValueError("Map IDs may contain letters, numbers, underscores, dots and hyphens.")
         return wait(start([sys.executable, str(Path(__file__).resolve()), "--settings", str(args.settings),
                            "_save", args.map_id], profile))
-    if args.command == "localize" and args.resident_map and not profile.get("libraryf"):
-        raise ValueError("--resident-map requires an M20 LibraryF profile.")
+    if args.command == "localize" and (args.resident_map or args.map_policy != "auto") and not profile.get("libraryf"):
+        raise ValueError("Map policies require an M20 LibraryF profile.")
     if args.command == "localize" and not (args.map.expanduser().resolve() / "index.txt").is_file():
         raise ValueError("Localization needs a complete map directory containing index.txt and its tiles.")
     if args.command == "lidar" and profile["platform"] != "agx":

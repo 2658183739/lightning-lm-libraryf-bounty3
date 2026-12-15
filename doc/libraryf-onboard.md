@@ -16,11 +16,16 @@ bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-2x" 5 69 
 
 第 5 个参数为播放倍率，默认 1，2 仅供工作站压力测试。每次分别回放建图与定位，用第一份新地图全局初始化。5/10 是约 10 Hz 雷达输入下的更新档位。两档都检查接收总数。建图结束后分别保存 `map` 和 `map_repeated`，逐文件比较 SHA-256，包括本次生成的附加视图。定位结束复核地图未变化，独立订阅位姿和 TF。检查 `slam/audit.json`、`loc/audit.json` 及两侧 `console.log`。返回 0 表示本次自动检查无异常，2 表示有警告要看详情，其他非零值表示失败或执行中断。即使返回 0，仍要检查几何、图像和时延。
 
-小型静态地图可再做一次对照，定位阶段使用 `loc/resident.yaml`。先核对两次建图的 `slam/map.sha` 是否一致。观察 `transport.max_wall_gap_s`、超过 500 毫秒的位姿和 TF 间隔次数、进程峰值内存以及初始化位置。主机接收间隔与轨迹文件中相邻传感器时间之差含义不同。
+回放器先暂停。建图或定位进程确认两路订阅各匹配一个发布端，外部脚本再核对发布端身份、订阅端和播放器状态。持续稳定两秒后放行，记录到 `ready.json`。超时请检查 ROS 域、话题类型、QoS 和二进制版本。不要删除检查后强行放行。定位结束后用 `observer.stop` 通知记录程序关闭，再校验地图摘要与输出。实机使用实时传感器检查，不需要回放器。
+
+对照时复用刚保存的同一份地图。设置 `LIBRARYF_REFERENCE_MAP` 将只运行定位，按原地图路径检查定位前后文件摘要。查看 `loc/runtime.yaml`、`loc/map-plan.json` 和 `loc/audit.json`。其中 `transport.stream_max_wall_gap_s` 分别统计位姿和 TF 的主机接收间隔。超过 500 毫秒会标记复核。轨迹文件中的传感器时差、首个成功日志和首个正确定位分别核对。
 
 ```bash
-bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-resident" 5 70 2 --resident-map
+LIBRARYF_REFERENCE_MAP="$HOME/run-lf-05-2x/slam/data/map" \
+  bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-tiled" 5 70 2 --tiled
 ```
+
+工作站使用暂停启动的播放器，等待应用和观察器完成发现并检查发布端身份，再恢复播放。存在其他传感器发布端时停止。`LIBRARYF_APP_CPUS=7` 只约束应用进程，单核时限制 OpenMP 并发。`LIBRARYF_SLAM_ONLY=1` 在建图审计后退出，不与引用地图同时使用。回放域限定在 1 至 101。运行 `bash scripts/libraryf_tests.sh` 检查策略选择、传感器判定和预览限流。队列超过阈值时预览保留约五分之一，积压消退后恢复。保留位姿、TF 和地图处理，另查 `peak_messages`、`peak_bytes` 和实际显示效果。
 
 建议先跑 1×。查看 `details.buffered`（迟到帧数）、`history_supported`（靠前一区间补验通过的帧数）及 `unbracketed`（没有可用区间）。原始回退仍计数。只接受时间落在位姿区间内且通过几何核查的点，补点仅供建图导出。再核对队列溢出、位姿和 TF 的时间顺序与配对情况。2× 回放用来发现算力不足或启动积压，不能代替机载实测。
 
@@ -51,6 +56,15 @@ source scripts/setup.bash
 ros2 pkg executables lightning
 ros2 interface show lightning/srv/SaveMap
 ```
+
+也可在解压后进入项目并加载 ROS 环境，用下列命令完成依赖检查、构建、验证和默认配置生成。使用现场确认的 ROS 域，保留厂商启动环境。更改标定或 CPU 分配时改走后文的手动配置。`--prepare` 要求目标 JSON 和 YAML 均不存在，成功后跳过后文重复的 `configure`。
+
+```bash
+bash scripts/libraryf_deploy.sh --check
+bash scripts/libraryf_deploy.sh --prepare "${ROS_DOMAIN_ID:?Set the approved robot ROS domain first}" data/lf.json
+```
+
+`--verify` 单独检查当前工作区、ROS 接口、Python 依赖和可执行文件的动态链接。两端程序都要加载当前工作区安装的核心库。构建目录和工具可用时，还会核对编译与安装产物的 ELF Build ID。发现版本不一致时重新运行构建安装脚本。按下文进入厂商环境且确认转发正常后，可用 `bash scripts/libraryf_deploy.sh --sensors data/lf.json` 输出探测结果。脚本不修改固件、系统服务或驱动。工作站另可手动运行 `.github/workflows/libraryf-arm64.yml` 的 Humble 和 Jazzy 原生构建，分别使用独立工作区。该检查没有覆盖 AOS、Foxy 和真实传感器。
 
 在 NOS 按官方流程检查 `sudo systemctl status multicast-relay.service`。仅由授权操作员在需要时运行 `sudo systemctl start multicast-relay.service`，保持固件、驱动和控制服务原状。确认存储空间并记录系统、固件、ROS、时间同步和标定版本。
 
@@ -121,7 +135,11 @@ cd "$LIGHTNING_DIR"
 "${lf[@]}" localize data/m20_run001 --global-init --console=plain >data/m20_run001-loc.log 2>&1
 ```
 
-小型静态地图在默认模式验证、确认内存余量后，可另开一轮，在 `--global-init` 后加 `--resident-map`，换用新的日志文件名。它只修改本次定位的运行副本，将分块加载与卸载半径从 2 和 4 调至 8 和 9。最多 16 块，分块合计不超过 220 万点，横纵网格跨度之和不超过 8。启用动态点云、动态区域、动态保存或已修改默认半径的配置不适用。扩大范围可能增加峰值内存、影响首定位和匹配结果。遇到超限、资源紧张或定位异常，停机检查并去掉该参数复测。
+定位默认 `--map-policy auto`。确认运行记录中的实际模式。以下限制只用于当前运行副本，地图与标定保持原样。
+
+- 默认半径 2/4、未开启动态点云、动态区域和动态保存时，最多 16 块、合计不超过 220 万点、横纵网格跨度之和不超过 8 且估算可用内存至少 2 GiB，自动改用 8/9。`--resident-map` 显式跳过内存门槛，仍需满足地图限制，内存紧张时不要使用。
+- 其余符合上述静态配置的地图按需加载。估算可用内存至少 512 MiB 且最大分块不超过 50 万点时，尝试后台预取一块。多核且余量至少 3 GiB 时可后台构建下一组匹配索引，预测与实际不符或未完成时执行同步构建。余量估算不保证运行中内存始终充足。动态配置或自定义半径沿用原加载方式。
+- 对照时在 `localize` 命令加 `--map-policy tiled` 关闭自动常驻，或 `--map-policy legacy` 恢复原加载逻辑。工作站回放对应 `--tiled` 和 `--legacy`。每次换用新日志目录，保持地图、传感器和分核一致，同时核查开始位置、峰值内存、定位跳变和跨块停顿。
 
 B 观察日志。结束时先在 A 按 Ctrl+C，待退出再停止 C。使用本轮启动日志中的路径，不要按文件时间猜测。
 

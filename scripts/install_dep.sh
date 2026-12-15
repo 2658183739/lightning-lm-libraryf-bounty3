@@ -15,8 +15,8 @@ case "$mode" in
     *) usage >&2; exit 2 ;;
 esac
 case "${ROS_DISTRO:-}" in
-    foxy|humble) ;;
-    *) echo "Source /opt/ros/foxy/setup.bash (Ubuntu 20.04) or /opt/ros/humble/setup.bash (Ubuntu 22.04) first." >&2; exit 1 ;;
+    foxy|humble|jazzy) ;;
+    *) echo "Source ROS 2 Foxy, Humble or Jazzy (experimental) first." >&2; exit 1 ;;
 esac
 packages=(
     cmake g++ ccache pkg-config unzip python3-colcon-common-extensions python3-wheel python3-yaml

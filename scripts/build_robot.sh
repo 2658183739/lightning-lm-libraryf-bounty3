@@ -28,7 +28,7 @@ Usage: bash scripts/build_robot.sh [--offline DEB_DIRECTORY | --check]
 
 Install transferred dependencies and build/install on the robot. With no
 arguments, require dependencies to be installed already. No network downloads.
-Source /opt/ros/foxy/setup.bash or /opt/ros/humble/setup.bash first.
+Source ROS 2 Foxy, Humble or Jazzy (experimental) first.
 
 --check only checks dependencies and prints the selected build settings.
 CMAKE_BUILD_PARALLEL_LEVEL overrides the default, which is at most four jobs.

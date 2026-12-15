@@ -27,7 +27,7 @@ OnlineVisualization::OnlineVisualization(const rclcpp::Node::SharedPtr& node) {
     });
 }
 
-void OnlineVisualization::Publish(double stamp, const SE3& map_T_lidar, const CloudPtr& scan) {
+void OnlineVisualization::Publish(double stamp, const SE3& map_T_lidar, const CloudPtr& scan, bool show_scan) {
     if (!rclcpp::ok() || !std::isfinite(stamp) || stamp < 0 || !map_T_lidar.matrix().allFinite() ||
         !scan || scan->empty()) return;
     // Display at at most 5 Hz without changing acquisition or estimation rates.
@@ -67,7 +67,7 @@ void OnlineVisualization::Publish(double stamp, const SE3& map_T_lidar, const Cl
         path_.poses.push_back(pose);
     }
 
-    if (scan_pub_->get_subscription_count() == 0) return;
+    if (!show_scan || scan_pub_->get_subscription_count() == 0) return;
     sensor_msgs::msg::PointCloud2 cloud;
     cloud.header = pose.header;
     sensor_msgs::PointCloud2Modifier modifier(cloud);

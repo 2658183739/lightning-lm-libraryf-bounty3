@@ -3,8 +3,8 @@ set -euo pipefail
 repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_dir"
 case "${ROS_DISTRO:-}" in
-    foxy|humble) ;;
-    *) echo "Source /opt/ros/foxy/setup.bash (Ubuntu 20.04) or /opt/ros/humble/setup.bash (Ubuntu 22.04) first." >&2; exit 1 ;;
+    foxy|humble|jazzy) ;;
+    *) echo "Source ROS 2 Foxy, Humble or Jazzy (experimental) first." >&2; exit 1 ;;
 esac
 build_type=${CMAKE_BUILD_TYPE:-Release}
 jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}

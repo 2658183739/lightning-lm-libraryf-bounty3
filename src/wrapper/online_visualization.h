@@ -16,7 +16,7 @@ namespace lightning {
 class OnlineVisualization {
    public:
     explicit OnlineVisualization(const rclcpp::Node::SharedPtr& node);
-    void Publish(double stamp, const SE3& map_T_lidar, const CloudPtr& scan);
+    void Publish(double stamp, const SE3& map_T_lidar, const CloudPtr& scan, bool show_scan = true);
 
    private:
     rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_pub_;

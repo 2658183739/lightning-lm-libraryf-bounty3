@@ -13,6 +13,7 @@
 #include "wrapper/ros_utils.h"
 #include "wrapper/online_visualization.h"
 #include "utils/console.h"
+#include "utils/replay_match.h"
 #include "wrapper/slam_recorder.h"
 
 #include <yaml-cpp/yaml.h>
@@ -131,6 +132,7 @@ bool SlamSystem::Init(const std::string& yaml_path) {
             "lightning/save_map", [this](SaveMapService::Request::SharedPtr req,
                                          SaveMapService::Response::SharedPtr res) { SaveMap(req, res); });
 
+        adaptive_preview_ = std::getenv("LF_EXPERIMENT_PREVIEW_BUDGET") != nullptr;
         sensor_queue_.SetName("sensor input");
         sensor_queue_.SetMaxSize(4096);
         sensor_queue_.SetMaxBytes(128 * 1024 * 1024);
@@ -144,6 +146,10 @@ bool SlamSystem::Init(const std::string& yaml_path) {
 
 SlamSystem::~SlamSystem() {
     sensor_queue_.Quit();
+    if (adaptive_preview_) {
+        LOG(INFO) << "Preview samples: peak_messages=" << preview_budget_.peak_messages
+                  << " peak_bytes=" << preview_budget_.peak_bytes;
+    }
     FinishRecording();
     LOG(INFO) << "SLAM input: lidar=" << lidar_messages_ << ", imu=" << imu_messages_;
     if (lc_) lc_->WaitUntilIdle();
@@ -342,8 +348,18 @@ void SlamSystem::HandleLidarResult(bool updated) {
         const auto state = lio_->GetState();
         SE3 pose = state.GetPose();
         if (kf) pose = kf->GetOptPose() * kf->GetLIOPose().inverse() * pose;
+        bool show_scan = true;
+        if (adaptive_preview_) {
+            const auto [messages, bytes] = sensor_queue_.Pending();
+            const bool previous = preview_budget_.limited;
+            show_scan = preview_budget_.AllowScan(messages, bytes);
+            if (previous != preview_budget_.limited) {
+                console::Event(preview_budget_.limited ? "Sensor backlog: reducing scan previews"
+                                                       : "Sensor backlog cleared: restoring scan previews");
+            }
+        }
         rviz_->Publish(state.timestamp_, pose * SE3(state.offset_R_lidar_, state.offset_t_lidar_),
-                       lio_->GetScanUndist());
+                       lio_->GetScanUndist(), show_scan);
     }
     if (kf != cur_kf_) {
         cur_kf_ = kf;
@@ -370,6 +386,7 @@ void SlamSystem::HandleLidarResult(bool updated) {
 
 void SlamSystem::Spin() {
     if (options_.online_mode_ && node_ != nullptr) {
+        auto replay_match = ReplayMatchTimer(node_, cloud_sub_, imu_sub_);
         spin(node_);
     }
 }

@@ -7,6 +7,7 @@
 
 #include <opencv2/core/core.hpp>
 #include <set>
+#include <future>
 #include <map>
 #include <unordered_map>
 
@@ -154,6 +155,17 @@ class TiledMap {
     /// 获取拼接好的地图
     CloudPtr GetAllMap();
 
+    // Ordered like SetNewTargetForNDT. Only the active map thread acquires
+    // these references, and only for immutable, static LibraryF maps.
+    struct TileView {
+        int id;
+        std::string filename;
+        CloudPtr cloud;
+    };
+    using Snapshot = std::vector<TileView>;
+    Snapshot ActiveTiles();
+    Snapshot PredictTiles(const Vec3d& position);
+
     /**
      * 使用最近配准之后的scan更新动态图层
      * @param cloud_world       世界坐标系下点云
@@ -265,6 +277,11 @@ class TiledMap {
     Options options_;
     NdtMapOptions ndt_map_options_;
 
+    // Only the map thread owns the future. Its worker owns an independent
+    // temporary tile, never the map or any of its locks.
+    std::future<CloudPtr> next_cloud_;
+    int next_id_ = -1;
+    bool prefetch_ = false;
     std::mutex static_data_mutex_;   // 静态数据锁
     std::mutex dynamic_data_mutex_;  // 动态数据锁
 

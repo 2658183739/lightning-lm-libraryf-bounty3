@@ -225,6 +225,10 @@ bool LidarLoc::Init(const std::string& config_path) {
     options_.map_option_.save_dyn_when_quit_ = yaml.GetValue<bool>("maps", "save_dyn_when_quit");
     options_.map_option_.save_dyn_when_unload_ = yaml.GetValue<bool>("maps", "save_dyn_when_unload");
 
+    warm_target_ = std::getenv("LF_EXPERIMENT_WARM_TARGET") && std::getenv("LF_EXPERIMENT_TRACKING_POINTS") &&
+                   !options_.recognition_only_ && !options_.enable_icp_adjust_ && !options_.update_dynamic_cloud_ &&
+                   !options_.map_option_.load_dyn_cloud_ && !options_.map_option_.enable_dynamic_polygon_ &&
+                   options_.map_option_.load_map_size_ == 2 && options_.map_option_.unload_map_size_ == 4;
     map_ = std::make_shared<TiledMap>(options_.map_option_);
     if (!map_->LoadMapIndex()) return false;
 
@@ -519,15 +523,105 @@ bool LidarLoc::TryOtherSolution(CloudPtr input, SE3& pose) {
     return false;
 }
 
-bool LidarLoc::UpdateGlobalMap() {
+LidarLoc::NDTType::Ptr LidarLoc::MakeNdt(bool coarse) {
     NDTType::Ptr ndt(new NDTType());
-    ndt->setResolution(1.0);
+    ndt->setResolution(coarse ? 5.0 : 1.0);
     ndt->setNeighborhoodSearchMethod(pclomp::DIRECT7);
-    ndt->setStepSize(0.1);
-    ndt->setTransformationEpsilon(0.01);
+    ndt->setStepSize(coarse ? 0.5 : 0.1);
+    ndt->setTransformationEpsilon(coarse ? 0.05 : 0.01);
     ndt->setMaximumIterations(20);
     ndt->setNumThreads(4);
+    return ndt;
+}
 
+LidarLoc::PreparedTarget LidarLoc::BuildTarget(TiledMap::Snapshot tiles) {
+    // No access to the live matcher, map, its locks or the calling object.
+    size_t points = 0;
+    for (auto& tile : tiles) {
+        if (!tile.cloud) {
+            MapChunk temp;
+            temp.filename_ = tile.filename;
+            temp.LoadCloud();
+            tile.cloud = temp.cloud_;
+        }
+        points += tile.cloud->size();
+        if (points > 2200000) return {};
+    }
+    if (!points) return {};
+    PreparedTarget target;
+    target.fine = MakeNdt(false);
+    target.coarse = MakeNdt(true);
+    CloudPtr all(new PointCloudType);
+    all->reserve(points);
+    for (const auto& tile : tiles) {
+        target.fine->AddTarget(tile.cloud);
+        target.coarse->AddTarget(tile.cloud);
+        *all += *tile.cloud;
+    }
+    for (auto& ndt : {target.fine, target.coarse}) {
+        ndt->ComputeTargetGrids();
+        ndt->initCompute();
+    }
+    target.tree.reset(new pcl::KdTreeFLANN<PointType>());
+    target.tree->setInputCloud(all);
+    target.tiles = std::move(tiles);
+    return target;
+}
+
+void LidarLoc::PredictTarget(const Vec3d& position) {
+    if (pending_target_.valid() && pending_target_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    auto tiles = map_->PredictTiles(position);
+    if (tiles.empty()) return;
+    std::vector<int> ids;
+    for (const auto& tile : tiles) ids.push_back(tile.id);
+    if (ids == pending_ids_) return;
+    pending_target_ = {};
+    pending_ids_ = std::move(ids);
+    try {
+        pending_target_ = std::async(std::launch::async, &LidarLoc::BuildTarget, std::move(tiles));
+    } catch (const std::system_error& e) {
+        LOG(WARNING) << "Cannot schedule next target: " << e.what();
+    }
+}
+
+bool LidarLoc::ConsumeTarget() {
+    if (!pending_target_.valid() || pending_target_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return false;
+    const auto active = map_->ActiveTiles();
+    if (active.size() != pending_ids_.size()) return false;
+    for (size_t i = 0; i < active.size(); ++i) if (active[i].id != pending_ids_[i]) return false;
+    PreparedTarget ready;
+    try {
+        ready = pending_target_.get();
+    } catch (const std::exception& e) {
+        LOG(WARNING) << "Building current target synchronously: " << e.what();
+        return false;
+    }
+    if (!ready.tree || ready.tiles.size() != active.size()) return false;
+    for (size_t i = 0; i < active.size(); ++i) {
+        const auto& a = active[i].cloud;
+        const auto& b = ready.tiles[i].cloud;
+        if (a == b) continue;
+        if (!a || !b || a->size() != b->size()) return false;
+        for (size_t j = 0; j < a->size(); ++j) {
+            const auto& u = (*a)[j];
+            const auto& v = (*b)[j];
+            if (u.x != v.x || u.y != v.y || u.z != v.z || u.intensity != v.intensity) return false;
+        }
+    }
+    UL lock(match_mutex_);
+    pcl_ndt_.swap(ready.fine);
+    pcl_ndt_rough_.swap(ready.coarse);
+    tracking_tree_.swap(ready.tree);
+    pending_ids_.clear();
+    LOG(INFO) << "Prepared target used, tiles=" << active.size();
+    return true;
+}
+
+bool LidarLoc::UpdateGlobalMap() {
+    if (warm_target_ && loc_inited_ && ConsumeTarget()) return true;
+    auto ndt = MakeNdt(false);
     map_->SetNewTargetForNDT(ndt);
     ndt->initCompute();
 
@@ -547,14 +641,7 @@ bool LidarLoc::UpdateGlobalMap() {
     }
 
     {
-        NDTType::Ptr ndt_rough(new NDTType());
-        ndt_rough->setResolution(5.0);
-        ndt_rough->setNeighborhoodSearchMethod(pclomp::DIRECT7);
-        ndt_rough->setStepSize(0.5);
-        ndt_rough->setTransformationEpsilon(0.05);
-        ndt_rough->setMaximumIterations(20);
-        ndt_rough->setNumThreads(4);
-
+        auto ndt_rough = MakeNdt(true);
         map_->SetNewTargetForNDT(ndt_rough);
         // ndt_rough->initCompute();
 
@@ -763,6 +850,7 @@ void LidarLoc::Align(const CloudPtr& input, double scan_end_time) {
     /// 注意load on pose存在滞后，优先load on DR
     map_->LoadOnPose(guess_from_dr);
     RefreshMap();
+    if (warm_target_) PredictTarget(guess_from_dr.translation());
 
     loc_success_lo = Localize(current_pose_esti, fitness_score, input, output_cloud);  // LO 那个肯定会算
     double score_lo = fitness_score;

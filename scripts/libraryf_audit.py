@@ -2,6 +2,7 @@
 """Audit one finished --console=plain run. A clean log cannot prove map accuracy."""
 import argparse
 import csv
+from datetime import datetime
 import gzip
 import json
 import math
@@ -19,6 +20,7 @@ def transport(path):
     pending = {"pose": {}, "tf": {}}
     stalls = {key: [0, 0, 0] for key in rows}
     paired = bad = 0
+    peaks = {key: 0 for key in rows}
     norm = wall = stamp = 0.
     with path.open(newline="") as f:
         reader = csv.reader(f)
@@ -39,7 +41,8 @@ def transport(path):
                     bad += 1
                 for i, ns in enumerate((100000000, 250000000, 500000000)):
                     stalls[group][i] += int(wn - a > ns)
-                wall = max(wall, (wn-a)*1e-9)
+                peaks[group] = max(peaks[group], (wn-a)*1e-9)
+                wall = max(wall, peaks[group])
                 stamp = max(stamp, (sn-b)*1e-9)
             prev[group] = (wn, sn)
             rows[group] += 1
@@ -51,7 +54,7 @@ def transport(path):
             else:
                 pending[group][sn] = v
     return dict(rows, paired=paired, bad=bad, max_norm_error=norm, max_stamp_gap_s=stamp,
-                max_wall_gap_s=wall, gaps_over_100_250_500_ms=stalls,
+                max_wall_gap_s=wall, stream_max_wall_gap_s=peaks, gaps_over_100_250_500_ms=stalls,
                 clean=bad == 0 and norm <= .001
                 and rows["pose"] == rows["tf"] == paired and paired > 1)
 
@@ -112,7 +115,9 @@ def read_details(directory):
     matches = sorted(directory.glob("details.*"))
     if not matches or not all(file.is_file() and file.stat().st_size for file in matches):
         raise ValueError("No details.* log in " + str(directory))
-    counters = dict(buffered=0, checked=0, supported_scans=0, unbracketed=0,
+    start = None
+    counters = dict(first_init_log_s=None, tile_hits=0, prepared_targets=0,
+                    peak_messages=None, peak_bytes=None, buffered=0, checked=0, supported_scans=0, unbracketed=0,
                     history_checked=0, history_supported=0, first_cloud_s=None,
                     rejected=0, ndt_rejections=0, overflow_events=0, queue_drops_logged=0,
                     imu_bridges=0, dr_events=0, jumps=0, error_lines=0)
@@ -122,6 +127,23 @@ def read_details(directory):
             for line in stream:
                 if re.match(r"^[EF]\d{4} ", line):
                     counters["error_lines"] += 1
+                if "Tile prefetch used id=" in line:
+                    counters["tile_hits"] += 1
+                if "Prepared target used, tiles=" in line:
+                    counters["prepared_targets"] += 1
+                if "Preview samples: " in line:
+                    peaks = re.search(r"peak_messages=(\d+) peak_bytes=(\d+)", line)
+                    if peaks:
+                        counters["peak_messages"], counters["peak_bytes"] = map(int, peaks.groups())
+                if counters["first_init_log_s"] is None and (
+                        (start is None and "get cloud at " in line) or "localization init success, confidence" in line):
+                    stamp = re.match(r"^[IWEF]\d{4} (\d\d:\d\d:\d\d\.\d+)", line)
+                    if stamp:
+                        instant = datetime.strptime(stamp[1], "%H:%M:%S.%f")
+                        if "get cloud at " in line:
+                            start = instant
+                        elif start is not None:
+                            counters["first_init_log_s"] = round((instant - start).total_seconds() % 86400, 4)
                 if counters["first_cloud_s"] is None and "get cloud at " in line:
                     stamp = re.search(r"get cloud at ([0-9.]+), latest imu:", line)
                     if stamp:
@@ -216,6 +238,8 @@ def audit(console, details=None, expected=None, map_path=None, tum=None, global_
                 data["transport"] = transport(outputs)
                 if max_wall_gap is not None and data["transport"]["max_wall_gap_s"] > max_wall_gap:
                     fails.append("observed output interval exceeds the requested wall time gap")
+                if max_wall_gap is None and data["transport"]["max_wall_gap_s"] > .5:
+                    review.append("observer gap over 500 ms, check map refresh and CPU load")
                 if not data["transport"]["clean"]:
                     fails.append("pose / TF pairing or consistency")
             except (OSError, ValueError, csv.Error) as exc:

@@ -1,12 +1,30 @@
 # Lightning-LM · LibraryF 赛道三
 
-## M20 Pro 实机协测候选 · [v1.12.0-rc2](https://github.com/2658183739/lightning-lm-libraryf-bounty3/tree/v1.12.0-rc2)
+## M20 Pro 实机协测 · v1.13.0-rc1 本地候选
 
-针对[云深处开源悬赏 3](https://developer.deeprobotics.cn/community/t/3-15-000-libraryf/338)，在同一张原生地图上检查**主图书馆轮廓**和**上方弯道回环分层**，并用保存的地图验证重启后的全局定位。协测源码固定在 `bf820e0`。仅在 M20 上显式启用 `--libraryf`，保留原有传感器预设。
+针对[云深处开源悬赏 3](https://developer.deeprobotics.cn/community/t/3-15-000-libraryf/338)，在同一张原生地图上检查**主图书馆轮廓**和**上方弯道回环分层**，并用保存的地图验证重启后的全局定位。此前协测版 [v1.12.0-rc2](https://github.com/2658183739/lightning-lm-libraryf-bounty3/tree/v1.12.0-rc2) 固定在 `bf820e0`。仅在 M20 上显式启用 `--libraryf`，保留原有传感器预设。
 
 **验证进度**　已在 Ubuntu 22.04、ROS 2 Humble 工作站回放 M20 录包。5 Hz 双速建图审计为 `CLEAN`，定位有配准候选被拒，审计保留 `REVIEW`。M20 机载构建、持续负载、新路线几何和首次正确定位时间仍需现场验证。
 
 [工作站回放与 M20 上机步骤](doc/libraryf-onboard.md) · [实现原理](doc/implementation.md) · [官方基线复现](submission/libraryf/README.md) · [原项目安装与部署](#1-install-and-build)
+
+<details>
+<summary><strong>本版验证范围与低算力复测</strong></summary>
+
+工作站将建图进程绑定到一个逻辑核，官方包 5 Hz、2× 回放收齐 11,098 帧雷达及 213,167 条 IMU。两次保存的 17 个地图文件均与 rc2 对应文件 SHA-256 一致。队列积压时仅降低 RViz 点云预览频率，保持原有建图、位姿与 TF 输出。传感器原始时间回退仍计数。
+
+在下方工作站构建完成后，选择本机允许且空闲的 CPU 编号。此处只限制应用进程，播放器和观察器另行调度。
+
+```bash
+bash scripts/libraryf_tests.sh
+bash scripts/libraryf_deploy.sh --verify
+LIBRARYF_APP_CPUS=7 LIBRARYF_SLAM_ONLY=1 \
+  bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/lf-onecore" 5 71 2
+```
+
+ARM64 构建检查可在 [Actions 工作流](.github/workflows/libraryf-arm64.yml) 手动发起。Jazzy、ARM64 和 M20 AOS 的现场结果仍待验证。单核回放不代表机载功耗、温度或端到端时延。
+
+</details>
 
 <details>
 <summary><strong>工作站快速复现 · 从建图到保存、重载和定位</strong></summary>
@@ -23,12 +41,13 @@ bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05" 5 68
 
 先检查输出目录下的 `slam/audit.json`、`loc/audit.json` 和对应的 `console.log`。脚本会两次保存地图并比较摘要，重载第一份地图定位，再核对位姿与 TF 的时间顺序及配对。退出码 2 表示有警告需要复核。自动检查通过后仍要人工检查几何和定位是否正确。
 
-需要压力测试时，在同一终端分别运行以下命令。第 5 个参数控制播放倍率，5 Hz 表示建图和定位的更新档位。最后一条仅适用于符合限制的静态小地图。比较加载策略前，先确认两轮的 `slam/map.sha` 一致。
+需要压力测试时，在同一终端分别运行以下命令。第 5 个参数控制播放倍率，5 Hz 表示建图和定位的更新档位。最后一条复用上一步保存的地图，仅定位，对照分块模式。即使上一轮返回 2，也应先复核建图和地图摘要。
 
 ```bash
 cd ~/lightning-lm
 bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-2x" 5 69 2
-bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-resident" 5 70 2 --resident-map
+LIBRARYF_REFERENCE_MAP="$HOME/run-lf-05-2x/slam/data/map" \
+  bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-tiled" 5 70 2 --tiled
 ```
 
 </details>
@@ -40,9 +59,9 @@ bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-resident"
 |---|---|---|
 | 雷达时间回退 | 保留原始时间戳，最多向前回看 550 ms，逐点检查时刻和几何一致性。补点只用于地图导出。 | 分开记录原始回退数、历史区间支持帧数和缺少区间帧数，同时看队列是否积压。 |
 | 全局定位启动 | 地图分块未变时复用精配准目标，保留候选竞争和多帧确认。 | 分别记录主机实际等待、轨迹首帧的传感器时间差和现场核实的首次正确定位时间。 |
-| 跨分块加载 | 默认按需加载。静态小地图可选 `--resident-map` 扩大加载范围。 | 在同一张地图上比较位姿和 TF 到达间隔、进程峰值内存与定位稳定性。 |
+| 跨分块加载 | 默认在内存充足时扩大静态小地图的加载范围。其余静态地图按需加载，条件允许时后台预取。 | 检查 `loc/map-plan.json`、位姿和 TF 到达间隔、峰值内存及定位稳定性。 |
 
-小地图选项要求默认加载半径、关闭动态点云读写、最多 16 个分块、合计不超过 220 万点且横纵网格跨度之和不超过 8。先用默认配置，确认机载内存余量后再单独对照。
+自动选择常驻模式要求默认半径、无动态读写、最多 16 块、合计不超过 220 万点、网格跨度之和不超过 8，且估算可用内存至少 2 GiB。分块、原版加载和强制常驻的对照方法见[上机说明](doc/libraryf-onboard.md)。
 
 请从同一份 `global.pcd` 导出 XY 俯视图与 XZ 剖面。按[协测指南](doc/libraryf-onboard.md)统一坐标窗口、比例与色标，并保留整图。现场记录表涵盖异地重定位、连续运行和新路线复测。
 

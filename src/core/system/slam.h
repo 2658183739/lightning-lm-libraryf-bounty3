@@ -1,4 +1,5 @@
 #include "utils/async_message_process.h"
+#include "utils/preview_budget.h"
 //
 // Created by xiang on 25-5-6.
 //
@@ -91,6 +92,8 @@ class SlamSystem {
     void HandleLidarResult(bool updated);
     size_t lidar_messages_ = 0, imu_messages_ = 0;
     AsyncMessageProcess<std::function<void()>> sensor_queue_;
+    bool adaptive_preview_ = false;
+    PreviewBudget preview_budget_;
     Options options_;
     std::atomic_bool running_ = false;
 

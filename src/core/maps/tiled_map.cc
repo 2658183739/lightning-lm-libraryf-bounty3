@@ -6,6 +6,8 @@
 #include "io/file_io.h"
 
 #include <stdexcept>
+#include <cstdlib>
+#include <chrono>
 #include <pcl/io/pcd_io.h>
 #include <opencv2/opencv.hpp>
 
@@ -100,6 +102,7 @@ bool TiledMap::LoadMapIndex() {
 
     LOG(INFO) << "loading maps";
     ClearMap();
+    prefetch_ = std::getenv("LF_EXPERIMENT_TILE_PREFETCH") != nullptr;
 
     bool first_line = true;
     bool reading_fp = false;
@@ -152,7 +155,13 @@ bool TiledMap::LoadMapIndex() {
             path = options_.map_path_ + "/" + std::to_string(id) + ".pcd";
 
             auto ck = std::make_shared<MapChunk>(id, grid, path);
-            ck->LoadCloud();
+            if (std::getenv("LF_EXPERIMENT_TILE_LAZY")) {
+                // The LibraryF launcher has already checked every PCD header,
+                // payload length and tile size. Decode only the active set.
+                ck->Unload();
+            } else {
+                ck->LoadCloud();
+            }
             static_chunks_.emplace(grid, ck);
             id_to_grid_.emplace(id, grid);
 
@@ -231,6 +240,11 @@ bool TiledMap::LoadMapIndex() {
 void TiledMap::ClearMap() {
     UL lock(static_data_mutex_);
     UL lock2(dynamic_data_mutex_);
+    next_cloud_ = {};
+    next_id_ = -1;
+    loaded_chunks_.clear();
+    id_to_grid_.clear();
+    last_load_grid_set_ = false;
     static_chunks_.clear();
     dynamic_chunks_.clear();
     origin_.setZero();
@@ -313,7 +327,17 @@ void TiledMap::LoadOnPose(const SE3& pose) {
                 /// 载入静态地图
                 map_updated_ = true;
                 if (cp.second->cloud_ == nullptr) {
-                    cp.second->LoadCloud();  // 载入点云
+                    if (next_cloud_.valid() && next_id_ == cp.second->id_) {
+                        try {
+                            cp.second->cloud_ = next_cloud_.get();
+                            cp.second->loaded_ = true;
+                            LOG(INFO) << "Tile prefetch used id=" << next_id_;
+                        } catch (const std::exception& ex) {
+                            LOG(WARNING) << "Prefetch failed, retrying required tile: " << ex.what();
+                        }
+                    }
+                    // Required tiles are never silently omitted on I/O failure.
+                    if (!cp.second->cloud_) cp.second->LoadCloud();
                 }
 
                 loaded_chunks_.emplace(cp.first);
@@ -377,8 +401,86 @@ void TiledMap::LoadOnPose(const SE3& pose) {
         }
     }
 
+    // At most one inactive tile. Never replace an in-flight future: doing
+    // so would join an unrelated read while holding both map locks.
+    if (prefetch_ && (!next_cloud_.valid() ||
+                      next_cloud_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+        int candidate = -1;
+        std::string file;
+        int best = -1;
+        const Vec2i step = last_load_grid_set_ ? Vec2i(this_grid - last_load_grid_) : Vec2i::Zero().eval();
+        for (const auto& cp : static_chunks_) {
+            const Vec2i delta = cp.first - this_grid;
+            if (cp.second->cloud_ || delta.cwiseAbs().sum() != options_.load_map_size_ + 1) continue;
+            const int score = delta.dot(step);
+            if (score > best || (score == best && cp.second->id_ < candidate)) {
+                best = score;
+                candidate = cp.second->id_;
+                file = cp.second->filename_;
+            }
+        }
+        if (candidate != next_id_ || !next_cloud_.valid()) {
+            next_cloud_ = {};
+            next_id_ = candidate;
+            if (candidate >= 0) {
+                try {
+                    next_cloud_ = std::async(std::launch::async, [file]() {
+                        MapChunk tmp;
+                        tmp.filename_ = file;
+                        tmp.LoadCloud();
+                        return tmp.cloud_;
+                    });
+                } catch (const std::system_error& ex) {
+                    LOG(WARNING) << "Tile prefetch unavailable: " << ex.what();
+                }
+            }
+        }
+    }
     last_load_grid_ = this_grid;
     last_load_grid_set_ = true;
+}
+
+TiledMap::Snapshot TiledMap::ActiveTiles() {
+    UL lock(static_data_mutex_);
+    Snapshot result;
+    for (const auto& key : loaded_chunks_) {
+        const auto& tile = static_chunks_.at(key);
+        result.push_back({tile->id_, tile->filename_, tile->cloud_});
+    }
+    return result;
+}
+
+TiledMap::Snapshot TiledMap::PredictTiles(const Vec3d& position) {
+    // Predict only the nearest edge within 10 m. A wrong guess is harmless:
+    // the consumer checks the full ordered set again after LoadOnPose.
+    const Vec2d xy = position.head<2>();
+    Vec2i cell = Pos2Grid(xy);
+    const Vec2d shift = xy * options_.inv_chunk_size_ - cell.cast<double>();
+    int axis = std::abs(shift.x()) >= std::abs(shift.y()) ? 0 : 1;
+    if (0.5 - std::abs(shift[axis]) > 10.0 * options_.inv_chunk_size_) return {};
+    cell[axis] += shift[axis] >= 0 ? 1 : -1;
+    UL lock(static_data_mutex_);
+    auto next = loaded_chunks_;
+    for (auto it = next.begin(); it != next.end();) {
+        if ((*it - cell).cwiseAbs().sum() > options_.unload_map_size_) it = next.erase(it);
+        else ++it;
+    }
+    // Cost is bounded by the load radius even for very large indexes.
+    const int r = options_.load_map_size_;
+    for (int x = -r; x <= r; ++x) {
+        const int span = r - std::abs(x);
+        for (int y = -span; y <= span; ++y) {
+            const Vec2i key = cell + Vec2i(x, y);
+            if (static_chunks_.count(key)) next.insert(key);
+        }
+    }
+    if (next == loaded_chunks_) return {};
+    Snapshot result;
+    for (const auto& key : next) {
+        const auto& tile = static_chunks_.at(key);
+        result.push_back({tile->id_, tile->filename_, tile->cloud_});
+    }
+    return result;
 }
 
 CloudPtr TiledMap::GetAllMap() {

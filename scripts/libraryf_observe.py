@@ -20,8 +20,9 @@ from tf2_msgs.msg import TFMessage
 
 
 def main():
-    if len(sys.argv) != 2:
-        sys.exit('usage: libraryf_observe.py OUTPUT.csv')
+    if len(sys.argv) not in (2, 3):
+        sys.exit('usage: libraryf_observe.py OUTPUT.csv [STOP_FILE]')
+    stop = Path(sys.argv[2]) if len(sys.argv) == 3 else None
     rclpy.init(args=[])
     node = rclpy.create_node("libraryf_observer")
     qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -46,7 +47,12 @@ def main():
         node.create_subscription(PoseStamped, "/lightning/pose", pose, qos)
         node.create_subscription(TFMessage, "/lightning/tf", tf, qos)
         try:
-            rclpy.spin(node)
+            if stop is None:
+                rclpy.spin(node)
+            else:
+                # A background child may inherit SIGINT ignored from its shell.
+                while rclpy.ok() and not stop.exists():
+                    rclpy.spin_once(node, timeout_sec=0.2)
         except (KeyboardInterrupt, ExternalShutdownException):
             pass
         finally:
