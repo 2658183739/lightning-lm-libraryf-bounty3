@@ -10,6 +10,7 @@
 #include <deque>
 #include <fstream>
 #include <iostream>
+#include <iomanip>
 #include <vector>
 
 #include "common/eigen_types.h"
@@ -37,9 +38,12 @@ class ImuProcess {
     void SetGyrBiasCov(const Vec3d &b_g);
     void SetAccBiasCov(const Vec3d &b_a);
 
-    void Process(const MeasureGroup &meas, ESKF &kf_state, CloudPtr &scan);
+    void Process(const MeasureGroup &meas, ESKF &kf_state, CloudPtr &scan, bool prediction_only = false);
 
     bool IsIMUInited() const { return imu_need_init_ == false; }
+    void SetGapCoast(bool enabled) { gap_coast_ = enabled; }
+    double TotalCoastSeconds() const { return coast_seconds_; }
+    bool Coasted() const { return coasted_; }
     void SetClockDeskew(bool enabled) { clock_deskew_ = enabled; }
     void SetUseIMUFilter(bool enabled) { use_imu_filter_ = enabled; }
     bool UseIMUFilter() const { return use_imu_filter_; }
@@ -56,7 +60,7 @@ class ImuProcess {
 
    private:
     void IMUInit(const MeasureGroup &meas, ESKF &kf_state, int &N);
-    void UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, CloudPtr &pcl_out);
+    void UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, CloudPtr &pcl_out, bool prediction_only);
 
     static inline constexpr int max_init_count_ = 20;
 
@@ -77,6 +81,9 @@ class ImuProcess {
     bool b_first_frame_ = true;
     bool imu_need_init_ = true;
 
+    bool gap_coast_ = false;
+    double coast_seconds_ = 0.;
+    bool coasted_ = false;
     bool clock_deskew_ = false;
     bool use_imu_filter_ = true;
     IMUFilter filter_;
@@ -98,6 +105,7 @@ inline ImuProcess::ImuProcess() : b_first_frame_(true), imu_need_init_(true) {
 inline ImuProcess::~ImuProcess() {}
 
 inline void ImuProcess::Reset() {
+    coast_seconds_ = 0.;
     mean_acc_ = Vec3d(0, 0, -1.0);
     mean_gyr_ = Vec3d(0, 0, 0);
     angvel_last_.setZero();
@@ -176,7 +184,7 @@ inline void ImuProcess::IMUInit(const MeasureGroup &meas, ESKF &kf_state, int &N
     last_imu_ = meas.imu_.back();
 }
 
-inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, CloudPtr &pcl_out) {
+inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, CloudPtr &pcl_out, bool prediction_only) {
     const bool use_exact_gyro_scale = std::getenv("LF_EXPERIMENT_EXACT_GYRO_SCALE") != nullptr;
 
     /*** add the imu_ of the last frame-tail to the of current frame-head ***/
@@ -190,9 +198,26 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
 
     /*** Initialize IMU pose ***/
     auto imu_state = kf_state.GetX();
-    imu_pose_.clear();
     const double anchor = last_lidar_end_time_ > 0 ? last_lidar_end_time_ : last_imu_->timestamp;
     const double integration_start = use_clock_deskew ? anchor : last_lidar_end_time_;
+    // A rotating scan may overlap the preceding integration interval.
+    // Rebase the recent IMU path on the corrected anchor. This is a rigid
+    // transform of past poses for deskew only, never another propagation.
+    size_t keep = 0;
+    if (use_clock_deskew && gap_coast_ && anchor > pcl_beg_time && !imu_pose_.empty()) {
+        const auto tail = imu_pose_.back();
+        const Mat3d rotation = imu_state.rot_.matrix() * tail.rot.transpose();
+        for (size_t i = imu_pose_.size() > 64 ? imu_pose_.size() - 64 : 0; i < imu_pose_.size(); ++i) {
+            const auto &pose = imu_pose_[i];
+            const double dt = pose.offset_time - tail.offset_time;
+            if (dt < -.25 || dt >= -1e-8) continue;
+            const double t = (anchor - pcl_beg_time) + dt;
+            if (keep && t <= imu_pose_[keep-1].offset_time) continue;
+            imu_pose_[keep++] = Pose6D(t, rotation * pose.acc, pose.gyr, rotation * pose.vel,
+                                       imu_state.pos_ + rotation * (pose.pos - tail.pos), rotation * pose.rot);
+        }
+    }
+    imu_pose_.resize(keep);
     imu_pose_.emplace_back(use_clock_deskew ? anchor - pcl_beg_time : 0.0, acc_s_last_, angvel_last_, imu_state.vel_, imu_state.pos_, imu_state.rot_.matrix());
 
     /*** forward propagation at each imu_ point ***/
@@ -209,6 +234,41 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
             **it = filter_.Filter(**it);
         }
     }
+
+    // A missing burst is not a low-rate IMU sample. Keep translational
+    // velocity, limit the angular extrapolation horizon and increase uncertainty.
+    // Never integrate a single impact acceleration across an entire outage.
+    auto coast = [&](double seconds, double age, const Vec3d *other = nullptr) {
+        coast_seconds_ += seconds;
+        coasted_ = true;
+        LOG(WARNING) << "IMU coast span_s=" << seconds << " age_s=" << age
+                     << " scan_end=" << std::setprecision(16) << pcl_end_time;
+        const bool cv = kf_state.ConstantVelocity();
+        kf_state.SetConstantVelocity(true);
+        const auto bias = kf_state.GetX().bg_;
+        const double horizon = std::clamp(0.12 - age, 0., seconds);
+        Vec3d rate = bias + (gyro - bias) * (horizon / seconds);
+        // Trust the missing part of a turn only if the measured rates
+        // at both ends independently support the same direction. A step
+        // from rest or a sign reversal does not locate the turn in time.
+        if (age < .01 && seconds > horizon && seconds <= .8 && other) {
+            const Vec3d up = kf_state.GetX().rot_.inverse() * Vec3d::UnitZ();
+            const double mean = (gyro - bias).dot(up);
+            const double end = (*other - bias).dot(up);
+            const double start = 2. * mean - end;
+            if (std::abs(mean) < 1.5 && start * end > .01 && std::abs(end - start) < .25)
+                rate += (1. - horizon / seconds) * mean * up;
+        }
+        auto noise = Q_;
+        noise.block<3,3>(0,0).diagonal().setConstant(0.16);
+        noise.block<3,3>(3,3).diagonal().setConstant(4.0);
+        const int steps = std::clamp(static_cast<int>(std::ceil(std::min(seconds, 5.) / .02)), 1, 250);
+        for (int i = 0; i < steps; ++i)
+            kf_state.Predict(seconds / steps, noise, rate, Vec3d::Zero());
+        kf_state.SetConstantVelocity(cv);
+        angvel_last_ = rate - bias;
+        acc_s_last_.setZero();
+    };
 
     for (auto it_imu = v_imu.begin(); it_imu < (v_imu.end() - 1); it_imu++) {
         auto &&head = *(it_imu);
@@ -232,6 +292,16 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
 
         acc = acc_avr;
         gyro = angvel_avr;
+
+        if (gap_coast_ && tail->timestamp - head->timestamp > .025) {
+            coast(dt, std::max(0., integration_start - head->timestamp), &tail->angular_velocity);
+            imu_state = kf_state.GetX();
+            imu_pose_.emplace_back(tail->timestamp - pcl_beg_time, acc_s_last_, angvel_last_,
+                                   imu_state.vel_, imu_state.pos_, imu_state.rot_.matrix());
+            gyro = tail->angular_velocity;
+            acc = tail->linear_acceleration * (G_m_s2 / mean_acc_.norm());
+            continue;  // Still integrate the valid samples after the hole.
+        }
 
         // Keep the original error path for unbounded or invalid gaps. Only bridge a
         // short, fully bracketed interval after IMU filtering, without fabricating
@@ -292,12 +362,31 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
     double note = pcl_end_time > imu_end_time ? 1.0 : -1.0;
     dt = use_clock_deskew ? std::max(0.0, pcl_end_time - std::max(imu_end_time, integration_start))
                           : note * (pcl_end_time - imu_end_time);
-    kf_state.Predict(dt, Q_, gyro, acc);
+    if (gap_coast_ && dt > 0 && (pcl_end_time - imu_end_time > .025 || meas.imu_.empty())) {
+        gyro = v_imu.back()->angular_velocity;
+        coast(dt, std::max(0., integration_start - imu_end_time));
+    } else {
+        kf_state.Predict(dt, Q_, gyro, acc);
+    }
 
     imu_state = kf_state.GetX();
-    last_imu_ = meas.imu_.back();
+    last_imu_ = v_imu.back();
     last_lidar_end_time_ = pcl_end_time;
 
+    if (use_clock_deskew) {
+        const double end_offset = pcl_end_time - pcl_beg_time;
+        if (end_offset > imu_pose_.back().offset_time) {
+            imu_pose_.emplace_back(end_offset, acc_s_last_, angvel_last_, imu_state.vel_, imu_state.pos_,
+                                   imu_state.rot_.matrix());
+        }
+
+    }
+    // Propagation and timestamps must advance even for skipped scans. Coasting
+    // overrides the skip schedule and always needs the real deskewed cloud.
+    if (prediction_only && !coasted_) {
+        pcl_out.reset();
+        return;
+    }
     /*** sort point clouds by offset time ***/
     pcl_out = meas.scan_;
     std::sort(pcl_out->points.begin(), pcl_out->points.end(),
@@ -309,12 +398,6 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
     }
 
     if (use_clock_deskew) {
-        const double end_offset = pcl_end_time - pcl_beg_time;
-        if (end_offset > imu_pose_.back().offset_time) {
-            imu_pose_.emplace_back(end_offset, acc_s_last_, angvel_last_, imu_state.vel_, imu_state.pos_,
-                                   imu_state.rot_.matrix());
-        }
-
         const SE3 body_from_lidar(imu_state.offset_R_lidar_, imu_state.offset_t_lidar_);
         const SE3 end_lidar_from_world = (SE3(imu_state.rot_, imu_state.pos_) * body_from_lidar).inverse();
         size_t next = 1;
@@ -390,8 +473,10 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
     }
 }
 
-inline void ImuProcess::Process(const MeasureGroup &meas, ESKF &kf_state, CloudPtr &scan) {
-    if (meas.imu_.empty()) {
+inline void ImuProcess::Process(const MeasureGroup &meas, ESKF &kf_state, CloudPtr &scan, bool prediction_only) {
+    coasted_ = false;
+    if (meas.imu_.empty() && (imu_need_init_ || !gap_coast_)) {
+        scan.reset();  // Do not feed the previous deskewed scan into the map twice.
         return;
     }
 
@@ -418,7 +503,7 @@ inline void ImuProcess::Process(const MeasureGroup &meas, ESKF &kf_state, CloudP
         return;
     }
 
-    Timer::Evaluate([&, this]() { UndistortPcl(meas, kf_state, scan); }, "Undistort Pcl");
+    Timer::Evaluate([&, this]() { UndistortPcl(meas, kf_state, scan, prediction_only); }, "Undistort Pcl");
 }
 }  // namespace lightning
 

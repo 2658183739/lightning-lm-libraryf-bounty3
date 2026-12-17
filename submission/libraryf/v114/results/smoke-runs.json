@@ -1,0 +1,85 @@
+{
+  "recheck": {
+    "lidar": 760,
+    "imu": 15201,
+    "updates": 757,
+    "graph_kf": 56,
+    "warnings": 0,
+    "errors": 0,
+    "cpu_s": 10.04,
+    "rss_mib": 123.265625,
+    "wall_s": 4,
+    "poses": 61,
+    "first_s": 1700000000.299974,
+    "last_s": 1700000073.299974,
+    "last_xyz": [
+      85.0938278862452,
+      28.872146130412293,
+      -0.40673270873944334
+    ],
+    "delta_xyz": [
+      85.089648901333,
+      28.881031510540993,
+      -0.40895777623010054
+    ],
+    "z_span_m": 0.4347167935599077,
+    "length_m": 111.70419252204584,
+    "max_gap_s": 2.1000001430511475,
+    "max_step_m": 2.097845885340749,
+    "p99_mps": 1.6133551166950553,
+    "max_mps": 1.613748676442001,
+    "files": {
+      "0.pcd": "f458ec35d2a497b407cdebda30396af1b6ba8dd1dca5db245e1acd084fe4c6d5",
+      "1.pcd": "3478d8d30f8c9080999e7c1a842755e3739443c9c6f3653906aa2de9c2d2a83e",
+      "global.pcd": "4e8df70b341a63f6d453bfccfd6b980640d8350b064b5855d6946f201222ecca",
+      "index.txt": "ee20873e3096ceca55465e7a54db1f36ada4002e015830116bca816b49517108",
+      "places.bin": "b91043b15be637c3e2e4e4388d25c3ade68b55e28095415ba6afa015a078e3d0"
+    },
+    "extras": {
+      "dense.pcd": "4e8df70b341a63f6d453bfccfd6b980640d8350b064b5855d6946f201222ecca",
+      "uniform.pcd": "4e8df70b341a63f6d453bfccfd6b980640d8350b064b5855d6946f201222ecca"
+    },
+    "map_digest": "6501641690168a883e7d5308537948352b50aa0a61df4f7dc63bcc57d1037204",
+    "time_digest": "7b8436cbcebf0bcc8a9866ec09dc5006a11ed96933d4835ce2be1afc51fc9935"
+  },
+  "recheckp": {
+    "lidar": 760,
+    "imu": 15201,
+    "updates": 757,
+    "graph_kf": 56,
+    "warnings": 0,
+    "errors": 0,
+    "cpu_s": 8.05,
+    "rss_mib": 119.328125,
+    "wall_s": 3,
+    "poses": 56,
+    "first_s": 1700000000.3,
+    "last_s": 1700000073.3,
+    "last_xyz": [
+      85.0622888367361,
+      28.841268056428518,
+      -0.05002929229638343
+    ],
+    "delta_xyz": [
+      84.97610401886574,
+      28.850280470305883,
+      -0.05958530378370117
+    ],
+    "z_span_m": 0.05958530378370117,
+    "length_m": 111.56910196191679,
+    "max_gap_s": 4.0,
+    "max_step_m": 2.099548686319305,
+    "p99_mps": 1.6111157248984265,
+    "max_mps": 1.6150375102540728,
+    "files": {
+      "0.pcd": "902e7906a4901d944301017518e5446969866117b6768783d762359baecd963e",
+      "1.pcd": "986b052a1d1ccf70b893198cb98821e86cda95aae176cf061dafd63cb080d934",
+      "global.pcd": "4cc1f9ff30991cb7bd5647d3fb7216463aefc9a5fc384f06d9d91b69ab1f5e0b",
+      "index.txt": "32db5a217f8ac8fa6f582211ace8641f91eec5a5dd43d14a1bcce64bb8a79726",
+      "places.bin": "efb1c189b1eb15fa898fe61c95f285b053491029a9fc24c4749679711f98de49"
+    },
+    "extras": {},
+    "map_digest": "6c9f449cecc84098038b4b4a6c2994efc2bd373f92edc434e5ce7593d1794a2f",
+    "time_digest": "d589d95b22d861f5c573e974344bfceb73d2646209ef2004a3cddef6e33d786d"
+  }
+}

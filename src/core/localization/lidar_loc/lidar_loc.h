@@ -6,6 +6,7 @@
 #include <deque>
 #include <iostream>
 #include <future>
+#include <optional>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <thread>
 
@@ -21,6 +22,9 @@ class PangolinWindow;
 }
 
 namespace lightning::loc {
+
+class TrackingIndex;
+class GlobalLocalization;
 
 /// 激光定位对外接口类
 class LidarLoc {
@@ -81,6 +85,17 @@ class LidarLoc {
     bool ProcessLO(const NavState& state);
 
     /// 处理拼接后点云
+    void SetDelayedSupport(std::pair<CloudPtr, size_t> evidence) {
+        delayed_support_ = std::move(evidence.first);
+        delayed_scans_ = evidence.second;
+    }
+    void SetViews(std::shared_ptr<GlobalLocalization> views) {
+        view_time_ = -1.;
+        if (!views || (refine_tracking_ && !options_.force_2d_ && !options_.enable_icp_adjust_ &&
+                       !options_.update_dynamic_cloud_ && !options_.map_option_.load_dyn_cloud_))
+            views_ = std::move(views);
+    }
+    void RememberView(const CloudPtr& scan, const NavState& state);
     bool ProcessCloud(CloudPtr cloud_input, double scan_end_time);
 
     /// 处理DR状态
@@ -131,7 +146,7 @@ class LidarLoc {
     void SetUI(std::shared_ptr<ui::PangolinWindow> ui) { ui_ = ui; }
 
     /// 设置init pose
-    void SetInitialPose(SE3 init_pose);
+    void SetInitialPose(SE3 init_pose, std::optional<SE3> anchor = std::nullopt);
 
     /// 获取定位结果
     LocalizationResult GetLocalizationResult() {
@@ -194,23 +209,31 @@ class LidarLoc {
     // 成员变量  ==========================================================================
     Options options_;
 
+    std::shared_ptr<GlobalLocalization> views_;
+    SE3 view_from_lo_;
+    double view_time_ = -1., view_score_ = 0., view_rival_ = 0.;
+    CloudPtr raw_view_, delayed_support_;
+    size_t delayed_scans_ = 0;
     std::mutex match_mutex_;  // 锁定pcl_ndt指针
 
     using NDTType = pclomp::NormalDistributionsTransform<PointType, PointType>;
     struct PreparedTarget {
         TiledMap::Snapshot tiles;
         NDTType::Ptr fine, coarse;
-        pcl::KdTreeFLANN<PointType>::Ptr tree;
+        std::shared_ptr<TrackingIndex> tree;
     };
     std::future<PreparedTarget> pending_target_;
     std::vector<int> pending_ids_;
+    bool refine_tracking_ = false;
+    bool bounded_tracking_ = false;
+    bool held_innovation_ = false;
     bool warm_target_ = false;
     static NDTType::Ptr MakeNdt(bool coarse);
     static PreparedTarget BuildTarget(TiledMap::Snapshot tiles);
     void PredictTarget(const Vec3d& position);
     bool ConsumeTarget();
     NDTType::Ptr pcl_ndt_ = nullptr;
-    pcl::KdTreeFLANN<PointType>::Ptr tracking_tree_;
+    std::shared_ptr<TrackingIndex> tracking_tree_;
     NDTType::Ptr pcl_ndt_rough_ = nullptr;  // 粗分辨率
 
     using ICPType = pcl::IterativeClosestPoint<PointType, PointType>;
@@ -221,6 +244,7 @@ class LidarLoc {
     SE3 last_loc_pose_;
 
     std::mutex initial_pose_mutex_;  // 初始定位锁
+    std::optional<SE3> confirmed_anchor_;
     bool initial_pose_set_ = false;  // 定位是否被手动设置
     SE3 initial_pose_;               // 手动设置的初始位姿
     bool loc_inited_ = false;        // 定位是否初始化成功
@@ -276,7 +300,7 @@ class LidarLoc {
     std::deque<NavState> dr_pose_queue_;
 
     /// 功能点初始化的记录
-    std::vector<SE3> fp_init_fail_pose_vec_;
+    std::optional<SE3> last_failed_pose_;
     double fp_last_tried_time_ = 0;
 
     std::shared_ptr<TiledMap> map_ = nullptr;  // 地图

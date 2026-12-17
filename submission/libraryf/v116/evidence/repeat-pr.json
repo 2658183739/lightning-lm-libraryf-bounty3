@@ -1,0 +1,253 @@
+{
+  "reference": "pref3",
+  "runs": {
+    "pref3": {
+      "lidar": 452,
+      "imu": 8301,
+      "updates": 450,
+      "warnings": 21,
+      "errors": 0,
+      "mode": "localize",
+      "accepted": 203,
+      "attempts": 203,
+      "details": {
+        "first_init_log_s": 0.9339,
+        "tile_hits": 0,
+        "prepared_targets": 0,
+        "peak_messages": null,
+        "peak_bytes": null,
+        "buffered": 0,
+        "checked": 0,
+        "supported_scans": 0,
+        "unbracketed": 0,
+        "history_checked": 0,
+        "history_supported": 0,
+        "first_cloud_s": 1719154017.9,
+        "rejected": 0,
+        "ndt_rejections": 21,
+        "overflow_events": 0,
+        "queue_drops_logged": 0,
+        "imu_bridges": 0,
+        "dr_events": 0,
+        "jumps": 0,
+        "error_lines": 0
+      },
+      "tiles": 1,
+      "trajectory": {
+        "rows": 203,
+        "first_stamp_s": 1719154019.803201,
+        "max_gap_s": 0.30014896392822266,
+        "max_step_m": 0.44450783328047133,
+        "max_quat_norm_error": 2.220446049250313e-16
+      },
+      "first_fix_sensor_s": 1.9032,
+      "transport": {
+        "pose": 7958,
+        "tf": 7958,
+        "paired": 7958,
+        "bad": 12,
+        "max_norm_error": 2.220446049250313e-16,
+        "max_stamp_gap_s": 0.049976826,
+        "max_wall_gap_s": 0.08438716,
+        "stream_max_wall_gap_s": {
+          "pose": 0.084345684,
+          "tf": 0.08438716
+        },
+        "gaps_over_100_250_500_ms": {
+          "pose": [
+            0,
+            0,
+            0
+          ],
+          "tf": [
+            0,
+            0,
+            0
+          ]
+        },
+        "clean": false
+      },
+      "failures": [
+        "pose / TF pairing or consistency"
+      ],
+      "review": [
+        "review timing, matching and fallback warnings in details.*"
+      ],
+      "status": "FAIL",
+      "vs_reference_m": {
+        "n": 7952,
+        "fraction_of_reference": 1.0,
+        "median": 0.0,
+        "p95": 0.0,
+        "max": 0.0
+      },
+      "budget_transitions": []
+    },
+    "ppeak2": {
+      "lidar": 452,
+      "imu": 8301,
+      "updates": 164,
+      "warnings": 33,
+      "errors": 354,
+      "mode": "localize",
+      "accepted": 100,
+      "attempts": 100,
+      "details": {
+        "first_init_log_s": 3.5478,
+        "tile_hits": 0,
+        "prepared_targets": 0,
+        "peak_messages": null,
+        "peak_bytes": null,
+        "buffered": 0,
+        "checked": 0,
+        "supported_scans": 0,
+        "unbracketed": 0,
+        "history_checked": 0,
+        "history_supported": 0,
+        "first_cloud_s": 1719154017.9,
+        "rejected": 0,
+        "ndt_rejections": 22,
+        "overflow_events": 247,
+        "queue_drops_logged": 5483,
+        "imu_bridges": 0,
+        "dr_events": 0,
+        "jumps": 1,
+        "error_lines": 354
+      },
+      "tiles": 1,
+      "trajectory": {
+        "rows": 100,
+        "first_stamp_s": 1719154020.6031718,
+        "max_gap_s": 0.9000129699707031,
+        "max_step_m": 5.767974125324532,
+        "max_quat_norm_error": 2.220446049250313e-16
+      },
+      "first_fix_sensor_s": 2.7032,
+      "transport": {
+        "pose": 2621,
+        "tf": 2621,
+        "paired": 2621,
+        "bad": 16,
+        "max_norm_error": 2.220446049250313e-16,
+        "max_stamp_gap_s": 0.7998545170000001,
+        "max_wall_gap_s": 0.377479542,
+        "stream_max_wall_gap_s": {
+          "pose": 0.37734715500000005,
+          "tf": 0.377479542
+        },
+        "gaps_over_100_250_500_ms": {
+          "pose": [
+            127,
+            50,
+            0
+          ],
+          "tf": [
+            127,
+            50,
+            0
+          ]
+        },
+        "clean": false
+      },
+      "failures": [
+        "runtime error or queue loss",
+        "pose / TF pairing or consistency"
+      ],
+      "review": [
+        "review timing, matching and fallback warnings in details.*"
+      ],
+      "status": "FAIL",
+      "vs_reference_m": {
+        "n": 2610,
+        "fraction_of_reference": 0.32821931589537223,
+        "median": 1.1251054721821592,
+        "p95": 7.006801474961351,
+        "max": 8.155992981878807
+      },
+      "budget_transitions": []
+    },
+    "pmax": {
+      "lidar": 452,
+      "imu": 8301,
+      "updates": 213,
+      "warnings": 78,
+      "errors": 311,
+      "mode": "localize",
+      "accepted": 135,
+      "attempts": 135,
+      "details": {
+        "first_init_log_s": 1.9894,
+        "tile_hits": 0,
+        "prepared_targets": 0,
+        "peak_messages": null,
+        "peak_bytes": null,
+        "buffered": 0,
+        "checked": 0,
+        "supported_scans": 0,
+        "unbracketed": 0,
+        "history_checked": 0,
+        "history_supported": 0,
+        "first_cloud_s": 1719154017.9,
+        "rejected": 0,
+        "ndt_rejections": 21,
+        "overflow_events": 211,
+        "queue_drops_logged": 4563,
+        "imu_bridges": 0,
+        "dr_events": 0,
+        "jumps": 0,
+        "error_lines": 311
+      },
+      "tiles": 1,
+      "trajectory": {
+        "rows": 135,
+        "first_stamp_s": 1719154020.4030998,
+        "max_gap_s": 0.6000299453735352,
+        "max_step_m": 3.157783607863661,
+        "max_quat_norm_error": 1.1102230246251565e-16
+      },
+      "first_fix_sensor_s": 2.5031,
+      "transport": {
+        "pose": 3520,
+        "tf": 3520,
+        "paired": 3520,
+        "bad": 10,
+        "max_norm_error": 2.220446049250313e-16,
+        "max_stamp_gap_s": 0.5499813560000001,
+        "max_wall_gap_s": 0.27894345000000004,
+        "stream_max_wall_gap_s": {
+          "pose": 0.278689053,
+          "tf": 0.27894345000000004
+        },
+        "gaps_over_100_250_500_ms": {
+          "pose": [
+            131,
+            7,
+            0
+          ],
+          "tf": [
+            132,
+            7,
+            0
+          ]
+        },
+        "clean": false
+      },
+      "failures": [
+        "runtime error or queue loss",
+        "pose / TF pairing or consistency"
+      ],
+      "review": [
+        "review timing, matching and fallback warnings in details.*"
+      ],
+      "status": "FAIL",
+      "vs_reference_m": {
+        "n": 3514,
+        "fraction_of_reference": 0.44190140845070425,
+        "median": 7.611824388514486,
+        "p95": 10.025852863581191,
+        "max": 13.003886751646089
+      },
+      "budget_transitions": []
+    }
+  }
+}

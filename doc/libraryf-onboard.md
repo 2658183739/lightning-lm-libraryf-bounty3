@@ -2,6 +2,77 @@
 
 本模式用于[云深处开源悬赏 3](https://developer.deeprobotics.cn/community/t/3-15-000-libraryf/338)的实机协测。正式结论由云深处在新路线验收后给出。下面的命令只接收传感器、建图、保存和定位，不发送运动指令。现场操作员负责设备、路线及停机。先在工作站回放，通过后再由现场人员决定是否上机。
 
+## v1.25 回放复核
+
+- 使用同一录包、地图和 CPU 配额，分别记录 5 Hz 常速和 10 Hz 双倍速。双倍速回放默认使用 reliable。检查传感器头序列、首个有效定位时间以及 pose 和 TF 的接收间隔，保留缺帧、警告与失败轮次。上机前按现场传感器支持的 QoS 连接。
+- 在 `details.*` 里查找 `Tracking innovation checked`。这是低运动量下对大幅校正的一次复核，日志记录平移差、预测位姿得分及原匹配得分。检查前后相邻扫描和地图，留意持续校正、初始化失败和快速运动。轨迹平滑程度和真实位置误差需要分别核对。
+- 完整保存后检查进程退出码，在空目录重新加载地图并复定位。比较同输入、同构建选项下的索引、分块、压缩点云和轨迹。可用 `/usr/bin/time -v` 记录整个建图进程的峰值 RSS，包含写盘阶段。保留足够磁盘空间，写入异常时请弃用该次不完整地图。
+- 主机上先执行下面的部署检查。工作站离线压力测试用的占核进程只用于本地实验，请勿在机器人运行这些负载。
+
+## 部署检查和运行记录
+
+在全新的目标机源码目录，先加载同一套 ROS 2 环境。准备依赖时也要使用机载配置。以下命令只检查已有依赖、编译本地源码并复核运行环境。
+
+```bash
+export LIBRARYF_TARGET_ARCH=arm64 LF_NO_OPENCV=ON LIBRARYF_STRICT_TBB=1
+bash scripts/install_dep.sh --check
+bash scripts/libraryf_deploy.sh --check
+bash scripts/libraryf_deploy.sh --build
+bash scripts/libraryf_deploy.sh --verify
+```
+
+需要从离线目录安装依赖时，在同样的环境下使用 `bash scripts/install_dep.sh --offline DEB_DIRECTORY`。保留 C++17 编译器、TBB 开发包、动态库和可写的源码目录。`--verify` 也会编译并执行一个临时探针。每次切换系统、架构或 ROS 发行版都使用独立的干净目录，避免沿用工作站的二进制和 CMake 缓存。
+
+部署脚本默认使用上述无 OpenCV 和严格 TBB 设置。无窗口配置仍支持动态多边形和 PGM 栅格保存，显式请求 2D 预览会返回错误。需要预览时在独立桌面目录使用普通编译入口，或显式设置 `LF_NO_OPENCV=OFF` 并检查 TBB 依赖。若同一程序同时加载多个 TBB 主版本，脚本会尝试用 `readelf` 列出直接依赖它们的库，然后停止。检查 OpenCV、VTK、PCL 和 ROS 环境，统一依赖后重建。禁止跨主版本软链接。
+
+构建前与加载本地 ROS 环境后，探针分别执行 65536 项并行计算、区域边界判断和 PGM 字节检查。部署检查还会核对目标架构、工作区及已安装的共享库，并逐个检查四个程序的动态依赖，强制解析延迟符号后加载 `--help`。依赖检查和加载每项限时 15 秒。通过后仍须在目标机上验证传感器、地图读写和持续复定位。
+
+在装有 QEMU 的 Linux 工作站可选执行 `bash scripts/libraryf_tests.sh --arm-smoke CROSS_SYSROOT TBB_PACKAGE_ROOT`。第一个目录为解包后的 Ubuntu 交叉工具链，含 `usr/bin/aarch64-linux-gnu-g++` 和 `usr/aarch64-linux-gnu/lib`。第二个目录需同时解包同一发行版的 ARM64 libtbb-dev 和运行库。分别运行两次可测试 Focal 的 libtbb2 与 Jammy 的 libtbb12。此测试只覆盖独立组件，使用工作站 Eigen 头文件，可用 `EIGEN_INCLUDE_DIR` 指定路径。
+
+使用已有 M20 LibraryF 配置执行 `bash scripts/libraryf_deploy.sh --sensors /path/to/settings.json`。三秒预检分别检查发布端、两路时钟、最新数据年龄及雷达逐点时间。查看 `point_clock.samples` 的前三帧，每帧至多抽 512 点。要求 x、y、z 和 intensity 为 FLOAT32，timestamp 为绝对秒 FLOAT64。单帧至少 100 点且至少 80% 在消息头前后 350 ms 内，两端各剔除约 1% 后跨度至少 15 ms。没有一帧符合便会拦截。若只有部分符合，先检查各帧错误与驱动配置。抽检通过无法证明两路传感器硬件同步。
+
+全局初始化继续检查竞争位姿、缺失扇区和至少三次独立确认。前两次候选均高置信且领先时，第三次搜索的最小间隔由 350 ms 缩短至 180 ms。最终配准相对于首帧和最近确认的运动预测都必须小于 1 m 和 10°，否则丢弃这组种子，等待新的候选。静态地图复用启动阶段的 NDT 目标，动态地图保留刷新。手动初始位姿流程保持原有行为。检查定位日志时分开统计初始化之前和之后的拒绝次数，保留 REVIEW 标记。
+
+初始化日志中 `tried` 是本次尝试的地点数，`shortened=1` 表示提前停止。第三次确认对应的搜索应为 `exhaustive=1 shortened=0`。若重复走廊中前两次确认不稳定，用 `export LF_EXPERIMENT_FULL_PROPOSALS=1` 重跑同一段，结束后用 `unset LF_EXPERIMENT_FULL_PROPOSALS` 恢复默认。设置为 0 仍会启用完整搜索。减少候选尝试会减少失败日志，单凭拒绝次数无法判断初始位置是否正确。
+
+定位日志中 `Late lidar` 的 `input` 是原始点数。`guaranteed=1` 表示已满足最坏情况下的支持要求，这时 `checked` 和 `supported` 是实际处理部分的计数，不宜用来估计整帧的支持率。请分别记录位姿与 TF 的到达间隔、首个有效位姿的传感器时间和峰值常驻内存。单工作线程的定位与建图均允许 glibc 保留更多缓冲区，内存紧张时尤其需要在目标机上复测。
+
+工作站隔离回放会等待雷达和 IMU 的连接连续稳定，并在恢复播放前复查心跳。若超时，先排查同域重复发布者、QoS 和系统负载。此握手只用于配套回放脚本。审核结果出现 `REVIEW` 时，分别核对接收计数、初始化候选被拒、迟到点云、轨迹间隔和跳变，再决定能否进入下一阶段。
+
+在另一个终端查找目标进程，核对完整路径后输入节点自身的 PID。采样持续 60 秒，建议在建图、保存和重新定位阶段分别留一份记录。
+
+```bash
+ps -eo pid,args | grep -E '[r]un_(slam|loc)_online'
+read -r -p '节点 PID ' node_pid
+python3 scripts/libraryf_health.py "$node_pid" --seconds 60 > "health-$node_pid-$(date +%s).json"
+echo "$?"
+```
+
+脚本只读取 Linux 进程和系统计数器，约每秒采样一次。退出码 0 表示该进程存活到采样结束且可读的内存事件中未发现新增 OOM。平均 CPU 用核数表示，RSS 为采样峰值，可能遗漏瞬时尖峰。温度和 cgroup v2 内存事件若显示 `null`，表示没有读到数据。温区和内存组可能由多个进程共享。节点提前退出、PID 被复用或出现 OOM 时应检查 JSON 和系统日志。采样结果不能替代轨迹、延迟和丢帧检查。
+
+<a id="soak"></a>
+
+### 已有定位进程的一小时监测
+
+先按下文部署，再在现场已获准的定位测试中使用。脚本只观察本工作区的定位节点。不会启动定位、发布消息、控制机器人或结束进程。另开终端，加载同一套 ROS 环境，进入源码根目录。等到轨迹已落盘，核对实际节点 PID、日志和轨迹都属于同一轮。示例沿用第 3 节日志名。
+
+```bash
+source scripts/setup.bash
+ps -eo pid,args | grep -E '[r]un_loc_(online|offline)'
+read -r -p '定位节点 PID ' node_pid
+run="$(sed -n 's/^LibraryF launch record: //p' data/m20_run001-loc.log | tail -1)"
+out="data/soak-$(date +%Y%m%d-%H%M%S)"
+test -n "$run" && test -s "$run/traj.tum" &&
+  bash scripts/libraryf_soak.sh "$node_pid" "$run/traj.tum" "$out"
+echo "$?"
+```
+
+- 默认原生 ARM64，先复查 ROS、ELF、TBB 和本工作区程序。进程须持有这份非空轨迹，输出目录必须全新。用工作站模拟时显式加 `--workstation`，结果会标明架构。离线录包须有足够的实际运行时长，采样按墙钟计。
+- `LF_SOAK_SECONDS` 默认 3600 秒，`LF_SOAK_WARMUP` 默认 300 秒，计入总时长。每秒采样。轨迹有写缓冲，`LF_SOAK_STALL` 默认允许 30 秒未增长，不能代替话题频率或到达间隔审计。开始前根据实际刷盘周期选定界限。
+- 依现场资源预算设置 `LF_SOAK_RSS_MIB`、`LF_SOAK_GROWTH_MIB` 和 `LF_SOAK_TEMP_C`，分别限制总驻留内存、相对预热终点的最大采样增量及可见温区中的最高温度。未设的项目不判限。要求温度时缺读会失败。温区和 cgroup v2 可能不可见，`null` 表示缺测。cgroup 事件也可能来自同组其他进程。
+- 保留 `preflight.log`、`manifest.txt`、`samples.jsonl`、`health.json` 和节点日志。预检失败查前两步输出。采样意外中止时保留已写的行，缺最终报告不算完成。脚本非零退出、轨迹未增长、进程退出、超限或 OOM 均需排查。监测仅记录，现场人员负责处置。
+- 一小时后按第 3 节另审计位姿、TF、输入序列、告警和地图哈希。记录跨图块、静止重启、楼梯和重复走廊的实际位置，复测热机后的首定位。比较预热后各时间段内存与文件描述符走势。仅凭 `ok=true` 无法认定定位正确、无泄漏或整机达标。
+
 ## 1. 工作站用录包演练
 
 用 Ubuntu 22.04 和 ROS 2 Humble，依照 [README](../README.md) 安装依赖，执行 `bash scripts/build.sh`，在同一工作区加载 `source scripts/setup.bash`。确认 `bin/run_slam_online`、`bin/run_loc_online` 和 `ros2 interface show lightning/srv/SaveMap` 均可用。保留原包及其 metadata.yaml。脚本只回放 `/LIDAR/POINTS` 与 `/IMU`。仅在脱离机器人的工作站使用，选择空闲的本地域，输出目录必须不存在。
@@ -15,6 +86,10 @@ bash scripts/libraryf_replay.sh "$HOME/data/libraryf" "$HOME/run-lf-05-2x" 5 69 
 ```
 
 第 5 个参数为播放倍率，默认 1，2 仅供工作站压力测试。每次分别回放建图与定位，用第一份新地图全局初始化。5/10 是约 10 Hz 雷达输入下的更新档位。两档都检查接收总数。建图结束后分别保存 `map` 和 `map_repeated`，逐文件比较 SHA-256，包括本次生成的附加视图。定位结束复核地图未变化，独立订阅位姿和 TF。检查 `slam/audit.json`、`loc/audit.json` 及两侧 `console.log`。返回 0 表示本次自动检查无异常，2 表示有警告要看详情，其他非零值表示失败或执行中断。即使返回 0，仍要检查几何、图像和时延。
+
+隔离回放会把应用实际收到的两路消息头时间分别写入 `lidar.ns` 和 `imu.ns`。未压缩 SQLite3 包逐条核对 `sensor_headers`，包括相同时间戳的重复次数。缺少或多收判失败，顺序变化或格式不支持须复核。原包自带回退与应用漏收分别统计。`details.ndt_before_init` 和 `ndt_after_init` 区分全局搜索阶段与初始化完成后的拒绝，任何警告仍保留。设置 `LIBRARYF_APP_CPUS` 时，若当前进程有剩余可用核心，脚本把播放器和观察器放到这些核心。机上实时运行不启用回放记录。
+
+两倍速隔离回放默认把发布端和订阅端一起切换到 reliable，深度仍为雷达 16、IMU 1000。仅在回放目录内生成 `replay.yaml`，播放器结束时最多等 3000 毫秒确认。常速回放默认 best effort。可在回放命令前加 `LIBRARYF_REPLAY_QOS=best_effort` 或 `LIBRARYF_REPLAY_QOS=reliable` 做对照，实际策略见 `reliability.txt`。可靠传输可能让慢订阅端拖慢播放。检查实际耗时、两路消息头、内部队列丢弃数和输出间隔，任何一项都不能单独证明没有丢包。此选项只作用于配对的本地播放器，实机传感器保持原配置。
 
 回放器先暂停。建图或定位进程确认两路订阅各匹配一个发布端，外部脚本再核对发布端身份、订阅端和播放器状态。持续稳定两秒后放行，记录到 `ready.json`。超时请检查 ROS 域、话题类型、QoS 和二进制版本。不要删除检查后强行放行。定位结束后用 `observer.stop` 通知记录程序关闭，再校验地图摘要与输出。实机使用实时传感器检查，不需要回放器。
 

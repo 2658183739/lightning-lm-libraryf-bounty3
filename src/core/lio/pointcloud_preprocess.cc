@@ -1,5 +1,7 @@
 #include "pointcloud_preprocess.h"
 #include <execution>
+#include <cstdlib>
+#include <cstring>
 
 #include <glog/logging.h>
 
@@ -84,12 +86,43 @@ void PointCloudPreprocess::RoboSenseHandler(const sensor_msgs::msg::PointCloud2:
     cloud_out_.clear();
     cloud_full_.clear();
 
+    const double head_time = msg->header.stamp.sec + msg->header.stamp.nanosec / 1e9;
+    // Read selected returns directly from the tightly packed M20 layout.
+    // The timestamp at offset 18 is unaligned. Never cast the byte stream.
+    using Field = sensor_msgs::msg::PointField;
+    auto field = [&](size_t i, const char* name, uint32_t offset, uint8_t type) {
+        const auto& f = msg->fields[i];
+        return f.name == name && f.count == 1 && f.offset == offset && f.datatype == type;
+    };
+    const uint16_t one = 1;
+    if (std::getenv("LF_EXPERIMENT_ADAPTIVE_INPUT") && point_filter_num_ > 0 &&
+        *reinterpret_cast<const unsigned char*>(&one) == 1 && !msg->is_bigendian &&
+        msg->height == 1 && msg->point_step == 26 && msg->row_step == msg->data.size() &&
+        msg->width * uint64_t{26} == msg->data.size() && msg->fields.size() == 6 &&
+        field(0, "x", 0, Field::FLOAT32) && field(1, "y", 4, Field::FLOAT32) &&
+        field(2, "z", 8, Field::FLOAT32) && field(3, "intensity", 12, Field::FLOAT32) &&
+        field(4, "ring", 16, Field::UINT16) && field(5, "timestamp", 18, Field::FLOAT64)) {
+        cloud_out_.reserve(1 + msg->width / point_filter_num_);
+        for (size_t i = 0; i < msg->width; i += point_filter_num_) {
+            const auto* raw = msg->data.data() + i * 26;
+            PointType p;
+            std::memcpy(&p.x, raw, 3 * sizeof(float));
+            if (p.x * p.x + p.y * p.y + p.z * p.z < blind_ * blind_) continue;
+            std::memcpy(&p.intensity, raw + 12, sizeof(float));
+            std::memcpy(&p.timestamp, raw + 18, sizeof(double));
+            p.timestamp = (p.timestamp - head_time) * 1e3;
+            cloud_out_.points.push_back(p);
+        }
+        cloud_out_.width = cloud_out_.size();
+        cloud_out_.height = 1;
+        cloud_out_.is_dense = false;
+        return;
+    }
+
     pcl::PointCloud<PointType> pl_orig;
     pcl::fromROSMsg(*msg, pl_orig);
     int plsize = pl_orig.size();
     cloud_out_.reserve(plsize);
-
-    double head_time = msg->header.stamp.sec + msg->header.stamp.nanosec / 1e9;
 
     for (int i = 0; i < pl_orig.points.size(); i++) {
         if (i % point_filter_num_ != 0) {

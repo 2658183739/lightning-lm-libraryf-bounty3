@@ -5,11 +5,21 @@ from pathlib import Path
 import sys
 import time
 
-import rclpy
-from rosbag2_interfaces.srv import IsPaused, Resume
+def reader_epoch(marker=Path("readers.ready"), now_ns=None):
+    """Linux steady_clock and monotonic_ns use CLOCK_MONOTONIC on this host."""
+    try:
+        epoch, sample = map(int, marker.read_text().split())
+    except (ValueError, OSError):
+        return None
+    now = time.monotonic_ns() if now_ns is None else now_ns
+    if 0 < epoch <= sample <= now and now - sample <= 500_000_000:
+        return epoch
+    return None
 
 
 def main(mode):
+    import rclpy
+    from rosbag2_interfaces.srv import IsPaused, Resume
     target = {"slam": "lightning_slam", "localize": "lightning_localization"}[mode]
     rclpy.init(args=[])
     node = rclpy.create_node("libraryf_replay_gate")
@@ -24,6 +34,7 @@ def main(mode):
                 raise RuntimeError("Player service did not respond")
             return future.result()
         stable = None
+        epoch = None
         conflict = {}
         while time.monotonic() - start < 30:
             rclpy.spin_once(node, timeout_sec=.1)
@@ -48,16 +59,20 @@ def main(mode):
                 for topic in ("/lightning/pose", "/lightning/tf"):
                     ready = ready and any(s.node_name == "libraryf_observer"
                                           for s in node.get_subscriptions_info_by_topic(topic))
-            if ready:
-                marker = Path("readers.ready")
-                ready = marker.is_file() and marker.read_text().strip() == "matched"
+            current = reader_epoch() if ready else None
             now = time.monotonic()
-            stable = (stable or now) if ready else None
+            if current is None or current != epoch:
+                epoch = current
+                stable = now if epoch is not None else None
             if stable is not None and now - stable >= 2.0:
                 if not call(paused, IsPaused.Request()).paused:
                     raise RuntimeError("Expected a paused player")
+                if reader_epoch() != epoch:
+                    epoch = stable = None
+                    continue
                 call(resume, Resume.Request())
-                Path("ready.json").write_text(json.dumps(dict(target=target, matched_readers=True, wait_s=now-start,
+                Path("ready.json").write_text(json.dumps(dict(target=target, matched_readers=True,
+                                                               epoch_ns=epoch, wait_s=now-start,
                                                                graph_stable_s=now-stable), indent=2))
                 return
         raise RuntimeError("Timed out waiting for the player, estimator or observer")

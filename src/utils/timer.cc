@@ -10,11 +10,12 @@
 
 namespace lightning {
 
+std::mutex Timer::records_mutex_;
 std::map<std::string, Timer::TimerRecord> Timer::records_;
 
 void Timer::PrintAll() {
     LOG(INFO) << (">>> ===== Printing run time =====");
-    for (auto& r : records_) {
+    for (auto& r : Snapshot()) {
         auto& rec = r.second.time_usage_in_ms_;
         std::sort(rec.begin(), rec.end());
 
@@ -35,8 +36,9 @@ void Timer::DumpIntoFile(const std::string& file_name) {
         LOG(INFO) << "Dump Time Records into file: " << file_name;
     }
 
+    const auto snapshot = Snapshot();
     size_t max_length = 0;
-    for (const auto& iter : records_) {
+    for (const auto& iter : snapshot) {
         ofs << iter.first << ", ";
         if (iter.second.time_usage_in_ms_.size() > max_length) {
             max_length = iter.second.time_usage_in_ms_.size();
@@ -45,7 +47,7 @@ void Timer::DumpIntoFile(const std::string& file_name) {
     ofs << std::endl;
 
     for (size_t i = 0; i < max_length; ++i) {
-        for (const auto& iter : records_) {
+        for (const auto& iter : snapshot) {
             if (i < iter.second.time_usage_in_ms_.size()) {
                 ofs << iter.second.time_usage_in_ms_[i] << ",";
             } else {
@@ -58,11 +60,13 @@ void Timer::DumpIntoFile(const std::string& file_name) {
 }
 
 double Timer::GetMeanTime(const std::string& func_name) {
-    if (records_.find(func_name) == records_.end()) {
+    std::lock_guard<std::mutex> lock(records_mutex_);
+    const auto it = records_.find(func_name);
+    if (it == records_.end()) {
         return 0.0;
     }
 
-    auto r = records_[func_name];
+    const auto& r = it->second;
     return std::accumulate(r.time_usage_in_ms_.begin(), r.time_usage_in_ms_.end(), 0.0) /
            double(r.time_usage_in_ms_.size());
 }

@@ -1,0 +1,522 @@
+{
+  "reference": "nfinal",
+  "runs": {
+    "nfinal": {
+      "lidar": 452,
+      "imu": 8301,
+      "updates": 397,
+      "warnings": 23,
+      "errors": 0,
+      "mode": "localize",
+      "accepted": 204,
+      "attempts": 204,
+      "details": {
+        "first_init_log_s": 0.6246,
+        "tile_hits": 0,
+        "prepared_targets": 0,
+        "peak_messages": null,
+        "peak_bytes": null,
+        "buffered": 53,
+        "checked": 53,
+        "supported_scans": 53,
+        "unbracketed": 0,
+        "history_checked": 0,
+        "history_supported": 0,
+        "first_cloud_s": 1719154017.9,
+        "rejected": 0,
+        "ndt_rejections": 23,
+        "overflow_events": 0,
+        "queue_drops_logged": 0,
+        "imu_bridges": 0,
+        "dr_events": 0,
+        "jumps": 0,
+        "error_lines": 0
+      },
+      "tiles": 1,
+      "trajectory": {
+        "rows": 204,
+        "first_stamp_s": 1719154019.403089,
+        "max_gap_s": 0.3032209873199463,
+        "max_step_m": 0.3736968809784804,
+        "max_quat_norm_error": 2.220446049250313e-16
+      },
+      "first_fix_sensor_s": 1.5031,
+      "transport": {
+        "pose": 8024,
+        "tf": 8024,
+        "paired": 8024,
+        "bad": 0,
+        "max_norm_error": 2.220446049250313e-16,
+        "max_stamp_gap_s": 0.049976826,
+        "max_wall_gap_s": 0.078830075,
+        "stream_max_wall_gap_s": {
+          "pose": 0.078830075,
+          "tf": 0.078803093
+        },
+        "gaps_over_100_250_500_ms": {
+          "pose": [
+            0,
+            0,
+            0
+          ],
+          "tf": [
+            0,
+            0,
+            0
+          ]
+        },
+        "clean": true
+      },
+      "failures": [],
+      "review": [
+        "review timing, matching and fallback warnings in details.*"
+      ],
+      "status": "REVIEW",
+      "vs_reference_m": {
+        "n": 8024,
+        "fraction_of_reference": 1.0,
+        "median": 0.0,
+        "p95": 0.0,
+        "max": 0.0
+      },
+      "budget_transitions": []
+    },
+    "nload": {
+      "lidar": 452,
+      "imu": 8301,
+      "updates": 397,
+      "warnings": 23,
+      "errors": 0,
+      "mode": "localize",
+      "accepted": 156,
+      "attempts": 156,
+      "details": {
+        "first_init_log_s": 1.3357,
+        "tile_hits": 0,
+        "prepared_targets": 0,
+        "peak_messages": null,
+        "peak_bytes": null,
+        "buffered": 53,
+        "checked": 53,
+        "supported_scans": 53,
+        "unbracketed": 0,
+        "history_checked": 0,
+        "history_supported": 0,
+        "first_cloud_s": 1719154017.9,
+        "rejected": 0,
+        "ndt_rejections": 23,
+        "overflow_events": 0,
+        "queue_drops_logged": 0,
+        "imu_bridges": 0,
+        "dr_events": 0,
+        "jumps": 0,
+        "error_lines": 0
+      },
+      "tiles": 1,
+      "trajectory": {
+        "rows": 156,
+        "first_stamp_s": 1719154019.6031942,
+        "max_gap_s": 0.40306949615478516,
+        "max_step_m": 0.5315961156659218,
+        "max_quat_norm_error": 2.220446049250313e-16
+      },
+      "first_fix_sensor_s": 1.7032,
+      "transport": {
+        "pose": 7989,
+        "tf": 7989,
+        "paired": 7989,
+        "bad": 0,
+        "max_norm_error": 2.220446049250313e-16,
+        "max_stamp_gap_s": 0.049976826,
+        "max_wall_gap_s": 0.20339288900000002,
+        "stream_max_wall_gap_s": {
+          "pose": 0.20322262600000002,
+          "tf": 0.20339288900000002
+        },
+        "gaps_over_100_250_500_ms": {
+          "pose": [
+            42,
+            0,
+            0
+          ],
+          "tf": [
+            42,
+            0,
+            0
+          ]
+        },
+        "clean": true
+      },
+      "failures": [],
+      "review": [
+        "review timing, matching and fallback warnings in details.*"
+      ],
+      "status": "REVIEW",
+      "vs_reference_m": {
+        "n": 7986,
+        "fraction_of_reference": 0.9952642073778664,
+        "median": 0.01648141962822563,
+        "p95": 0.03948664986609507,
+        "max": 0.0922753907591791
+      },
+      "budget_transitions": [
+        [
+          1,
+          192,
+          26628696
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          116,
+          14625942
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          123,
+          16287408
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          98,
+          13721824
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          100,
+          13442380
+        ],
+        [
+          0,
+          4,
+          736
+        ],
+        [
+          1,
+          111,
+          16274254
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          126,
+          15002208
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          111,
+          13418482
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          98,
+          13547936
+        ],
+        [
+          0,
+          8,
+          1472
+        ],
+        [
+          1,
+          97,
+          13627182
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          130,
+          16009300
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          106,
+          13082526
+        ],
+        [
+          0,
+          9,
+          1656
+        ],
+        [
+          1,
+          97,
+          13010930
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          119,
+          16068896
+        ],
+        [
+          0,
+          2,
+          368
+        ],
+        [
+          1,
+          99,
+          13346906
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          133,
+          16209298
+        ],
+        [
+          0,
+          15,
+          2760
+        ],
+        [
+          1,
+          93,
+          14184952
+        ],
+        [
+          0,
+          11,
+          2024
+        ]
+      ]
+    },
+    "nmax": {
+      "lidar": 452,
+      "imu": 8301,
+      "updates": 397,
+      "warnings": 23,
+      "errors": 0,
+      "mode": "localize",
+      "accepted": 140,
+      "attempts": 140,
+      "details": {
+        "first_init_log_s": 1.5656,
+        "tile_hits": 0,
+        "prepared_targets": 0,
+        "peak_messages": null,
+        "peak_bytes": null,
+        "buffered": 53,
+        "checked": 53,
+        "supported_scans": 53,
+        "unbracketed": 0,
+        "history_checked": 0,
+        "history_supported": 0,
+        "first_cloud_s": 1719154017.9,
+        "rejected": 0,
+        "ndt_rejections": 23,
+        "overflow_events": 0,
+        "queue_drops_logged": 0,
+        "imu_bridges": 0,
+        "dr_events": 0,
+        "jumps": 0,
+        "error_lines": 0
+      },
+      "tiles": 1,
+      "trajectory": {
+        "rows": 140,
+        "first_stamp_s": 1719154019.403089,
+        "max_gap_s": 0.5001001358032227,
+        "max_step_m": 0.5245700171837092,
+        "max_quat_norm_error": 2.220446049250313e-16
+      },
+      "first_fix_sensor_s": 1.5031,
+      "transport": {
+        "pose": 8024,
+        "tf": 8024,
+        "paired": 8024,
+        "bad": 0,
+        "max_norm_error": 2.220446049250313e-16,
+        "max_stamp_gap_s": 0.049976826,
+        "max_wall_gap_s": 0.276989425,
+        "stream_max_wall_gap_s": {
+          "pose": 0.276623661,
+          "tf": 0.276989425
+        },
+        "gaps_over_100_250_500_ms": {
+          "pose": [
+            32,
+            1,
+            0
+          ],
+          "tf": [
+            32,
+            1,
+            0
+          ]
+        },
+        "clean": true
+      },
+      "failures": [],
+      "review": [
+        "review timing, matching and fallback warnings in details.*"
+      ],
+      "status": "REVIEW",
+      "vs_reference_m": {
+        "n": 8020,
+        "fraction_of_reference": 0.9995014955134596,
+        "median": 0.017350925433594858,
+        "p95": 0.04357430697659003,
+        "max": 0.1123175322126311
+      },
+      "budget_transitions": [
+        [
+          2,
+          317,
+          42747758
+        ],
+        [
+          1,
+          97,
+          11963416
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          150,
+          18836200
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          130,
+          15155278
+        ],
+        [
+          0,
+          4,
+          736
+        ],
+        [
+          1,
+          141,
+          19003518
+        ],
+        [
+          0,
+          10,
+          1840
+        ],
+        [
+          1,
+          96,
+          14827288
+        ],
+        [
+          0,
+          22,
+          4013154
+        ],
+        [
+          1,
+          116,
+          16053238
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          137,
+          18955124
+        ],
+        [
+          0,
+          12,
+          2208
+        ],
+        [
+          1,
+          150,
+          18325924
+        ],
+        [
+          0,
+          5,
+          920
+        ],
+        [
+          1,
+          101,
+          13304504
+        ],
+        [
+          0,
+          25,
+          2650188
+        ],
+        [
+          1,
+          136,
+          17330148
+        ],
+        [
+          0,
+          55,
+          2382094
+        ]
+      ]
+    }
+  }
+}

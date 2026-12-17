@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <list>
+#include <type_traits>
 #include <vector>
 
 #include "core/ivox3d/hilbert.hpp"
@@ -9,7 +10,7 @@
 
 namespace lightning {
 
-template <typename PointT, int dim = 3>
+template <typename PointT, int dim = 3, bool xyz_only = false>
 class IVoxNode {
    public:
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
@@ -31,7 +32,22 @@ class IVoxNode {
                             const double& max_range);
 
    private:
-    std::vector<PointT> points_;
+    // LaserMapping only fits planes and compares XYZ. Other IVox users
+    // retain all attributes. Each query borrows the immutable cell payload.
+    using Stored = std::conditional_t<xyz_only, Eigen::Vector3f, PointT>;
+    static PointT Expand(const Stored& p) {
+        if constexpr (xyz_only) {
+            PointT result;
+            result.getVector3fMap() = p;
+            result.data[3] = 1.f;
+            result.intensity = 0.f;
+            result.timestamp = 0.;
+            return result;
+        } else {
+            return p;
+        }
+    }
+    std::vector<Stored> points_;
 };
 
 template <typename PointT, int dim = 3>
@@ -74,47 +90,48 @@ class IVoxNodePhc {
     Eigen::Matrix<float, dim, 1> min_cube_;
 };
 
-template <typename PointT, int dim>
-struct IVoxNode<PointT, dim>::DistPoint {
+template <typename PointT, int dim, bool xyz_only>
+struct IVoxNode<PointT, dim, xyz_only>::DistPoint {
     double dist = 0;
-    IVoxNode* node = nullptr;
-    int idx = 0;
+    // A query holds the read-only generation until its matches have been copied.
+    const Stored* point = nullptr;
 
     DistPoint() = default;
-    DistPoint(const double d, IVoxNode* n, const int i) : dist(d), node(n), idx(i) {}
+    DistPoint(double d, const Stored* p) : dist(d), point(p) {}
 
-    PointT Get() { return node->GetPoint(idx); }
+    PointT Get() const { return Expand(*point); }
 
     inline bool operator()(const DistPoint& p1, const DistPoint& p2) { return p1.dist < p2.dist; }
 
     inline bool operator<(const DistPoint& rhs) { return dist < rhs.dist; }
 };
 
-template <typename PointT, int dim>
-void IVoxNode<PointT, dim>::InsertPoint(const PointT& pt) {
-    points_.template emplace_back(pt);
-    if (points_.size() >= 10) {
-        points_.erase(points_.begin());
-    }
+template <typename PointT, int dim, bool xyz_only>
+void IVoxNode<PointT, dim, xyz_only>::InsertPoint(const PointT& pt) {
+    // Preserve the last nine in order, without growing a full cell to 16.
+    if (points_.size() == 9) points_.erase(points_.begin());
+    if (points_.size() == 8 && points_.capacity() < 9) points_.reserve(9);
+    if constexpr (xyz_only) points_.emplace_back(pt.getVector3fMap());
+    else points_.emplace_back(pt);
 }
 
-template <typename PointT, int dim>
-bool IVoxNode<PointT, dim>::Empty() const {
+template <typename PointT, int dim, bool xyz_only>
+bool IVoxNode<PointT, dim, xyz_only>::Empty() const {
     return points_.empty();
 }
 
-template <typename PointT, int dim>
-std::size_t IVoxNode<PointT, dim>::Size() const {
+template <typename PointT, int dim, bool xyz_only>
+std::size_t IVoxNode<PointT, dim, xyz_only>::Size() const {
     return points_.size();
 }
 
-template <typename PointT, int dim>
-PointT IVoxNode<PointT, dim>::GetPoint(const std::size_t idx) const {
-    return points_[idx];
+template <typename PointT, int dim, bool xyz_only>
+PointT IVoxNode<PointT, dim, xyz_only>::GetPoint(const std::size_t idx) const {
+    return Expand(points_[idx]);
 }
 
-template <typename PointT, int dim>
-int IVoxNode<PointT, dim>::KNNPointByCondition(std::vector<DistPoint>& dis_points, const PointT& point, const int& K,
+template <typename PointT, int dim, bool xyz_only>
+int IVoxNode<PointT, dim, xyz_only>::KNNPointByCondition(std::vector<DistPoint>& dis_points, const PointT& point, const int& K,
                                                const double& max_range) {
     std::size_t old_size = dis_points.size();
 // #define INNER_TIMER
@@ -131,12 +148,18 @@ int IVoxNode<PointT, dim>::KNNPointByCondition(std::vector<DistPoint>& dis_point
 #ifdef INNER_TIMER
         auto t0 = std::chrono::high_resolution_clock::now();
 #endif
-        double d = math::distance2(pt, point);
+        double d;
+        if constexpr (xyz_only) {
+            const Eigen::Vector3f delta = pt - point.getVector3fMap();
+            d = delta.squaredNorm();
+        } else {
+            d = math::distance2(pt, point);
+        }
 #ifdef INNER_TIMER
         auto t1 = std::chrono::high_resolution_clock::now();
 #endif
         if (d < max_range * max_range) {
-            dis_points.template emplace_back(DistPoint(d, this, &pt - points_.data()));
+            dis_points.emplace_back(d, &pt);
         }
 #ifdef INNER_TIMER
         auto t2 = std::chrono::high_resolution_clock::now();

@@ -14,6 +14,7 @@
 #include "common/timed_pose.h"
 #include "core/ivox3d/ivox3d.h"
 #include "core/lio/eskf.hpp"
+#include "core/lio/scan_budget.h"
 #include "pointcloud_preprocess.h"
 
 #include "livox_ros_driver2/msg/custom_msg.hpp"
@@ -45,7 +46,7 @@ class LaserMapping {
 
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
-    using IVoxType = IVox<3, IVoxNodeType::DEFAULT, PointType>;
+    using IVoxType = IVox<3, IVoxNodeType::XYZ, PointType>;
 
     LaserMapping(Options options = Options());
     ~LaserMapping() {
@@ -82,6 +83,8 @@ class LaserMapping {
     void SetUI(std::shared_ptr<ui::PangolinWindow> ui) { ui_ = ui; }
 
     /// 获取关键帧
+    void SetTrackingValid(bool valid) { tracking_valid_ = valid; }
+    void SetLoadLevel(int level) { load_level_ = level; }
     Keyframe::Ptr GetKeyframe() const { return last_kf_; }
 
     /// 获取激光的状态
@@ -90,6 +93,12 @@ class LaserMapping {
     /// 获取IMU状态
     NavState GetIMUState() const;
 
+    // Supported delayed returns in the local odometry frame, consumed once.
+    std::pair<CloudPtr, size_t> TakeDelayedSupport() {
+        auto result = std::make_pair(std::move(delayed_support_), support_scans_);
+        support_scans_ = 0;
+        return result;
+    }
     CloudPtr GetScanUndist() const { return scan_undistort_; }
 
     /// 获取最新的点云
@@ -102,6 +111,14 @@ class LaserMapping {
      * @param use_lio_pose
      * @return
      */
+    // Only a drained, terminal mapping session may discard the live matching index.
+    // Keyframes, detail views and delayed returns remain available for save retries.
+    void ReleaseTrackingIndex() {
+        ivox_.reset();
+        decltype(nearest_points_){}.swap(nearest_points_);
+        decltype(neighborhoods_){}.swap(neighborhoods_);
+        decltype(plane_valid_){}.swap(plane_valid_);
+    }
     std::vector<Keyframe::Ptr> ExportKeyframes();
     CloudPtr GetGlobalMap(bool use_lio_pose, bool use_voxel = true, float res = 0.1,
                           const std::vector<Keyframe::Ptr> *frames = nullptr);
@@ -158,6 +175,8 @@ class LaserMapping {
     CloudPtr scan_undistort_{new PointCloudType()};   // scan after undistortion
     CloudPtr scan_down_body_{new PointCloudType()};   // downsampled scan in body
     CloudPtr scan_down_world_{new PointCloudType()};  // downsampled scan in world
+    std::vector<IVoxType::Neighborhood> neighborhoods_;
+    std::vector<char> plane_valid_;  // Plane fit, independent of the residual at a given pose.
     std::vector<PointVector> nearest_points_;         // nearest points of current scan
     std::vector<Vec4f> corr_pts_;                     // inlier pts
     std::vector<Vec4f> corr_norm_;                    // inlier plane norms
@@ -174,8 +193,11 @@ class LaserMapping {
     struct DelayedScan { double begin, end; CloudPtr points; };
     std::deque<DelayedScan> delayed_scans_;
     TimedPose prior_scan_start_;
+    CloudPtr delayed_support_;
+    double support_time_ = -1;
+    size_t support_scans_ = 0;
     bool late_history_ = false;
-    std::vector<std::pair<Keyframe::Ptr, CloudPtr>> recovered_map_;
+    std::vector<std::pair<Keyframe::Ptr, Keyframe::Ptr>> recovered_map_;
     void CheckDelayedScans(const NavState &previous);
     // Preserve original graph nodes. Select extra real scans only for map/index export.
     bool near_field_ = false;
@@ -186,6 +208,10 @@ class LaserMapping {
     std::vector<std::vector<Keyframe::Ptr>> upper_scans_;
     std::vector<Vec3d> export_tilt_;
     void SelectDetailScans(const Keyframe::Ptr &next);
+    int configured_stride_ = 1, load_level_ = 0;
+    sampling::StartupSupport startup_;
+    bool probe_walls_ = false, tracking_valid_ = false;
+    sampling::WallTracker walls_;
     bool adaptive_input_ = false;
     double last_sync_end_ = 0.;
     double last_point_clock_end_ = 0.0;
@@ -212,11 +238,16 @@ class LaserMapping {
     int publish_count_ = 0;
     bool flg_first_scan_ = true;
     bool flg_EKF_inited_ = false;
+    bool sustained_coast_ = false;
+    double lidar_recovery_until_ = 0.;
+    double sparse_returns_until_ = 0.;
+    unsigned char coast_streak_ = 0;  // debounce intermittent lidar returns
     double lidar_mean_scantime_ = 0.0;
     int scan_num_ = 0;
     int effect_feat_num_ = 0, frame_num_ = 0;
 
     double last_lidar_time_ = 0;
+    sampling::OutageDetector outages_;
 
     ///////////////////////// EKF inputs and output ///////////////////////////////////////////////////////
     MeasureGroup measures_;  // sync IMU and lidar scan

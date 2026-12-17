@@ -3,17 +3,23 @@
 //
 
 #include "core/maps/tiled_map.h"
+#include "utils/pointcloud_utils.h"
+#include "core/lio/compact_pcd.h"
 #include "io/file_io.h"
 
 #include <stdexcept>
+#include <limits>
 #include <cstdlib>
 #include <chrono>
 #include <pcl/io/pcd_io.h>
+#ifndef LF_NO_OPENCV
 #include <opencv2/opencv.hpp>
+#endif
 
 namespace lightning {
 
-bool TiledMap::ConvertFromFullPCD(CloudPtr map, const SE3& start_pose, const std::string& map_path) {
+bool TiledMap::ConvertFromFullPCD(CloudPtr map, const SE3& start_pose, const std::string& map_path,
+                                  bool export_only) {
     origin_.setZero();
     assert(map != nullptr && !map->empty());
 
@@ -21,6 +27,28 @@ bool TiledMap::ConvertFromFullPCD(CloudPtr map, const SE3& start_pose, const std
     func_points_.emplace_back(FunctionalPoint("start", start_pose));
 
     chunk_id_ = 0;
+
+    // One-shot export never queries the chunks after writing. Preserve first-seen
+    // IDs and point order without holding an aligned PCL vector in every tile.
+    if (export_only && static_chunks_.empty() &&
+        map->size() <= std::numeric_limits<pcl::index_t>::max()) {
+        TileRows rows;
+        for (size_t i = 0; i < map->size(); ++i) {
+            const Vec2i grid = Pos2Grid(math::ToEigen<float, 2, PointType>(map->points[i]));
+            auto it = static_chunks_.find(grid);
+            if (it == static_chunks_.end()) {
+                auto chunk = std::make_shared<MapChunk>();
+                chunk->grid_ = grid;
+                chunk->id_ = chunk_id_++;
+                it = static_chunks_.emplace(grid, chunk).first;
+                rows.emplace_back(new pcl::Indices);
+            }
+            rows[it->second->id_]->push_back(static_cast<pcl::index_t>(i));
+        }
+        WriteStatic(map, &rows);
+        static_chunks_.clear();
+        return true;
+    }
 
     for (const auto& pt : map->points) {
         Vec2i grid = Pos2Grid(math::ToEigen<float, 2, PointType>(pt));
@@ -41,43 +69,52 @@ bool TiledMap::ConvertFromFullPCD(CloudPtr map, const SE3& start_pose, const std
     return true;
 }
 
-void TiledMap::SaveToBin(bool only_dynamic) {
+void TiledMap::WriteStatic(CloudPtr source, const TileRows* rows) {
     LOG(INFO) << "map is saved to " << options_.map_path_ << ", sz: " << static_chunks_.size();
+    /// 原点+索引
+    std::ofstream fout(options_.map_path_ + "/index.txt");
+    fout.exceptions(std::ios::failbit | std::ios::badbit);
+    fout << std::setprecision(18) << origin_[0] << " " << origin_[1] << " " << origin_[2] << std::endl;
 
+    BackgroundBudget budget;
+    for (auto& cp : static_chunks_) {
+        budget.Checkpoint();
+        auto cloud = cp.second->cloud_;
+        if (!source && cloud->empty()) {
+            continue;
+        }
+
+        std::string filename = options_.map_path_ + "/" + std::to_string(cp.second->id_) + ".pcd";
+        const auto tile = source
+            ? VoxelGridSubset(source, options_.voxel_size_in_chunk_, rows->at(cp.second->id_))
+            : math::VoxelGrid(cloud, options_.voxel_size_in_chunk_);
+        // Static centroids have no acquisition time. PCL leaves this custom
+        // field unspecified, so match the sparse voxel implementation.
+        for (auto& point : *tile) point.timestamp = 0.;
+        if (source) cloud.reset();
+        if (!structure::SaveCompactPCD(filename, *tile)) {
+            throw std::runtime_error("Failed to write static map tile " + filename);
+        }
+        // Keep a moved or renamed map self-contained. Readers resolve IDs relative to index.txt.
+        fout << cp.second->id_ << " " << cp.first[0] << " " << cp.first[1] << " " << cp.second->id_
+             << ".pcd" << std::endl;
+    }
+
+    /// functional points
+    fout << "# functional points" << std::endl;
+    for (const auto& fp : func_points_) {
+        auto t = fp.pose_.translation();
+        auto q = fp.pose_.unit_quaternion();
+        fout << fp.name_ << " " << t[0] << " " << t[1] << " " << t[2] << " " << q.x() << " " << q.y() << " "
+             << q.z() << " " << q.w() << std::endl;
+    }
+
+    fout.close();
+}
+
+void TiledMap::SaveToBin(bool only_dynamic) {
     if (!only_dynamic) {
-        /// 原点+索引
-        std::ofstream fout(options_.map_path_ + "/index.txt");
-        fout.exceptions(std::ios::failbit | std::ios::badbit);
-        fout << std::setprecision(18) << origin_[0] << " " << origin_[1] << " " << origin_[2] << std::endl;
-
-        for (auto& cp : static_chunks_) {
-            if (cp.second->cloud_->empty()) {
-                continue;
-            }
-
-            std::string filename = options_.map_path_ + "/" + std::to_string(cp.second->id_) + ".pcd";
-            const auto tile = math::VoxelGrid(cp.second->cloud_, options_.voxel_size_in_chunk_);
-            // Static centroids have no acquisition time. PCL leaves this custom
-            // field unspecified, so match the sparse voxel implementation.
-            for (auto& point : *tile) point.timestamp = 0.;
-            if (pcl::io::savePCDFileBinaryCompressed(filename, *tile) < 0) {
-                throw std::runtime_error("Failed to write static map tile " + filename);
-            }
-            // Keep a moved or renamed map self-contained. Readers resolve IDs relative to index.txt.
-            fout << cp.second->id_ << " " << cp.first[0] << " " << cp.first[1] << " " << cp.second->id_
-                 << ".pcd" << std::endl;
-        }
-
-        /// functional points
-        fout << "# functional points" << std::endl;
-        for (const auto& fp : func_points_) {
-            auto t = fp.pose_.translation();
-            auto q = fp.pose_.unit_quaternion();
-            fout << fp.name_ << " " << t[0] << " " << t[1] << " " << t[2] << " " << q.x() << " " << q.y() << " "
-                 << q.z() << " " << q.w() << std::endl;
-        }
-
-        fout.close();
+        WriteStatic();
         return;
     }
 
@@ -161,6 +198,7 @@ bool TiledMap::LoadMapIndex() {
                 ck->Unload();
             } else {
                 ck->LoadCloud();
+                if (static_xyz_) ck->PackXYZ();
             }
             static_chunks_.emplace(grid, ck);
             id_to_grid_.emplace(id, grid);
@@ -227,7 +265,7 @@ bool TiledMap::LoadMapIndex() {
         if (iter == dynamic_polygon_.end()) {
             dynamic_polygon_.emplace(id, DynamicPolygon{id, pos});
         } else {
-            iter->second.polygon_.emplace_back(cv::Point2f(pos[0], pos[1]));
+            iter->second.polygon_.emplace_back(pos[0], pos[1]);
         }
     }
     LOG(INFO) << "dynamic polygons: " << dynamic_polygon_.size();
@@ -326,7 +364,7 @@ void TiledMap::LoadOnPose(const SE3& pose) {
             if (loaded_chunks_.find(cp.first) == loaded_chunks_.end()) {
                 /// 载入静态地图
                 map_updated_ = true;
-                if (cp.second->cloud_ == nullptr) {
+                if (!cp.second->cloud_ && !(static_xyz_ && cp.second->loaded_)) {
                     if (next_cloud_.valid() && next_id_ == cp.second->id_) {
                         try {
                             cp.second->cloud_ = next_cloud_.get();
@@ -338,6 +376,7 @@ void TiledMap::LoadOnPose(const SE3& pose) {
                     }
                     // Required tiles are never silently omitted on I/O failure.
                     if (!cp.second->cloud_) cp.second->LoadCloud();
+                    if (static_xyz_) cp.second->PackXYZ();
                 }
 
                 loaded_chunks_.emplace(cp.first);
@@ -411,7 +450,7 @@ void TiledMap::LoadOnPose(const SE3& pose) {
         const Vec2i step = last_load_grid_set_ ? Vec2i(this_grid - last_load_grid_) : Vec2i::Zero().eval();
         for (const auto& cp : static_chunks_) {
             const Vec2i delta = cp.first - this_grid;
-            if (cp.second->cloud_ || delta.cwiseAbs().sum() != options_.load_map_size_ + 1) continue;
+            if (cp.second->cloud_ || (static_xyz_ && cp.second->loaded_) || delta.cwiseAbs().sum() != options_.load_map_size_ + 1) continue;
             const int score = delta.dot(step);
             if (score > best || (score == best && cp.second->id_ < candidate)) {
                 best = score;
@@ -440,12 +479,27 @@ void TiledMap::LoadOnPose(const SE3& pose) {
     last_load_grid_set_ = true;
 }
 
+std::vector<float> TiledMap::TrackingPoints() {
+    UL lock(static_data_mutex_);
+    std::vector<float> result;
+    size_t count = 0;
+    for (const auto& key : loaded_chunks_) count += static_chunks_.at(key)->xyz_.size();
+    result.reserve(3 * count);
+    for (const auto& key : loaded_chunks_) {
+        for (const auto& p : static_chunks_.at(key)->xyz_) {
+            if (!p.allFinite()) continue;
+            result.insert(result.end(), p.data(), p.data() + 3);
+        }
+    }
+    return result;
+}
+
 TiledMap::Snapshot TiledMap::ActiveTiles() {
     UL lock(static_data_mutex_);
     Snapshot result;
     for (const auto& key : loaded_chunks_) {
         const auto& tile = static_chunks_.at(key);
-        result.push_back({tile->id_, tile->filename_, tile->cloud_});
+        result.push_back({tile->id_, tile->filename_, tile->Original()});
     }
     return result;
 }
@@ -478,7 +532,7 @@ TiledMap::Snapshot TiledMap::PredictTiles(const Vec3d& position) {
     Snapshot result;
     for (const auto& key : next) {
         const auto& tile = static_chunks_.at(key);
-        result.push_back({tile->id_, tile->filename_, tile->cloud_});
+        result.push_back({tile->id_, tile->filename_, tile->Original()});
     }
     return result;
 }
@@ -490,7 +544,7 @@ CloudPtr TiledMap::GetAllMap() {
     {
         UL lock(static_data_mutex_);
         for (auto& idx : loaded_chunks_) {
-            *cloud += *static_chunks_[idx]->cloud_;
+            *cloud += *static_chunks_[idx]->Original();
         }
     }
 
@@ -514,7 +568,7 @@ std::map<int, CloudPtr> TiledMap::GetStaticCloud() {
     UL lock(static_data_mutex_);
     for (auto& idx : loaded_chunks_) {
         CloudPtr c(new PointCloudType);
-        *c += *static_chunks_[idx]->cloud_;
+        *c += *static_chunks_[idx]->Original();
         cloud.emplace(static_chunks_[idx]->id_, c);
     }
 
@@ -720,7 +774,11 @@ int TiledMap::FallsInDynamicArea(const Vec3f& pt) {
     }
 
     for (auto& pp : dynamic_polygon_) {
+#ifdef LF_NO_OPENCV
+        if (deploy::Inside(pp.second.polygon_, deploy::Vertex(pt[0], pt[1]))) {
+#else
         if (cv::pointPolygonTest(pp.second.polygon_, cv::Point2f(pt[0], pt[1]), false) > 0) {
+#endif
             return pp.first;
         }
     }

@@ -30,16 +30,27 @@ export ROS_DOMAIN_ID=$((10#$4)) ROS_LOCALHOST_ONLY=1 ROS2CLI_NO_DAEMON=1
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp FASTRTPS_DEFAULT_PROFILES_FILE="$root/config/fastdds.xml"
 export PYTHONPATH="$root/scripts:${PYTHONPATH:-}"
 for key in ${!LF_EXPERIMENT_@}; do unset "$key"; done
+rate=${5-1}
+# Configure both ends together. Never request reliable delivery from live drivers.
+default_qos=best_effort
+if [[ $rate == 2 ]]; then default_qos=reliable; fi
+reliability=${LIBRARYF_REPLAY_QOS:-$default_qos}
+ack=()
+case $reliability in
+  reliable) ack=(--wait-for-all-acked 3000);;
+  best_effort) ;;
+  *) echo "LIBRARYF_REPLAY_QOS must be reliable or best_effort" >&2; exit 2;;
+esac
 mkdir -- "$2"
 cd -- "$2"
-rate=${5-1}
+printf '%s\n' "$reliability" > reliability.txt
 printf '%s\n' "$rate" > rate.txt
 out=$PWD
 mkdir slam loc
 extra=()
 if [[ $3 == 10 ]]; then extra=(--config "$root/config/m20_pro.yaml"); fi
 python3 "$root/scripts/onboard.py" --settings "$out/test.json" configure m20 --domain "$ROS_DOMAIN_ID" --libraryf "${extra[@]}"
-python3 - "$bag/metadata.yaml" <<'PY'
+python3 - "$bag/metadata.yaml" "$reliability" <<'PY'
 import sys, yaml
 from pathlib import Path
 import rclpy
@@ -50,7 +61,7 @@ counts = [int(msgs[t]["message_count"]) for t in topics]
 if min(counts) < 1:
     sys.exit("Empty sensor stream")
 Path('counts.txt').write_text('%d %d\n' % tuple(counts))
-qos = {t:dict(reliability='best_effort',history='keep_last',depth=d) for t,d in zip(topics,[16,1000])}
+qos = {t:dict(reliability=sys.argv[2],history='keep_last',depth=d) for t,d in zip(topics,[16,1000])}
 Path('qos.yaml').write_text(yaml.safe_dump(qos))
 rclpy.init(args=[])
 n = rclpy.create_node('libraryf_check_domain')
@@ -66,9 +77,20 @@ finally:
 PY
 read -r lidar imu < counts.txt
 affinity=()
+helpers=()
 if [[ -n ${LIBRARYF_APP_CPUS:-} ]]; then
   taskset -c "$LIBRARYF_APP_CPUS" true
   affinity=(taskset -c "$LIBRARYF_APP_CPUS")
+  # Keep the player and observer off the constrained application cores
+  # whenever the caller has spare CPUs. Never widen the helper cpuset.
+  spare=$(python3 - "$LIBRARYF_APP_CPUS" <<'PY'
+import os, subprocess, sys
+assigned = subprocess.check_output(["taskset", "-c", sys.argv[1], sys.executable, "-c",
+                                    "import os; print(*os.sched_getaffinity(0))"])
+print(",".join(map(str, sorted(os.sched_getaffinity(0) - set(map(int, assigned.split()))))))
+PY
+)
+  if [[ -n $spare ]]; then helpers=(taskset -c "$spare"); fi
 fi
 app=
 player=
@@ -129,8 +151,19 @@ PY
     args=(--global_init --map_path "$map" --trajectory "$PWD/traj.tum" -- --ros-args
           -r /tf:=/lightning/tf -r /initialpose:=/lightning/initialpose)
     audit=(--trajectory traj.tum --outputs outputs.csv)
-    python3 "$root/scripts/libraryf_observe.py" outputs.csv observer.stop > observer.log 2>&1 &
+    "${helpers[@]}" python3 "$root/scripts/libraryf_observe.py" outputs.csv observer.stop > observer.log 2>&1 &
     watcher=$!
+  fi
+  # Keep the live preset intact for the next stage's configuration checks.
+  sensor_config=$config
+  if [[ $reliability == reliable ]]; then
+    python3 - "$config" "$reliability" <<'PY'
+import sys
+from pathlib import Path
+from libraryf_runtime import replay_config
+Path("replay.yaml").write_text(replay_config(Path(sys.argv[1]).read_text(), sys.argv[2]))
+PY
+    sensor_config=$PWD/replay.yaml
   fi
   mkdir log
   python3 - "$mode" > env.sh <<'PY'
@@ -142,7 +175,8 @@ plan = json.loads(Path("map-plan.json").read_text()) if sys.argv[1] == "localize
 for key,value in options(sys.argv[1],Path.cwd(),os.getenv("LIBRARYF_APP_CPUS"),plan).items():
     print('export',key+'='+shlex.quote(value))
 PY
-  (source env.sh; export LF_EXPERIMENT_REPLAY_MATCH=1; exec "${affinity[@]}" "$root/bin/$binary" --config "$config" --rviz --console=plain "${args[@]}") > console.log 2>&1 &
+  if [[ $mode == slam && ${LIBRARYF_FINAL_SAVE:-0} == 1 ]]; then args+=(--final_save); fi
+  (source env.sh; export LF_EXPERIMENT_REPLAY_MATCH=1; exec "${affinity[@]}" "$root/bin/$binary" --config "$sensor_config" --rviz --console=plain "${args[@]}") > console.log 2>&1 &
   app=$!
   for i in {1..60}; do
     kill -0 "$app"
@@ -152,10 +186,20 @@ PY
   grep -q 'Hz (wall): LiDAR 0.0' console.log
   if [[ -n $watcher ]]; then kill -0 "$watcher"; fi
   grep Cpus_allowed_list "/proc/$app/status" > affinity.txt
-  ros2 bag play "$bag" --start-paused --rate "$rate" --read-ahead-queue-size 2500 \
-    --topics /LIDAR/POINTS /IMU --qos-profile-overrides-path "$out/qos.yaml" > playback.log 2>&1 &
+  if [[ $reliability == best_effort && -x $root/bin/libraryf_player && ${LIBRARYF_PLAYER:-auto} != cli ]]; then
+    echo rosbag2_transport_grace > player-mode.txt
+    "${helpers[@]}" "$root/bin/libraryf_player" "$bag" "$rate" > playback.log 2>&1 &
+  else
+    echo ros2_cli > player-mode.txt
+    "${helpers[@]}" ros2 bag play "$bag" --start-paused --rate "$rate" --read-ahead-queue-size 2500 \
+      "${ack[@]}" --topics /LIDAR/POINTS /IMU --qos-profile-overrides-path "$out/qos.yaml" > playback.log 2>&1 &
+  fi
   player=$!
-  python3 "$root/scripts/libraryf_ready.py" "$mode"
+  "${helpers[@]}" python3 "$root/scripts/libraryf_ready.py" "$mode"
+  # Wait until taskset has exec'd the player. A short bag may be finished.
+  if ! grep Cpus_allowed_list "/proc/$player/status" > player-affinity.txt 2>/dev/null; then
+    echo unavailable > player-affinity.txt
+  fi
   wait "$player"
   player=
   n=$(( $(wc -l <console.log) + 1 ))
@@ -185,7 +229,7 @@ PY
   fi
   rc=0
   python3 "$root/scripts/libraryf_audit.py" console.log --map "$map" --expected "$lidar" "$imu" \
-    --global-init "${audit[@]}" > audit.json || rc=$?
+    --global-init --source-bag "$bag" "${audit[@]}" > audit.json || rc=$?
   cat audit.json
   case $rc in 0) ;; 2) result=2 ;; *) exit 1 ;; esac
 done

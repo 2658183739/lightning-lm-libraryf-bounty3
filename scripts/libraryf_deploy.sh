@@ -17,9 +17,22 @@ case "$mode" in
   --help|-h) usage; exit 0 ;;
   *) usage; exit 2 ;;
 esac
-cd "$(dirname "$0")/.."
+# Canonicalize the checkout too: the ROS prefix is a physical path.
+cd -P -- "$(dirname "$0")/.."
+# Isolate OpenCV's optional preview dependency from the onboard runtime.
+export LF_NO_OPENCV=${LF_NO_OPENCV:-ON}
+export LIBRARYF_STRICT_TBB=${LIBRARYF_STRICT_TBB:-1}
+probe_target() (
+  set -e
+  local tmp
+  tmp=$(mktemp -d ./.lf-abi.XXXXXXXX)
+  trap 'rm -f -- "$tmp/probe"; rmdir -- "$tmp"' EXIT
+  "${CXX:-c++}" -std=c++17 -O2 -Isrc scripts/libraryf_target.cc -ltbb -pthread -o "$tmp/probe"
+  LD_BIND_NOW=1 timeout -k 2 20 "$tmp/probe"
+)
 stage=environment
 trap 'echo "FAILED during $stage (line $LINENO). Inspect the preceding diagnostic." >&2' ERR
+python3 scripts/libraryf_elf.py --host-only
 case "${ROS_DISTRO:-}" in
   humble|jazzy|foxy) ;;
   *) echo "Source a matching /opt/ros/<distro>/setup.bash in a fresh terminal first." >&2; exit 1 ;;
@@ -35,12 +48,19 @@ fi
 if [[ $mode == --check || $mode == --build || $mode == --prepare ]]; then
   stage=dependencies
   bash scripts/build_robot.sh --check
+  stage=tbb-probe
+  probe_target
   [[ $mode != --check ]] || exit 0
   stage=build
   bash scripts/build_robot.sh
 fi
+stage=architecture
+python3 scripts/libraryf_elf.py
 stage=overlay
 source scripts/setup.bash
+stage=target-runtime
+probe_target
+stage=overlay
 prefix=$(ros2 pkg prefix lightning)
 [[ $(realpath "$prefix") == "$PWD/install/lightning" ]]
 stage=runtime
@@ -56,16 +76,34 @@ if [[ -f $built ]] && command -v readelf >/dev/null; then
     exit 1
   fi
 fi
-for file in bin/run_slam_online bin/run_loc_online; do
+for file in bin/run_{slam,loc}_{online,offline}; do
+  stage=runtime
   [[ -x $file ]]
-  linked=$(ldd "$file")
+  linked=$(LC_ALL=C timeout -k 2 15 ldd "$file")
+  python3 scripts/libraryf_elf.py --runtime "$file" <<< "$linked"
   if grep -F 'not found' <<< "$linked"; then echo "Missing runtime library for $file" >&2; exit 1; fi
-  if ! grep -Fq "liblightning.libs.so => $expected (" <<< "$linked"; then
+  loaded=$(sed -n 's/^[[:space:]]*liblightning\.libs\.so => \(.*\) (0x[[:xdigit:]]*)$/\1/p' <<< "$linked")
+  if [[ ! -f "$loaded" || ! "$loaded" -ef "$expected" ]]; then
     echo "Unexpected Lightning library for $file. Check the installed workspace and LD_LIBRARY_PATH." >&2
     exit 1
   fi
+  # Resolve lazy symbols now and stop in gflags before ROS or sensor setup.
+  stage=loader
+  case "$file" in
+    *offline) flag=input_bag ;;
+    *loc_online) flag=global_init ;;
+    *) flag=final_save ;;
+  esac
+  rc=0
+  usage_text=$(LD_BIND_NOW=1 timeout -k 2 15 "$file" --help 2>&1) || rc=$?
+  if (( rc > 1 )) || [[ $usage_text != *" -config ("* || $usage_text != *" -$flag ("* ]]; then
+    echo "Loader check failed for $file (exit $rc)" >&2
+    tail -12 <<< "$usage_text" >&2
+    exit 1
+  fi
+  echo "Loader OK: $file"
 done
-echo "OK: local ROS prefix, Python interfaces and both online executables."
+echo "OK: local ROS prefix, Python interfaces and all four online/offline nodes."
 if [[ $mode == --prepare ]]; then
   stage=profile
   python3 scripts/onboard.py --settings "$settings" configure m20 --libraryf --domain "$2"

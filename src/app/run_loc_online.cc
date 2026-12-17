@@ -1,4 +1,5 @@
 #include <gflags/gflags.h>
+#include <cstdlib>
 #include <glog/logging.h>
 #include <tbb/global_control.h>
 #include "io/yaml_io.h"
@@ -20,7 +21,9 @@ int main(int argc, char** argv) {
     std::unique_ptr<lightning::console::Session> terminal;
     try {
         terminal = std::make_unique<lightning::console::Session>("Localization", true);
-        tbb::global_control parallelism(tbb::global_control::max_allowed_parallelism, 4);
+        // Leave headroom for DDS, IMU propagation and the OpenMP match worker.
+        const int workers = std::getenv("LF_EXPERIMENT_LOAD_BUDGET") ? 2 : 4;
+        tbb::global_control parallelism(tbb::global_control::max_allowed_parallelism, workers);
         rclcpp::init(argc, argv);
         lightning::YAML_IO yaml(FLAGS_config);
         lightning::LocSystem::Options options;

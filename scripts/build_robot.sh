@@ -89,7 +89,8 @@ done
 # need more compiler memory. This is a startup estimate, not a system memory limit.
 compiler_mib=2816
 [[ ${CMAKE_BUILD_TYPE:-Release} == Release ]] || compiler_mib=4608
-available_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+# Host MemAvailable can include memory denied to a container on the robot.
+available_kib=$(PYTHONPATH="$repo_dir/scripts" /usr/bin/python3 -c 'from libraryf_runtime import memory_headroom; print(memory_headroom() // 1024)')
 memory_jobs=$(( (available_kib - 2 * 1024 * 1024) / (compiler_mib * 1024) ))
 limit=${#cores[@]}
 (( limit <= memory_jobs )) || limit=$memory_jobs

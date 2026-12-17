@@ -7,6 +7,8 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <mutex>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -40,13 +42,15 @@ class Timer {
         auto t2 = std::chrono::steady_clock::now();
         auto time_used = std::chrono::duration_cast<std::chrono::duration<double>>(t2 - t1).count() * 1000;
 
-        if (records_.find(func_name) != records_.end()) {
-            records_[func_name].time_usage_in_ms_.emplace_back(time_used);
-            while (records_[func_name].time_usage_in_ms_.size() > 2000) {
-                records_[func_name].time_usage_in_ms_.pop_front();
+        {
+            // Never hold this lock around user code, logging or file I/O.
+            std::lock_guard<std::mutex> lock(records_mutex_);
+            auto [it, inserted] = records_.try_emplace(func_name, func_name, time_used);
+            if (!inserted) {
+                auto& times = it->second.time_usage_in_ms_;
+                times.push_back(time_used);
+                if (times.size() > 2000) times.pop_front();
             }
-        } else {
-            records_.insert({func_name, TimerRecord(func_name, time_used)});
         }
 
         if (print) {
@@ -64,9 +68,17 @@ class Timer {
     static double GetMeanTime(const std::string& func_name);
 
     /// 清理记录
-    static void Clear() { records_.clear(); }
+    static void Clear() {
+        std::lock_guard<std::mutex> lock(records_mutex_);
+        records_.clear();
+    }
 
    private:
+    static std::mutex records_mutex_;
+    static std::map<std::string, TimerRecord> Snapshot() {
+        std::lock_guard<std::mutex> lock(records_mutex_);
+        return records_;
+    }
     static std::map<std::string, TimerRecord> records_;
 };
 }  // namespace lightning

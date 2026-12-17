@@ -5,7 +5,11 @@
 #ifndef LIGHNING_TILED_MAP_H
 #define LIGHNING_TILED_MAP_H
 
+#ifdef LF_NO_OPENCV
+#include "utils/deploy_grid.h"
+#else
 #include <opencv2/core/core.hpp>
+#endif
 #include <set>
 #include <future>
 #include <map>
@@ -13,6 +17,7 @@
 
 #include "common/functional_points.h"
 #include "common/point_def.h"
+#include <pcl/pcl_base.h>
 #include "common/std_types.h"
 #include "core/lightning_math.hpp"
 #include "core/maps/tiled_map_chunk.h"
@@ -68,10 +73,15 @@ class TiledMap {
 
     /// 动态区域的多边形
     struct DynamicPolygon {
+#ifdef LF_NO_OPENCV
+        using Point = deploy::Vertex;
+#else
+        using Point = cv::Point2f;
+#endif
         DynamicPolygon() {}
-        DynamicPolygon(int id, const Vec2d& pt) : id_(id) { polygon_.emplace_back(cv::Point2f(pt[0], pt[1])); }
+        DynamicPolygon(int id, const Vec2d& pt) : id_(id) { polygon_.emplace_back(pt[0], pt[1]); }
         int id_ = 0;
-        std::vector<cv::Point2f> polygon_;
+        std::vector<Point> polygon_;
     };
 
     enum class NearbyType {
@@ -133,7 +143,8 @@ class TiledMap {
      * @param start_pose    地图起点
      * @return
      */
-    bool ConvertFromFullPCD(CloudPtr map, const SE3& start_pose, const std::string& map_path = "./data/maps/");
+    bool ConvertFromFullPCD(CloudPtr map, const SE3& start_pose, const std::string& map_path = "./data/maps/",
+                            bool export_only = false);
 
     /// 载入地图索引文件
     bool LoadMapIndex();
@@ -164,6 +175,9 @@ class TiledMap {
     };
     using Snapshot = std::vector<TileView>;
     Snapshot ActiveTiles();
+    void UseStaticXYZ() { static_xyz_ = true; }
+    bool HasStaticXYZ() const { return static_xyz_; }
+    std::vector<float> TrackingPoints();
     Snapshot PredictTiles(const Vec3d& position);
 
     /**
@@ -186,6 +200,8 @@ class TiledMap {
     /// 获取所有功能点
     std::vector<FunctionalPoint> GetAllFP() const { return func_points_; }
 
+    // Count all indexed static chunks, including unloaded ones.
+    size_t IndexedChunks() const { return id_to_grid_.size(); }
     int NumActiveChunks() const { return loaded_chunks_.size(); }
 
     bool MapUpdated() const { return map_updated_; }
@@ -225,10 +241,11 @@ class TiledMap {
         {
             UL lock(static_data_mutex_);
             for (auto& idx : loaded_chunks_) {
-                if (!static_chunks_[idx]->cloud_->empty()) {
-                    has_cloud = true;
-                }
-                ndt->AddTarget(static_chunks_[idx]->cloud_);
+                // NDT folds each tile into its moments synchronously. Expand
+                // at most one additional source at a time in the packed path.
+                const auto cloud = static_chunks_[idx]->Geometry();
+                if (!cloud->empty()) has_cloud = true;
+                ndt->AddTarget(cloud);
             }
         }
 
@@ -263,6 +280,10 @@ class TiledMap {
     int FallsInDynamicArea(const Vec3f& pt);
 
    private:
+    // Output-only serialization can gather one tile at a time from the final cloud.
+    using TileRows = std::vector<pcl::IndicesPtr>;
+    void WriteStatic(CloudPtr source = nullptr, const TileRows* rows = nullptr);
+
     /// 注意这里有个边长
     inline Vec2i Pos2Grid(const Vec2f& pt) const {
         Vec2d p = ((pt.cast<double>() * options_.inv_chunk_size_) + Vec2d(0.5, 0.5));
@@ -281,6 +302,7 @@ class TiledMap {
     // temporary tile, never the map or any of its locks.
     std::future<CloudPtr> next_cloud_;
     int next_id_ = -1;
+    bool static_xyz_ = false;
     bool prefetch_ = false;
     std::mutex static_data_mutex_;   // 静态数据锁
     std::mutex dynamic_data_mutex_;  // 动态数据锁

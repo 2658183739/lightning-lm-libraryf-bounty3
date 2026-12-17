@@ -1,0 +1,19 @@
+aarch64-linux-gnu-g++ (Ubuntu 11.4.0-1ubuntu1~22.04.4) 11.4.0
+  Machine:                           AArch64
+QEMU preview budget passed
+Wed Dec 16 10:38:03 2026 core/lio/laser_mapping.cc
+laser_mapping.o: ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), not stripped
+Wed Dec 16 10:39:08 2026 core/loop_closing/loop_closing.cc
+loop_closing.o: ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), not stripped
+Wed Dec 16 10:40:55 2026 core/system/slam.cc
+slam.o: ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), not stripped
+Wed Dec 16 10:41:43 2026 core/localization/lidar_loc/lidar_loc.cc
+lidar_loc.o: ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), not stripped
+Wed Dec 16 10:42:57 2026 app/run_slam_online.cc
+run_slam_online.o: ELF 64-bit LSB relocatable, ARM aarch64, version 1 (SYSV), not stripped
+Wed Dec 16 10:43:09 2026 app/run_loc_online.cc
+run_loc_online.o: ELF 64-bit LSB relocatable, ARM aarch64, version 1 (SYSV), not stripped
+Wed Dec 16 10:43:23 2026 app/run_slam_offline.cc
+run_slam_offline.o: ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), not stripped
+Wed Dec 16 10:43:40 2026 core/loop_closing/verified_revisits.cc
+verified_revisits.o: ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), not stripped

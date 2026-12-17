@@ -17,3 +17,11 @@ add_executable(run_rviz run_rviz.cc)
 ament_target_dependencies(run_rviz rviz_common rclcpp)
 target_link_libraries(run_rviz Qt5::Widgets)
 install(TARGETS run_rviz DESTINATION lib/${PROJECT_NAME})
+
+# Optional workstation-only playback helper. The robot does not require it.
+find_package(rosbag2_transport QUIET)
+if(rosbag2_transport_FOUND)
+    add_executable(libraryf_player libraryf_player.cc)
+    ament_target_dependencies(libraryf_player rclcpp rosbag2_transport)
+    install(TARGETS libraryf_player DESTINATION lib/${PROJECT_NAME})
+endif()

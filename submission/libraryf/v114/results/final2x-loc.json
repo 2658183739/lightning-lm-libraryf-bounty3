@@ -1,0 +1,74 @@
+{
+  "lidar": 452,
+  "imu": 8301,
+  "updates": 389,
+  "warnings": 29,
+  "errors": 10,
+  "mode": "localize",
+  "accepted": 205,
+  "attempts": 205,
+  "details": {
+    "first_init_log_s": 0.8328,
+    "tile_hits": 0,
+    "prepared_targets": 0,
+    "peak_messages": null,
+    "peak_bytes": null,
+    "buffered": 51,
+    "checked": 51,
+    "supported_scans": 51,
+    "unbracketed": 0,
+    "history_checked": 0,
+    "history_supported": 0,
+    "first_cloud_s": 1719154017.9,
+    "rejected": 0,
+    "ndt_rejections": 23,
+    "overflow_events": 9,
+    "queue_drops_logged": 187,
+    "imu_bridges": 6,
+    "dr_events": 0,
+    "jumps": 0,
+    "error_lines": 10
+  },
+  "tiles": 1,
+  "trajectory": {
+    "rows": 205,
+    "first_stamp_s": 1719154019.403089,
+    "max_gap_s": 0.3032209873199463,
+    "max_step_m": 0.39471878865312754,
+    "max_quat_norm_error": 2.220446049250313e-16
+  },
+  "first_fix_sensor_s": 1.5031,
+  "transport": {
+    "pose": 7848,
+    "tf": 7848,
+    "paired": 7848,
+    "bad": 0,
+    "max_norm_error": 2.220446049250313e-16,
+    "max_stamp_gap_s": 0.21996736600000003,
+    "max_wall_gap_s": 0.21761121100000003,
+    "stream_max_wall_gap_s": {
+      "pose": 0.21732271,
+      "tf": 0.21761121100000003
+    },
+    "gaps_over_100_250_500_ms": {
+      "pose": [
+        45,
+        0,
+        0
+      ],
+      "tf": [
+        45,
+        0,
+        0
+      ]
+    },
+    "clean": true
+  },
+  "failures": [
+    "runtime error or queue loss"
+  ],
+  "review": [
+    "review timing, matching and fallback warnings in details.*"
+  ],
+  "status": "FAIL"
+}

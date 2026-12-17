@@ -1,0 +1,3 @@
+OK: library and online executables have x86_64 ELF headers.
+OK: local ROS prefix, Python interfaces and both online executables.
+Detected cross-architecture mismatch on actual ARM test executable

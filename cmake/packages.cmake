@@ -17,7 +17,14 @@ find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
-find_package(OpenCV REQUIRED)
+option(LF_NO_OPENCV "Build onboard without the OpenCV preview or its runtime dependencies" OFF)
+if(LF_NO_OPENCV)
+    add_compile_definitions(LF_NO_OPENCV=1)
+    set(OpenCV_INCLUDE_DIRS "")
+    set(OpenCV_LIBS "")
+else()
+    find_package(OpenCV REQUIRED)
+endif()
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_msgs REQUIRED)
@@ -53,7 +60,6 @@ include_directories(
         ${OpenCV_INCLUDE_DIRS}
         ${PCL_INCLUDE_DIRS}
         ${EIGEN3_INCLUDE_DIRS}
-        ${OpenCV_INCLUDE_DIRS}
         ${Boost_INCLUDE_DIRS}
         ${GLOG_INCLUDE_DIRS}
         ${Pangolin_INCLUDE_DIRS}

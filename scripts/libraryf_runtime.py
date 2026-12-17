@@ -12,8 +12,8 @@ import yaml
 COMMON = """ADAPTIVE_INPUT BOUNDED_IMU_GAP COMPACT_DETAIL DETAIL_TILT FACADE_TRACKS LATE_HISTORY
 MOTION_DETAIL SHORT_OVERLAP SOURCE_HEADING TRACKING_SUPPORT TRACKING_TRUST UPRIGHT_WALL"""
 MODES = {
-    "slam": "ORDERED_LOOP_SEED LOCAL_NORMALS LOCAL_PLANES MEDIUM_PLANES PLANE_CONFIDENCE VERIFIED_REVISITS WALL_HEADING",
-    "localize": "MONOTONIC_POSE STARTUP_NDT TRACKING_CONTINUITY TRACKING_POINTS TURN_SHOCK",
+    "slam": "GAP_COAST PARALLEL_WALLS PACK_FRAMES ORDERED_LOOP_SEED LOCAL_NORMALS LOCAL_PLANES MEDIUM_PLANES PLANE_CONFIDENCE VERIFIED_REVISITS WALL_HEADING",
+    "localize": "LOAD_BUDGET MONOTONIC_POSE STARTUP_NDT TRACKING_CONTINUITY TRACKING_POINTS TURN_SHOCK",
 }
 
 
@@ -145,19 +145,19 @@ def check_map(path, global_init, resident=False, stats=None):
     return len(ids)
 
 
-def memory_headroom():
+def memory_headroom(meminfo=Path("/proc/meminfo"), cgroup=Path("/sys/fs/cgroup")):
     """Conservative Linux estimate. Unknown capacity disables automatic residency."""
     try:
-        line = next(v for v in Path("/proc/meminfo").read_text().splitlines()
+        line = next(v for v in meminfo.read_text().splitlines()
                     if v.startswith("MemAvailable:"))
         available = int(line.split()[1]) * 1024
         for limit, used in (("memory.max", "memory.current"),
                             ("memory/memory.limit_in_bytes", "memory/memory.usage_in_bytes")):
-            path = Path("/sys/fs/cgroup") / limit
+            path = cgroup / limit
             if path.is_file():
                 ceiling = path.read_text().strip()
                 if ceiling != "max":
-                    available = min(available, int(ceiling) - int((Path("/sys/fs/cgroup") / used).read_text()))
+                    available = min(available, int(ceiling) - int((cgroup / used).read_text()))
         return max(0, available)
     except (OSError, ValueError, IndexError, StopIteration):
         return 0
@@ -221,7 +221,16 @@ def options(mode, run, cpus=None, map_plan=None):
             and map_plan["available_bytes"] >= 3 * 1024**3 and workers == "2"
             and (cpus or len(os.sched_getaffinity(0)) >= 2)):
         flags["LF_EXPERIMENT_WARM_TARGET"] = "1"
-    return dict(flags, MALLOC_ARENA_MAX="2", MALLOC_TRIM_THRESHOLD_="131072",
+    # Avoid VM churn when mapping or sharing one CPU with the IMU publisher.
+    trim = "131072"
+    if mode == "slam":
+        flags["MALLOC_MMAP_THRESHOLD_"] = "2097152"
+        trim = "4194304"
+    elif workers == "1":
+        # Reuse tile-sized blocks between NDT targets on the single-core path.
+        flags["MALLOC_MMAP_THRESHOLD_"] = "4194304"
+        trim = "8388608"
+    return dict(flags, MALLOC_ARENA_MAX="2", MALLOC_TRIM_THRESHOLD_=trim,
                 OMP_NUM_THREADS=workers, OPENBLAS_NUM_THREADS="1")
 
 
@@ -250,3 +259,14 @@ def prepare(root, profile, observed, args):
     os.environ.update(settings)
     print("LibraryF launch record:", run, flush=True)
     return run
+
+
+def replay_config(config, policy):
+    """Override only the subscriber paired with our local rosbag publisher."""
+    if policy not in ("reliable", "best_effort"):
+        raise ValueError("Unknown replay QoS")
+    data = yaml.safe_load(config)
+    if data["common"]["sensor_qos"] != "best_effort":
+        raise ValueError("Expected the unmodified live sensor preset")
+    data["common"]["sensor_qos"] = policy
+    return yaml.safe_dump(data, sort_keys=False)

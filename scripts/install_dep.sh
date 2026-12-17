@@ -20,7 +20,7 @@ case "${ROS_DISTRO:-}" in
 esac
 packages=(
     cmake g++ ccache pkg-config unzip python3-colcon-common-extensions python3-wheel python3-yaml
-    libopencv-dev libpcl-dev pcl-tools libyaml-cpp-dev libepoxy-dev
+    libpcl-dev pcl-tools libyaml-cpp-dev libepoxy-dev
     libgflags-dev libgoogle-glog-dev libtbb-dev
     libgl1-mesa-dev libegl1-mesa-dev libglew-dev libeigen3-dev
     libx11-dev libwayland-dev libxkbcommon-dev wayland-protocols
@@ -29,6 +29,10 @@ packages=(
     ros-${ROS_DISTRO}-rosidl-default-generators ros-${ROS_DISTRO}-tf2-ros ros-${ROS_DISTRO}-message-filters
     ros-${ROS_DISTRO}-rviz2 ros-${ROS_DISTRO}-rviz-common qtbase5-dev ros-${ROS_DISTRO}-ros2launch xauth
 )
+case "${LF_NO_OPENCV:-OFF}" in
+    ON|1|TRUE) ;;
+    *) packages+=(libopencv-dev) ;;
+esac
 missing=()
 for package in "${packages[@]}"; do
     # Compiler caching is optional on the standard robot image. Online installs

@@ -1,4 +1,5 @@
 add_library(${PROJECT_NAME}.libs SHARED
+        common/keyframe.cc
         common/nav_state.cc
         common/constant.h
         common/options.cc
@@ -12,6 +13,7 @@ add_library(${PROJECT_NAME}.libs SHARED
         core/lio/laser_mapping.cc
         core/lio/pointcloud_preprocess.cc
         core/loop_closing/verified_revisits.cc
+        core/loop_closing/wide_revisit.cc
         core/loop_closing/loop_closing.cc
 
         core/g2p5/g2p5_map.cc
@@ -83,6 +85,16 @@ target_link_libraries(${PROJECT_NAME}.libs
         livox_interfaces2__rosidl_typesupport_cpp
         ${PROJECT_NAME}__rosidl_typesupport_cpp
 )
+
+# Optional lossless storage for sealed snapshots. The packed representation
+# remains usable on minimal ROS images without zstd development headers.
+find_path(LF_ZSTD_INCLUDE zstd.h)
+find_library(LF_ZSTD_LIBRARY NAMES zstd)
+if(LF_ZSTD_INCLUDE AND LF_ZSTD_LIBRARY)
+    target_include_directories(${PROJECT_NAME}.libs PRIVATE ${LF_ZSTD_INCLUDE})
+    set_property(SOURCE common/keyframe.cc APPEND PROPERTY COMPILE_DEFINITIONS LF_HAVE_ZSTD=1)
+    target_link_libraries(${PROJECT_NAME}.libs ${LF_ZSTD_LIBRARY})
+endif()
 
 install(TARGETS ${PROJECT_NAME}.libs miao.core miao.utils
         DESTINATION lib)

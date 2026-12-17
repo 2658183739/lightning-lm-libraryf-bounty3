@@ -119,8 +119,10 @@ def read_details(directory):
     counters = dict(first_init_log_s=None, tile_hits=0, prepared_targets=0,
                     peak_messages=None, peak_bytes=None, buffered=0, checked=0, supported_scans=0, unbracketed=0,
                     history_checked=0, history_supported=0, first_cloud_s=None,
-                    rejected=0, ndt_rejections=0, overflow_events=0, queue_drops_logged=0,
+                    rejected=0, ndt_rejections=0, proposals=0, proposals_refined=0,
+                    ndt_before_init=0, ndt_after_init=0, overflow_events=0, queue_drops_logged=0,
                     imu_bridges=0, dr_events=0, jumps=0, error_lines=0)
+    initialized = False
     for file in matches:
         opener = gzip.open if file.suffix == ".gz" else open
         with opener(file, "rt", errors="replace") as stream:
@@ -148,6 +150,11 @@ def read_details(directory):
                     stamp = re.search(r"get cloud at ([0-9.]+), latest imu:", line)
                     if stamp:
                         counters["first_cloud_s"] = float(stamp[1])
+                if "localization init success, confidence" in line:
+                    initialized = True
+                if "Global proposal rank=" in line:
+                    counters["proposals"] += 1
+                    counters["proposals_refined"] += int(" refined=1" in line)
                 if "Late lidar buffered " in line:
                     counters["buffered"] += 1
                 elif "Late lidar checked " in line:
@@ -162,6 +169,7 @@ def read_details(directory):
                     counters["rejected"] += 1
                 elif "NDT match rejected" in line:
                     counters["ndt_rejections"] += 1
+                    counters["ndt_after_init" if initialized else "ndt_before_init"] += 1
                 elif "queue overflow" in line:
                     counters["overflow_events"] += 1
                     drop = re.search(r"dropped (\d+)", line)
@@ -264,7 +272,9 @@ def main():
     p.add_argument("--max-gap", type=float, help="optional local TUM check, seconds")
     p.add_argument("--max-startup", type=float, help="first logged cloud to first TUM pose, sensor seconds")
     p.add_argument("--max-wall-gap", type=float, help="optional observer inter-arrival limit in seconds")
+    p.add_argument("--source-bag", type=Path, help="audit replay *.ns traces in current directory")
     args = p.parse_args()
+    source_bag = vars(args).pop("source_bag")
     if args.max_startup is not None and (not math.isfinite(args.max_startup) or args.max_startup <= 0):
         p.error("--max-startup must be finite and positive")
     if args.max_wall_gap is not None and (not math.isfinite(args.max_wall_gap) or args.max_wall_gap <= 0):
@@ -275,6 +285,9 @@ def main():
         report = audit(**vars(args))
     except (OSError, ValueError, IndexError) as exc:
         report = dict(status="FAIL", failures=[str(exc)])
+    if source_bag:
+        from libraryf_streams import attach
+        attach(report, source_bag, Path.cwd())
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return {"CLEAN": 0, "FAIL": 1, "REVIEW": 2}[report["status"]]
 

@@ -52,7 +52,8 @@ bool LocSystem::Init(const std::string &yaml_path, const std::string &map_overri
     else if (reliability != "reliable") throw std::invalid_argument("sensor_qos must be reliable or best_effort");
 
     imu_sub_ = node_->create_subscription<sensor_msgs::msg::Imu>(
-        imu_topic_, imu_qos, [this](sensor_msgs::msg::Imu::SharedPtr msg) {
+        imu_topic_, imu_qos, [this, trace = ReplayTrace("imu.ns")](sensor_msgs::msg::Imu::SharedPtr msg) {
+            trace(msg->header.stamp);
             console::ReceivedImu();
             IMUPtr imu = std::make_shared<IMU>();
             imu->timestamp = ToSec(msg->header.stamp);
@@ -64,7 +65,8 @@ bool LocSystem::Init(const std::string &yaml_path, const std::string &map_overri
         });
 
     cloud_sub_ = node_->create_subscription<sensor_msgs::msg::PointCloud2>(
-        cloud_topic_, lidar_qos, [this](sensor_msgs::msg::PointCloud2::SharedPtr cloud) {
+        cloud_topic_, lidar_qos, [this, trace = ReplayTrace("lidar.ns")](sensor_msgs::msg::PointCloud2::SharedPtr cloud) {
+            trace(cloud->header.stamp);
             console::ReceivedLidar();
             sensor_queue_.AddMessage([this, cloud]() { ProcessLidar(cloud); }, cloud->data.size() + sizeof(*cloud) + 256);
         });
@@ -149,6 +151,10 @@ void LocSystem::ProcessIMU(const IMUPtr &imu) {
 
 void LocSystem::ProcessLidar(const sensor_msgs::msg::PointCloud2::SharedPtr &cloud) {
     if (loc_started_) {
+        if (std::getenv("LF_EXPERIMENT_LOAD_BUDGET")) {
+            const auto pending = sensor_queue_.Pending();
+            loc_->SetBacklog(pending.first, pending.second);
+        }
         loc_->ProcessLidarMsg(cloud);
     }
 }

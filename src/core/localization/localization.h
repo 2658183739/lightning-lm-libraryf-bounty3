@@ -56,6 +56,8 @@ class Localization {
     bool Init(const std::string& yaml_path, const std::string& global_map_path);
 
     /// 处理lidar消息
+    // Called by the ordered sensor worker immediately before a cloud.
+    void SetBacklog(size_t count, size_t bytes);
     void ProcessLidarMsg(const sensor_msgs::msg::PointCloud2::SharedPtr laser_msg);
     void ProcessLivoxLidarMsg(const livox_ros_driver2::msg::CustomMsg::SharedPtr laser_msg);
 
@@ -97,6 +99,8 @@ class Localization {
    private:
     /// 模块  ========================================================================================================
     void ProcessBufferedLidar(bool quiet_sync = false);
+    void CreatePoseGraph();
+    void RequestRelocalization(double stamp);
     bool TryGlobalInitialization(const CloudPtr& scan);
     struct GlobalState;
     std::unique_ptr<GlobalState> global_;
@@ -136,6 +140,8 @@ class Localization {
     double last_imu_time_ = 0;
     double last_odom_time_ = 0;
     double last_cloud_time_ = 0;
+    int load_level_ = 0, quiet_scans_ = 0;
+    bool last_match_valid_ = false;
     double last_match_time_ = -1;
 };
 }  // namespace loc

@@ -1,0 +1,13 @@
+z2
+I1216 13:04:20.265561 13294 laser_mapping.cc:513] Late lidar checked 14100 supported 9737 accepted 1 bracket_s 0.199886 history 0
+I1216 13:04:20.344897 13294 laser_mapping.cc:513] Late lidar checked 6782 supported 5231 accepted 1 bracket_s 0.200001 history 0
+I1216 13:04:20.487190 13294 laser_mapping.cc:513] Late lidar checked 6806 supported 5112 accepted 1 bracket_s 0.200054 history 0
+I1216 13:04:20.595284 13294 laser_mapping.cc:513] Late lidar checked 14053 supported 9985 accepted 1 bracket_s 0.19994 history 0
+I1216 13:04:20.945580 13294 laser_mapping.cc:513] Late lidar checked 13887 supported 10197 accepted 1 bracket_s 0.199921 history 0
+I1216 13:04:21.289433 13294 laser_mapping.cc:513] Late lidar checked 13946 supported 10602 accepted 1 bracket_s 0.199941 history 0
+I1216 13:05:45.547426 13294 laser_mapping.cc:513] Late lidar checked 5752 supported 3295 accepted 1 bracket_s 0.100042 history 0
+I1216 13:07:00.635425 13294 laser_mapping.cc:513] Late lidar checked 4904 supported 4264 accepted 1 bracket_s 0.0999877 history 0
+I1216 13:07:20.747805 13294 laser_mapping.cc:1264] Map export: graph 718 indexed scans 3251
+I1216 13:07:21.579828 13294 laser_mapping.cc:1387] Late lidar fused scans 191
+I1216 13:07:32.498252 13294 laser_mapping.cc:1437] Upper returns: 2456865 retained 286356
+I1216 13:07:32.539481 13294 laser_mapping.cc:1444] Structure export: 2316671 -> 1879709

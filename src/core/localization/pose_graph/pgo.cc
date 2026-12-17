@@ -238,19 +238,13 @@ bool PGO::ProcessLidarLoc(const LocalizationResult& loc_result) {
         return false;
     }
 
-    // 不允许时间回退
-    static double last_lidar_loc_timestamp = -1;
-    double lidar_loc_delta_t = loc_result.timestamp_ - last_lidar_loc_timestamp;
-    if (last_lidar_loc_timestamp > 0) {
-        if (lidar_loc_delta_t < 0) {
-            LOG(ERROR) << "lidar loc 时间回退: " << lidar_loc_delta_t;
-            return false;
-        } else {
-            last_lidar_loc_timestamp = loc_result.timestamp_;
-        }
-    } else {
-        last_lidar_loc_timestamp = loc_result.timestamp_;
+    // Each localization session has its own clock, even in a shared process.
+    const double lidar_loc_delta_t = loc_result.timestamp_ - impl_->last_lidar_input_time_;
+    if (impl_->last_lidar_input_time_ >= 0. && lidar_loc_delta_t < 0.) {
+        LOG(ERROR) << "lidar loc 时间回退: " << lidar_loc_delta_t;
+        return false;
     }
+    impl_->last_lidar_input_time_ = loc_result.timestamp_;
 
     // 增加一个PGO Frame并触发一次PGO
     auto new_frame = std::make_shared<PGOFrame>();

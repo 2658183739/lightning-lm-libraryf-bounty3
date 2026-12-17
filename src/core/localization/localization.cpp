@@ -1,6 +1,10 @@
+#include <cstdlib>
 #include <pcl/common/transforms.h>
 #include <pcl_conversions/pcl_conversions.h>
 #include <future>
+#include "core/localization/initialization_window.h"
+#include "core/localization/continuity.h"
+#include "core/lio/scan_budget.h"
 
 #include "core/localization/lidar_loc/lidar_loc.h"
 #include "core/localization/localization.h"
@@ -16,10 +20,18 @@ namespace lightning::loc {
 struct Localization::GlobalState {
     std::unique_ptr<GlobalLocalization> search;
     std::future<GlobalLocalization::Result> pending;
-    SE3 query_lio, map_from_lio;
-    double last_query_stamp = -1;
-    int confirmations = 0;
+    SE3 query_lio;
+    InitializationWindow votes;
+    double last_query_stamp = -1, last_scan = -1;
+    double retry_until = -1;
+    bool discard_pending = false;
+    bool fast_followup = false;
     bool manual = false, initialized = false;
+    std::string config, directory;
+    int misses = 0;
+    double last_lio = -1.;
+    bool recovering = false, guarded = false;
+    OutputContinuity scan_output, tf_output;
 };
 
 // ！ 构造函数
@@ -69,6 +81,10 @@ bool Localization::Init(const std::string& yaml_path, const std::string& global_
     if (!lidar_loc_->Init(yaml_path)) return false;
     if (options_.global_init_) {
         global_.reset(new GlobalState);
+        global_->config = yaml_path;
+        global_->directory = global_map_path;
+        global_->guarded = std::getenv("LF_EXPERIMENT_LOAD_BUDGET") &&
+                           !lidar_loc_options.force_2d_ && !lidar_loc_options.update_dynamic_cloud_;
         global_->search.reset(new GlobalLocalization);
         if (!global_->search->Init(yaml_path, global_map_path)) return false;
     }
@@ -78,9 +94,7 @@ bool Localization::Init(const std::string& yaml_path, const std::string& global_
         trajectory_ << std::setprecision(17);
     }
 
-    /// pose graph
-    pgo_ = std::make_shared<PGO>();
-    pgo_->SetDebug(false);
+    CreatePoseGraph();
 
     ///  各模块的异步调用
     options_.loc_on_kf_ = yaml.GetValue<bool>("lidar_loc", "loc_on_kf");
@@ -90,14 +104,27 @@ bool Localization::Init(const std::string& yaml_path, const std::string& global_
         return false;
     }
 
-    /// TODO: 发布
-    pgo_->SetHighFrequencyGlobalOutputHandleFunction([this](const LocalizationResult& res) {
-        // if (loc_result_.timestamp_ > 0) {
-        //             double loc_fps = 1.0 / (res.timestamp_ - loc_result_.timestamp_);
-        //             // LOG_EVERY_N(INFO, 10) << "loc fps: " << loc_fps;
-        //         }
+    console::State(options_.global_init_ ? "searching map" : "initializing localization");
+    return true;
+}
 
+// A reset must also discard incremental solver state, extrapolation queues
+// and smoothing history. Called only on initial setup or with the global lock.
+void Localization::CreatePoseGraph() {
+    loc_result_ = LocalizationResult{};
+    pgo_ = std::make_shared<PGO>();
+    pgo_->SetDebug(false);
+    pgo_->SetHighFrequencyGlobalOutputHandleFunction([this](const LocalizationResult& res) {
+        if (global_ && global_->guarded && !global_->manual &&
+            (global_->recovering || OutputContinuity::Stale(res.timestamp_, global_->last_lio))) {
+            if (loc_result_.valid_) LOG(WARNING) << "Pausing stale global pose until LiDAR returns";
+            loc_result_.valid_ = false;
+            return;
+        }
         loc_result_ = res;
+        if (global_ && !global_->manual && global_->guarded && loc_result_.valid_) {
+            global_->tf_output.Apply(res.timestamp_, loc_result_.pose_);
+        }
 
         if (tf_callback_ && loc_result_.valid_) {
             tf_callback_(loc_result_.ToGeoMsg());
@@ -108,9 +135,16 @@ bool Localization::Init(const std::string& yaml_path, const std::string& global_
             ui_->UpdateRecentPose(loc_result_.pose_);
         }
     });
+}
 
-    console::State(options_.global_init_ ? "searching map" : "initializing localization");
-    return true;
+void Localization::SetBacklog(size_t count, size_t bytes) {
+    if (!options_.online_mode_) return;
+    const int next = sampling::StablePressure(load_level_, count, bytes, quiet_scans_, last_match_valid_);
+    lio_->SetTrackingValid(last_match_valid_);
+    if (next == load_level_) return;
+    load_level_ = next;
+    lio_->SetLoadLevel(next);
+    LOG(INFO) << "Localization budget level=" << next << " messages=" << count << " bytes=" << bytes;
 }
 
 void Localization::ProcessLidarMsg(const sensor_msgs::msg::PointCloud2::SharedPtr cloud) {
@@ -138,16 +172,40 @@ void Localization::ProcessLivoxLidarMsg(const livox_ros_driver2::msg::CustomMsg:
     ProcessBufferedLidar();
 }
 
+// Called under global_mutex_, with no recognition worker in flight.
+// Never use an old graph constraint to validate a new map hypothesis.
+void Localization::RequestRelocalization(double stamp) {
+    LOG(WARNING) << "Automatic relocalization requested " << std::setprecision(16) << stamp;
+    global_->recovering = true;
+    global_->initialized = global_->fast_followup = global_->discard_pending = false;
+    global_->last_query_stamp = global_->last_scan = global_->retry_until = -1.;
+    global_->votes.Reset();
+    global_->search.reset();
+    last_match_valid_ = false;
+    lidar_loc_->SetViews(nullptr);
+    CreatePoseGraph();
+}
+
 void Localization::ProcessBufferedLidar(bool quiet_sync) {
     if (!lio_->Run(quiet_sync)) {
         return;
     }
 
     auto lo_state = lio_->GetState();
+    if (global_ && global_->guarded && !global_->manual) {
+        // Detect loss at the odometry boundary, independent of the load
+        // controller's NDT cadence. Even a locally converged match can be in
+        // the wrong corridor after the synchronized IMU history runs out.
+        if (global_->initialized && !global_->pending.valid() && global_->last_lio >= 0. &&
+            lo_state.timestamp_ - global_->last_lio > 2.) {
+            RequestRelocalization(lo_state.timestamp_);
+        }
+        global_->last_lio = lo_state.timestamp_;
+    }
 
     // The IMU predictor is first anchored by this scan. Supply that exact anchor
     // before matching; later IMU callbacks provide the prediction history.
-    if (last_match_time_ < 0) {
+    if (last_match_time_ < 0 || (global_ && global_->recovering && global_->last_scan < 0.)) {
         lidar_loc_->ProcessDR(lo_state);
         pgo_->ProcessDR(lo_state);
     }
@@ -156,8 +214,21 @@ void Localization::ProcessBufferedLidar(bool quiet_sync) {
     pgo_->ProcessLidarOdom(lo_state);
 
     // Keep odometry at sensor rate; bound only the more expensive map match.
-    if (last_match_time_ >= 0 && lo_state.timestamp_ >= last_match_time_ &&
-        lo_state.timestamp_ - last_match_time_ < 1.0 / options_.max_frequency_ - 1e-3) return;
+    const double rate = last_match_valid_ && load_level_
+                            ? std::min(options_.max_frequency_, load_level_ == 1 ? 10. / 3. : 2.)
+                            : options_.max_frequency_;
+    // Drain a completed final vote on the next real scan. Never increase
+    // tracking frequency or wait on an unfinished recognition worker.
+    const bool ready = global_ && !global_->initialized && !global_->manual &&
+                       global_->fast_followup && global_->votes.Count() == 2 &&
+                       global_->pending.valid() &&
+                       global_->pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    if (!ready && last_match_time_ >= 0 && lo_state.timestamp_ >= last_match_time_ &&
+        lo_state.timestamp_ - last_match_time_ < 1.0 / rate - 1e-3) {
+        if (last_match_valid_ && !load_level_)
+            lidar_loc_->RememberView(lio_->GetScanUndist(), lo_state);
+        return;
+    }
 
     // LOG(INFO) << "LO pose: " << std::setprecision(12) << lo_state.timestamp_ << " "
     //           << lo_state.GetPose().translation().transpose();
@@ -194,15 +265,36 @@ void Localization::LidarLocProcCloud(CloudPtr scan_undist) {
         LOG(INFO) << "Global initialization waiting for an unambiguous, repeatable match";
         return;
     }
+    lidar_loc_->SetDelayedSupport(lio_->TakeDelayedSupport());
     lidar_loc_->ProcessCloud(scan_undist, lio_->GetState().timestamp_);
 
     auto res = lidar_loc_->GetLocalizationResult();
+    last_match_valid_ = res.lidar_loc_valid_;
     if (global_ && !global_->manual && !global_->initialized) {
         global_->initialized = res.lidar_loc_valid_;
-        if (!global_->initialized) global_->confirmations = 0;
+        if (!global_->initialized) global_->votes.Reset();
+        else if (global_->recovering) {
+            LOG(INFO) << "Automatic relocalization confirmed " << std::setprecision(16) << res.timestamp_;
+            global_->recovering = false;
+            global_->misses = 0;
+        }
     }
     LOG(INFO) << "Localization match: valid=" << res.lidar_loc_valid_ << ", confidence=" << res.confidence_;
     ++match_count_;
+    const auto graph_match = res;
+    if (global_ && global_->guarded && !global_->manual && global_->initialized) {
+        if (res.lidar_loc_valid_) {
+            global_->misses = 0;
+            if (global_->scan_output.Apply(res.timestamp_, res.pose_)) {
+                LOG(INFO) << "Bounded map output " << std::setprecision(17) << res.timestamp_
+                          << " " << graph_match.pose_.translation().transpose() << " "
+                          << graph_match.pose_.unit_quaternion().coeffs().transpose();
+            }
+        } else if (++global_->misses >= 4 && !global_->pending.valid()) {
+            RequestRelocalization(last_match_time_);
+            return;
+        }
+    }
     const auto position = res.pose_.translation();
     console::Match(res.lidar_loc_valid_, res.confidence_, position.x(), position.y(), position.z());
     if (res.lidar_loc_valid_) {
@@ -216,7 +308,7 @@ void Localization::LidarLocProcCloud(CloudPtr scan_undist) {
                         << ' ' << q.x() << ' ' << q.y() << ' ' << q.z() << ' ' << q.w() << '\n';
         }
     }
-    pgo_->ProcessLidarLoc(res);
+    pgo_->ProcessLidarLoc(graph_match);
 
     if (ui_) {
         // Twi with Til, here pose means Twl, thus Til=I
@@ -234,12 +326,15 @@ void Localization::LidarLocProcCloud(CloudPtr scan_undist) {
 bool Localization::TryGlobalInitialization(const CloudPtr& scan) {
     if (!global_) return true;
     if (global_->manual || global_->initialized) {
-        // Recognition is only needed at startup. Release its extra map/index
-        // after success or a manual override, once the owned worker has finished.
-        if (global_->search && (!global_->pending.valid() ||
-            global_->pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+        // Release the initial search map and index. Keep only place descriptors
+        // for automatic tracking, once the owned worker has finished.
+        if ((!global_->pending.valid() ||
+            global_->pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) && global_->search) {
             global_->pending = std::future<GlobalLocalization::Result>();
-            global_->search.reset();
+            if (global_->initialized && !global_->manual) {
+                global_->search->FinishSearch();
+                lidar_loc_->SetViews(std::move(global_->search));
+            } else global_->search.reset();
         }
         return true;
     }
@@ -247,42 +342,68 @@ bool Localization::TryGlobalInitialization(const CloudPtr& scan) {
     const auto lo = lio_->GetState();
     // Both the query pose and propagation use LiDAR coordinates at scan end.
     const SE3 local_lidar = lo.GetPose() * SE3(lo.offset_R_lidar_, lo.offset_t_lidar_);
-    if (!state.pending.valid() &&
-        (state.last_query_stamp < 0 || lo.timestamp_ - state.last_query_stamp >= .5)) {
-        state.last_query_stamp = lo.timestamp_;
-        state.query_lio = local_lidar;
-        // A single owned scan and worker bound memory. Online sensor processing
-        // continues while place retrieval/NDT run; offline replay stays deterministic.
-        CloudPtr owned(new PointCloudType(*scan));
-        state.pending = std::async(options_.online_mode_ ? std::launch::async : std::launch::deferred,
-                                   [&state, owned]() { return state.search->Search(owned); });
+    const double now = lo.timestamp_;
+    if (!std::isfinite(now) || !local_lidar.matrix().allFinite() || now < state.last_scan) {
+        state.votes.Reset();
+        state.discard_pending = state.pending.valid();
+        state.last_query_stamp = state.last_scan = state.retry_until = -1;
+        LOG(WARNING) << "Global initialization reset on invalid odometry or time regression";
+        return false;
     }
-    if (state.pending.valid() && (!options_.online_mode_ ||
-        state.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+    state.last_scan = now;
+    auto consume = [&]() {
         const auto candidate = state.pending.get();
-        if (!candidate.valid) {
-            state.confirmations = 0;
+        state.fast_followup = false;
+        if (state.discard_pending || !candidate.valid) {
+            state.votes.Reset();
+            // One bounded burst after rejection, followed by a cooldown if
+            // the scene remains ambiguous. Never retain a rejected vote.
+            if (!state.discard_pending && (state.retry_until < 0 || now >= state.retry_until + 2.0))
+                state.retry_until = now + 1.6;
         } else {
-            const SE3 predicted = state.map_from_lio * state.query_lio;
-            const SE3 change = predicted.inverse() * candidate.pose;
-            if (state.confirmations && (change.translation().norm() >= 1.0 ||
-                change.so3().log().norm() >= 10 * M_PI / 180)) {
-                LOG(INFO) << "Global candidates disagree with odometry: translation="
-                          << change.translation().norm() << " m, rotation="
-                          << change.so3().log().norm() * 180 / M_PI
-                          << " deg. Initialize the IMU while stationary.";
-            }
-            if (state.confirmations && change.translation().norm() < 1.0 &&
-                change.so3().log().norm() < 10 * M_PI / 180) ++state.confirmations;
-            else state.confirmations = 1;
-            state.map_from_lio = candidate.pose * state.query_lio.inverse();
-            LOG(INFO) << "Global initialization confirmation " << state.confirmations << "/3";
+            state.votes.Observe(state.last_query_stamp, now, state.query_lio, candidate.pose, candidate.clear_lead);
+            // Confidence only schedules another view, never accepts a pose.
+            // Keep the third exhaustive search, anchor and live scan recheck.
+            state.fast_followup = options_.online_mode_ && std::getenv("LF_EXPERIMENT_LOAD_BUDGET") &&
+                                  state.votes.Count() > 0 && candidate.confidence >= 2.4;
+            LOG(INFO) << "Global initialization confirmation " << state.votes.Count() << "/3";
         }
+        state.discard_pending = false;
+    };
+    // Drain first, so the current scan can be the next independent view.
+    // A clock reset invalidates the outstanding result without blocking the IMU.
+    if (state.pending.valid() &&
+        state.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) consume();
+    const bool early = state.votes.EarlyThirdView();
+    const double interval = (early || (state.fast_followup && state.votes.Count()) || now < state.retry_until) ? .18 : (state.votes.Count() ? .35 : .5);
+    if (state.votes.Count() < 3 && !state.pending.valid() &&
+        (state.last_query_stamp < 0 || now - state.last_query_stamp >= interval)) {
+        if (early) LOG(INFO) << "Global initialization requesting early third view";
+        state.last_query_stamp = now;
+        state.query_lio = local_lidar;
+        CloudPtr owned(new PointCloudType(*scan));
+        // During cooldown restore the full search even for provisional
+        // votes: a real match may repeatedly lie outside the descriptor head.
+        const bool cooldown = state.retry_until >= 0 && now >= state.retry_until;
+        const bool exhaustive = state.votes.Count() >= 2 || cooldown ||
+                                std::getenv("LF_EXPERIMENT_FULL_PROPOSALS");
+        state.pending = std::async(options_.online_mode_ ? std::launch::async : std::launch::deferred,
+                                   [&state, owned, exhaustive]() {
+            // The worker owns the only write while a search is pending.
+            // A missing map returns an invalid vote and may be retried later.
+            if (!state.search) {
+                auto next = std::make_unique<GlobalLocalization>();
+                if (!next->Init(state.config, state.directory)) return GlobalLocalization::Result{};
+                state.search = std::move(next);
+            }
+            return state.search->Search(owned, exhaustive);
+        });
+        if (!options_.online_mode_) consume();
     }
-    if (state.confirmations < 3) return false;
+    if (state.votes.Count() < 3) return false;
     // Revalidate on the latest scan. Never publish the older worker result as
     // though it belonged to a newer scan, and never use the map-start fallback.
-    lidar_loc_->SetInitialPose(state.map_from_lio * local_lidar);
+    lidar_loc_->SetInitialPose(state.votes.Predict(local_lidar), state.votes.Anchor(local_lidar));
     return true;
 }
 
@@ -383,7 +504,11 @@ void Localization::SetExternalPose(const Eigen::Quaterniond& q, const Eigen::Vec
     }
     /// 设置外部重定位的pose
     if (lidar_loc_) {
-        if (global_) global_->manual = true;
+        if (global_) {
+            global_->manual = true;
+            global_->recovering = false;
+        }
+        lidar_loc_->SetViews(nullptr);
         lidar_loc_->SetInitialPose(SE3(q.normalized(), t));
         last_match_time_ = -1;
     }

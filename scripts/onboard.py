@@ -283,6 +283,9 @@ def sensor_probe(profile):
     audit = profile.get("libraryf")
     if audit:
         from libraryf_runtime import cloud_time, timing, live_window
+        from libraryf_cloud import inspect_cloud, summarize
+        from rclpy.serialization import deserialize_message
+        checks = []
         arrivals = dict(lidar=[], imu=[])
         stamps = dict(lidar=[], imu=[])
     def callback(key):
@@ -290,6 +293,13 @@ def sensor_probe(profile):
             if audit:
                 arrivals[key].append(time.monotonic())
                 stamps[key].append(cloud_time(raw))
+                # Deserialize only a few frames in the separate preflight
+                # process. Keep the streaming algorithm and driver untouched.
+                if len(checks) < 3:
+                    try:
+                        checks.append(inspect_cloud(deserialize_message(raw, PointCloud2)))
+                    except (RuntimeError, ValueError) as exc:
+                        checks.append(dict(error=str(exc)))
             counts[key] += 1
         return receive
     qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -315,6 +325,8 @@ def sensor_probe(profile):
             result.update(timing(stamps, result["publishers"]))
             result.update(live_window(arrivals, time.monotonic()))
             result["issues"].extend(result.pop("live_issues"))
+            result["point_clock"], cloud_issues = summarize(checks)
+            result["issues"].extend(cloud_issues)
         if len(acceleration) >= 20:
             mean = [sum(row[i] for row in acceleration) / len(acceleration) for i in range(3)]
             magnitude = math.sqrt(sum(v * v for v in mean))
@@ -520,6 +532,8 @@ def main():
     config.add_argument("--rviz-cpus")
     commands.add_parser("lidar", help="start the Livox driver unless it is already publishing")
     slam = commands.add_parser("slam", help="start live mapping with RViz outputs")
+    slam.add_argument("--final-save", action="store_true",
+                      help="end sensor intake on first valid save to reclaim memory; restart SLAM to continue mapping")
     slam.add_argument("--record-bag", action="store_true",
                       help="record synchronized SLAM inputs beside the session log for debug replay")
     loc = commands.add_parser("localize", help="localize against a saved tiled map")
@@ -628,6 +642,9 @@ def main():
             args.trajectory = ROOT / "data/localization_onboard.tum"
         command = ["ros2", "run", "lightning", "run_slam_online" if args.command == "slam" else "run_loc_online",
                    "--config", config, "--rviz", "--console=" + args.console]
+        if args.command == "slam" and args.final_save:
+            print("Final save enabled. The first valid save ends sensor intake, even if writing fails.", flush=True)
+            command += ["--final_save"]
         if args.command == "slam" and args.record_bag:
             command += ["--record_bag"]
         if args.command == "localize":

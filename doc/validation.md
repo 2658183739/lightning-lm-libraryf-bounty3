@@ -1,5 +1,23 @@
 # Validation and reproduction record
 
+## Local candidate v1.24.0-rc1
+
+Compare single-core 5 Hz and loaded 10 Hz runs separately. Report first valid sensor time and elapsed log time separately. Compare positions on shared timestamps, record coverage, and identify the local Office trajectory as a consistency reference. It has no independent ground truth. Retain rejection warnings even if every input arrived. Use the [monitoring procedure](libraryf-onboard.md#soak) after local checks. A workstation observation or a QEMU component run cannot certify native ROS deployment, sustained temperatures or long-term stability on M20.
+
+## Historical candidate v1.23.0-rc1
+
+This revision was checked on x86-64 with ROS 2 Humble. The local comparison
+covers the full LibraryF recording for offline mapping, two stair recordings,
+Office starts, mismatched maps, 5 Hz single-core and 10 Hz double-speed
+Office playback, and synthetic trajectories. Two additional synthetic turns
+were reserved for checking the frozen code. Only the synthetic trajectories
+have known positions. The starts use one Office recording and an internal
+reference, so successful initialization does not certify global accuracy.
+For accelerated playback check input sequence, internal drops, elapsed
+time and output gaps separately. A review status requires log inspection.
+Cross-compilation and emulated dependency checks do not measure ARM64
+timing. The historical matrix below was not repeated in full for this tag.
+
 ## 1. Scope and evidence
 
 The reference qualification covers seven recordings, with offline mapping,

@@ -206,6 +206,8 @@ struct PGOImpl {
     std::deque<TimedPose> output_pose_queue_;     // 输出位姿队列
 
     // internal variables
+    // Session-local input watermark. Protected by data_mutex_, cleared on Reset.
+    double last_lidar_input_time_ = -1.;
     double last_gps_time_ = 0;          // 上一个gps时间戳,用于判断重复/回流数据
     FrameId accumulated_frame_id_ = 0;  // 每次自加1，作为新进PGOFrame的Id
 

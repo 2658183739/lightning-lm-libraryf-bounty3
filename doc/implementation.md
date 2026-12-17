@@ -1,5 +1,13 @@
 # Implementation and deployment notes
 
+## LibraryF v1.24 localization changes
+
+With the load budget enabled and `fasterlio.skip_lidar_num >= 2`, localization skips the secondary point fit and its index. NDT gating and dead-reckoning fallback remain enabled. This decision follows the configured scan decimation, irrespective of the number of CPUs. Full-rate tracking keeps the previous refinement path.
+
+Online only, a valid candidate with confidence at least 2.4 and a retained vote can request the next scan after 0.18 s instead of 0.35 s. A ready final search can be consumed before the usual rate gate. Recognition is still asynchronous. Three confirmations, the final exhaustive proposal pass, motion checks and current-scan alignment remain required. This scheduling change does not lower any acceptance threshold.
+
+Failed fixed-point attempts retain only the most recent pose used for retry distance. Each timer label retains up to 2,000 recent durations. Writers, clears and snapshot copies use the same mutex. Timed work, sorting and file I/O stay outside the lock.
+
 ## 1. Runtime layout
 
 | Component | Source | Responsibility |
@@ -257,15 +265,39 @@ roll and pitch.
 
 Descriptor similarity normalizes each populated sector and divides by the union
 of populated sectors. Dividing only by their intersection can give a strong
-score to a small accidental overlap. Ten spatially distinct proposals are checked
-with the existing full-3D NDT implementation. A candidate needs descriptor score
+score to a small accidental overlap. The deciding search checks up to ten
+spatially distinct proposals with full-3D NDT. Earlier votes can stop after
+testing at least two places if the descriptor leader scores at least 0.8
+and refines with confidence at least 2.4, no refined rival reaches 85% of
+that confidence and the next distinct descriptor falls below 95% of the
+leader. This heuristic can miss a weak-descriptor rival on a provisional
+vote. A provisional search can also discard the entire vote after
+two probes if a fit of at least 2.2 has a spatially distinct rival at
+90% or more of its confidence. With no fit at 2.2 after four probes,
+discard the vote if the next descriptor falls below 95% of the lead.
+A discarded view cannot confirm a place. After the 1.6 s retry interval
+expires, restore full search until another retry interval starts or the
+state resets. The deciding vote always uses the full search. This may
+delay initialization when the correct place ranks low.
+The decision to run the full search is captured before scheduling
+the worker. Set `LF_EXPERIMENT_FULL_PROPOSALS=1` to compare against the
+full search at every vote and unset it to restore the default. A candidate needs descriptor score
 at least 0.55 and NDT confidence at least 2.2 (also respecting the configured NDT
 initialization threshold). A competing accepted pose at least 3 m or 20 degrees
 away with at least 90% of its NDT score rejects the result. These are rejection
 heuristics, not a proof of globally unique alignment.
 
-Three successive candidates must agree with scan-end LiDAR odometry within 1 m
-and 10 degrees. Queries are at least 0.5 sensor seconds apart. Online search uses
+Each of three successive candidates must agree with both the first and previous
+pose propagated by scan-end LiDAR odometry (less than 1 m and 10 degrees).
+An inconsistent pose starts a fresh sequence. Discard nonfinite, duplicate,
+backwards, future or more than 4 s old observations. Start over if the complete
+sequence spans more than 4 sensor seconds, even with short consecutive gaps.
+Poll the worker before submitting a new query. Normally allow 0.5 sensor
+seconds between queries until the first vote, then 0.35 s. An invalid search
+result clears the votes and permits retries at 0.18 s intervals for 1.6 s.
+There is a 2 s cooldown at normal cadence before another burst can start.
+A time reset cancels the burst. The required count and pose gates do not change.
+Online search uses
 one worker, one owned scan, a separate map matcher and at most one outstanding
 result. It does not queue every scan for recognition. The result is propagated
 from its original scan using LiDAR-frame odometry and revalidated on the current
@@ -366,6 +398,13 @@ constraints are in `AGENTS.md`.
 
 ## 7. Map-save contract
 
+Both global-map voxel exporters set the synthetic centroid timestamp to zero.
+PCL does not populate the custom firing-time field. A centroid may combine
+several scans, so it cannot represent an individual return time. The convention
+applies only to the downsampled map, before tiling and fingerprinting. It leaves
+raw scans, deskew times, pose times and keyframes untouched. Keep the saved
+index with its original map, as a new export can have a different fingerprint.
+
 Point-cloud filtering shares one helper. Ordinary clouds retain PCL's filtering
 path; clouds whose grid would overflow PCL's signed 32-bit indices use sorted
 sparse 64-bit coordinate tuples and the same centroid calculation instead.
@@ -394,3 +433,120 @@ reference. Copy/rename the complete directory for deployment, retaining both
 sidecars when present. Older maps can omit them: ordinary/manual localization
 uses the tiles, and saved-map viewing retains the original frame. Localization
 cannot load a standalone global PCD as a complete tiled map.
+
+<a id="libraryf-adaptation"></a>
+### LibraryF resource controls and parallel walls
+
+The M20 LibraryF wrapper enables these controls. Keep the sensor presets unchanged.
+For other sensors, use their normal workflow. The packed input reader accepts only
+a little-endian single row with the six checked fields at the expected offsets
+and exactly 26 bytes per return. Other layouts use the PCL conversion path.
+
+- During online localization, the worker checks the queued message count
+  and payload before each scan. A valid match allows immediate entry at
+  240 messages or 12 MiB (level 1), and 550 or 32 MiB (level 2).
+  Leaving level 2 requires 3 consecutive callbacks below both 300 messages
+  and 16 MiB. Leaving level 1 requires 6 below both 80 messages and 4 MiB.
+  A failed match cancels the limits on the next callback. Stride targets
+  are 3,500 and 1,800 returns on scans above 10,000 points. Matching has
+  minimum intervals of 0.30 and 0.50 s subject to the configured limit.
+  Watch the 'Localization budget level' log and the motion between matches.
+  For healthy tracking on non-near-field input with coarse voxels, if fewer
+  than 10 percent of returns survive, try 0.20 m before 0.10 m. The finer
+  fallback still applies if this retains fewer than 512 points or fewer
+  than one tenth of the input (integer division). This can change poses.
+- On the default dense M20 mapping path, two consecutive coarse scans
+  with opposing walls, or two with 512 to 2,047 retained points, can
+  select stride 3 before the first insertion. The map stays at 0.30 m in
+  both cases. Filter scans at 0.30 m for confirmed opposing walls and
+  0.27 m for low support without confirmed walls. In the latter case,
+  switch to unfiltered IMU data and clock-based deskew for subsequent
+  scans to limit filter lag. This may increase sensitivity to noisy IMU
+  readings. Latch this decision across re-filtering. Low support alone does not label a wall.
+  The denser startup mode stays in place and can add an early keyframe
+  after a stationary start. Check the 'confirmed before map insertion' log.
+- For low support or opposing walls detected at startup, outside of
+  near-field mode, center the neighbors and use the longest covariance column cross
+  product for the normal. Reject lengths at or below 0.02 times the squared
+  trace, and reject a plane if any distance exceeds 25 mm. Apply a Cauchy
+  square-root weight at 15 mm to both the residual and its Jacobian.
+  Add a keyframe when displacement exceeds 0.25 m, rotation exceeds
+  0.04 rad and their product exceeds 0.08 m rad. This bounds chord error
+  approximately for a circular turn. For the first four graph intervals
+  in mapping, keep a measured scan if travel exceeds 4 cm, the interval is
+  at least 0.3 s and the norm of the change in velocity times the interval
+  exceeds 0.16 m. This estimates a 2 cm interpolation error under constant
+  acceleration. A stop followed by motion can violate that assumption.
+  This extra startup check is disabled in localization.
+  Irregular surfaces may lose support
+  and extra keyframes can increase memory and peak position errors.
+- During near-field mapping, keep a graph node after 0.49 s if travel
+  exceeds 5 cm or rotation exceeds 0.04 rad. If tilt alone selects no
+  detail scan in an interval longer than 0.25 s, recursively split at
+  a recorded scan near the middle. No pose is synthesized. Missing input
+  still leaves gaps. Additional scans increase storage and graph work.
+- Later, three consecutive deskewed scans with opposing walls enable the
+  wall flag. Eight misses clear it. This caps the scan voxel size at
+  0.30 m while active, preserving the existing map resolution. Watch
+  'Wall tracking active'. A current or recent wall flag or a flagged loop
+  anchor requires at least 2 m of re-approach for candidates beyond 6 m.
+  Apply the same gate across a pair of adjacent wall-marked keyframes
+  even when both endpoints lie in open space. Check distances in 3D
+  before graph optimization. Large drift may hide a genuine return.
+  Repetitive geometry and drift can still cause missed or false loops.
+  This heuristic does not measure all forms of geometric degeneracy.
+- KNN workers reuse scratch storage for blocks of 32 points. Late scans
+  use batches of 128 read-only queries and merge in return order. The
+  original support and time gates still apply. Mapping retains all hits.
+  Localization only needs a boolean and can stop scheduling work once
+  at least `max(60, ceil(input_points / 5))` hits are confirmed. The
+  eventual tested count cannot exceed the input count, even if every
+  remaining point is in the time bracket. In that case `guaranteed=1`
+  indicates lower bounds for support counts. Count buffered scans and
+  accepted scans separately from regular LIO updates.
+- Neighbor matches reference points only for the lifetime of the immutable
+  query generation. Reuse the seven NDT offsets and compute point
+  derivatives once across matched voxels. Structure grids switch to
+  sparse heads for large or sparsely populated bounding boxes. The
+  single-worker localization launcher uses the same glibc buffer policy
+  as mapping (2 MiB mmap threshold, 4 MiB trim threshold). This can
+  increase retained memory. Check RSS and wall gaps on the target.
+- Keyframes store XYZI and deskewed point times without PCL padding.
+  Centroid times are zero. Reader clouds are independent. Byte planes use
+  blocks of 256 points. With zstd available, each worker reuses contexts
+  for inputs up to 512 KiB and uses one-shot calls above that. Compression
+  is kept only if smaller. Grid projection shares a decode for its plane
+  and raster passes. Large or unusual clouds may still cost more CPU.
+  Check LF_ZSTD_INCLUDE and LF_ZSTD_LIBRARY in the CMake cache. Without
+  zstd the packed fallback remains available.
+- Store accepted late clouds with the same timed point packing as the
+  other keyframes. Retain the live anchor so graph corrections still apply
+  at export. Release each sorted row after copying it. With upper-return
+  reservation enabled, request a glibc heap trim before filling the output.
+  The allocator may keep some freed pages resident.
+- In isolated playback, require ten successive 100 ms checks with one
+  publisher for each input. Renew a monotonic timestamp in an atomic file
+  while waiting. The controller requires two seconds in the same matching
+  epoch and rechecks freshness after the pause query. Reject heartbeats
+  older than 500 ms. DDS can still drop messages after resume.
+
+#### Mapping costs and deployment checks
+
+- During each immutable IEKF update, reuse occupied cell addresses in the
+  original stencil order. Invalidate on a changed query cell or map generation
+  and clear before insertion. Recompute distances, selection and residuals
+  for each pose. Reuse a plane only with the same ordered XYZ inputs.
+  The linear-probing index checks the full signed voxel coordinate and
+  retains the LRU list. Eviction closes the probe chain by backward shifting.
+- Only mapping launched with the LibraryF runtime sets glibc's mmap and trim
+  thresholds to 2 MiB and 4 MiB respectively. This reduces repeated page faults
+  on scan buffers at the cost of retaining some free memory. It sets no RSS
+  ceiling. Localization retains the 128 KiB trim threshold.
+- Set `LIBRARYF_TARGET_ARCH=arm64` when building on the robot. The deployment
+  helper rejects a mismatched host before dependency checks, then checks the
+  installed ELF files, interfaces and dynamic links. It does not cross-compile.
+  Include versioned shared objects and flag multiple TBB ABI majors in
+  each loader tree. LIBRARYF_STRICT_TBB=1 makes this a deployment error.
+  The native build uses the smaller of available host and visible cgroup memory,
+  reserves 2 GiB and defaults to at most four compiler jobs. Use a clean source
+  directory for each architecture and ROS distribution.

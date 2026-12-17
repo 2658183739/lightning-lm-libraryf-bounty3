@@ -109,7 +109,7 @@ class G2P5 {
     void Convert3DTo2DScan(Keyframe::Ptr kf, G2P5MapPtr &map);
 
     /// 检测地面参数
-    bool DetectPlaneCoeffs(Keyframe::Ptr kf);
+    bool DetectPlaneCoeffs(const CloudPtr &points);
 
     void SetWhitePoints(const std::vector<Vec2d> &ang_distance_height, Keyframe::Ptr kf, G2P5MapPtr &map);
 

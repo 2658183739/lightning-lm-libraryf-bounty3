@@ -442,11 +442,21 @@ double AddWallHeadingEdges(miao::Optimizer& graph, const Vertices& vertices, con
 
 }  // namespace
 
+bool WideRevisit(const std::vector<Keyframe::Ptr>&, std::vector<SE3>&);
+
 void LoopClosing::FinalizeVerifiedRevisits() {
     if (!std::getenv("LF_EXPERIMENT_VERIFIED_REVISITS") || options_.with_height_) return;
     const size_t count = all_keyframes_.size();
     if (count < 30 || count != kf_vert_.size() || count == verified_revisit_keyframes_) return;
     verified_revisit_keyframes_ = count;
+    std::vector<SE3> wide;
+    if (sparse_corrections_ && std::getenv("LF_EXPERIMENT_GAP_COAST") && WideRevisit(all_keyframes_, wide)) {
+        for (size_t i=0;i<count;++i) {
+            kf_vert_[i]->SetEstimate(wide[i]);
+            all_keyframes_[i]->SetOptPose(wide[i]);
+        }
+        return;
+    }
 
     miao::OptimizerConfig config(miao::AlgorithmType::LEVENBERG_MARQUARDT,
                                  miao::LinearSolverType::LINEAR_SOLVER_SPARSE_EIGEN, false);

@@ -25,8 +25,17 @@ class Keyframe {
         pose_opt_ = pose_lio_;
     }
 
+    // Cumulative missing IMU time when this graph frame was captured.
+    // Set once before the frame is published. Not part of the map format.
+    double imu_coast_seconds_ = 0.;
+
     unsigned long GetID() const { return id_; }
-    CloudPtr GetCloud() const { return cloud_; }
+    CloudPtr GetCloud() const;
+    // New mapping snapshots only. Published frames remain immutable.
+    enum class Storage { Native, Deskewed, Centroid };
+    Keyframe(unsigned long id, const CloudPtr& cloud, NavState state, Storage storage, bool parallel_walls = false);
+    bool ParallelWallsAtStart() const { return parallel_walls_; }
+    Ptr ExportView(unsigned long id);
 
     SE3 GetLIOPose() {
         UL lock(data_mutex_);
@@ -65,6 +74,9 @@ class Keyframe {
     unsigned long id_ = 0;
 
     double timestamp_ = 0;
+    bool parallel_walls_ = false;
+    struct Archive;
+    std::shared_ptr<const Archive> archive_;
     CloudPtr cloud_ = nullptr;  /// 降采样之后的点云
 
     std::mutex data_mutex_;

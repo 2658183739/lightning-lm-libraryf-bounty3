@@ -319,6 +319,11 @@ double pclomp::NormalDistributionsTransform<PointSource, PointTarget>::computeDe
         break;
     }
 
+    if (neighborhood.empty()) continue;
+    // Transform derivatives are shared by all target cells of this point.
+    x_pt = input_->points[idx];
+    x = Eigen::Vector3d(x_pt.x, x_pt.y, x_pt.z);
+    computePointDerivatives(x, point_gradient_, point_hessian_);
     double score_pt                               = 0;
     Eigen::Matrix<double, 6, 1> score_gradient_pt = Eigen::Matrix<double, 6, 1>::Zero();
     Eigen::Matrix<double, 6, 6> hessian_pt        = Eigen::Matrix<double, 6, 6>::Zero();
@@ -326,8 +331,6 @@ double pclomp::NormalDistributionsTransform<PointSource, PointTarget>::computeDe
     for (typename std::vector<TargetGridLeafConstPtr>::iterator neighborhood_it = neighborhood.begin();
          neighborhood_it != neighborhood.end(); neighborhood_it++) {
       cell = *neighborhood_it;
-      x_pt = input_->points[idx];
-      x    = Eigen::Vector3d(x_pt.x, x_pt.y, x_pt.z);
 
       x_trans = Eigen::Vector3d(x_trans_pt.x, x_trans_pt.y, x_trans_pt.z);
 
@@ -337,9 +340,6 @@ double pclomp::NormalDistributionsTransform<PointSource, PointTarget>::computeDe
       c_inv = cell->getInverseCov();
       // c_inv = Eigen::Matrix3d::Identity(); //anjiss cov
 
-      // Compute derivative of transform function w.r.t. transform vector, J_E and H_E in Equations 6.18 and 6.20
-      // [Magnusson 2009]
-      computePointDerivatives(x, point_gradient_, point_hessian_);
       // Update score, gradient and hessian, lines 19-21 in Algorithm 2, according to Equations 6.10, 6.12
       // and 6.13, respectively [Magnusson 2009]
       score_pt += updateDerivatives(score_gradient_pt, hessian_pt, point_gradient_, point_hessian_, x_trans,

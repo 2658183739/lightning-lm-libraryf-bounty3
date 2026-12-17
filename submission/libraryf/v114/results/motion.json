@@ -1,0 +1,344 @@
+{
+  "n1": {
+    "status": "OK",
+    "poses": 3251,
+    "review": [],
+    "path_m": 1402.4206003653849,
+    "delta_m": [
+      -53.563252029771384,
+      -221.90001948796967,
+      -1.226734782381346
+    ],
+    "peak_mps": 2.6369908211597166,
+    "peak_ending_kf": 1205,
+    "longest_gap_s": 10.91786003112793,
+    "gap_ending_kf": 1
+  },
+  "m1": {
+    "status": "OK",
+    "poses": 718,
+    "review": [],
+    "path_m": 1394.9389980758842,
+    "delta_m": [
+      -34.475282487498355,
+      -218.723470741725,
+      -3.9304487147977754
+    ],
+    "peak_mps": 2.6796795571250334,
+    "peak_ending_kf": 662,
+    "longest_gap_s": 16.303499937057495,
+    "gap_ending_kf": 1
+  },
+  "p1": {
+    "status": "OK",
+    "poses": 718,
+    "review": [],
+    "path_m": 1394.9402027715514,
+    "delta_m": [
+      -34.03297091019291,
+      -218.8425748681567,
+      -4.242174370030329
+    ],
+    "peak_mps": 2.6796800778741328,
+    "peak_ending_kf": 662,
+    "longest_gap_s": 16.303499937057495,
+    "gap_ending_kf": 1
+  },
+  "pfront": {
+    "status": "REVIEW",
+    "poses": 66,
+    "review": [
+      "pose speed exceeds configured limit"
+    ],
+    "path_m": 178.22039281137714,
+    "delta_m": [
+      101.87857561421825,
+      116.95874486690177,
+      17.54000767767707
+    ],
+    "peak_mps": 32.617371656672766,
+    "peak_ending_kf": 57,
+    "longest_gap_s": 5.299900054931641,
+    "gap_ending_kf": 1
+  },
+  "prear": {
+    "status": "REVIEW",
+    "poses": 26,
+    "review": [
+      "pose speed exceeds configured limit"
+    ],
+    "path_m": 56.94170953601752,
+    "delta_m": [
+      -34.614196943840945,
+      38.3051725685106,
+      -15.044474955730447
+    ],
+    "peak_mps": 21.922757263193898,
+    "peak_ending_kf": 25,
+    "longest_gap_s": 5.200000047683716,
+    "gap_ending_kf": 1
+  },
+  "nfront": {
+    "status": "OK",
+    "poses": 82,
+    "review": [],
+    "path_m": 7.093076717568834,
+    "delta_m": [
+      1.6361185420744615,
+      0.15198260747085843,
+      -6.339578285301857
+    ],
+    "peak_mps": 0.8135951758891256,
+    "peak_ending_kf": 73,
+    "longest_gap_s": 4.399984121322632,
+    "gap_ending_kf": 1
+  },
+  "nrear": {
+    "status": "OK",
+    "poses": 76,
+    "review": [],
+    "path_m": 7.093648077512072,
+    "delta_m": [
+      1.8857411718384403,
+      0.09868414064564697,
+      6.2095388154561855
+    ],
+    "peak_mps": 0.8028092643950274,
+    "peak_ending_kf": 49,
+    "longest_gap_s": 4.400022983551025,
+    "gap_ending_kf": 1
+  },
+  "nstair": {
+    "status": "OK",
+    "poses": 9,
+    "review": [],
+    "path_m": 6.191000544931957,
+    "delta_m": [
+      5.6306084485503325,
+      0.5998071847963871,
+      -2.119744064711193
+    ],
+    "peak_mps": 0.49383159880442606,
+    "peak_ending_kf": 2,
+    "longest_gap_s": 5.700000047683716,
+    "gap_ending_kf": 1
+  },
+  "pstair": {
+    "status": "OK",
+    "poses": 9,
+    "review": [],
+    "path_m": 6.191000544931957,
+    "delta_m": [
+      5.6306084485503325,
+      0.5998071847963871,
+      -2.119744064711193
+    ],
+    "peak_mps": 0.49383159880442606,
+    "peak_ending_kf": 2,
+    "longest_gap_s": 5.700000047683716,
+    "gap_ending_kf": 1
+  },
+  "nrose": {
+    "status": "OK",
+    "poses": 247,
+    "review": [],
+    "path_m": 190.50054980189688,
+    "delta_m": [
+      5.727788442947526,
+      -36.44996341298964,
+      -0.7926046535282443
+    ],
+    "peak_mps": 1.2303453826303632,
+    "peak_ending_kf": 200,
+    "longest_gap_s": 6.499699831008911,
+    "gap_ending_kf": 1
+  },
+  "prose": {
+    "status": "OK",
+    "poses": 247,
+    "review": [],
+    "path_m": 190.4859338223919,
+    "delta_m": [
+      5.680147410387619,
+      -36.472654601664686,
+      -0.7945945817507075
+    ],
+    "peak_mps": 1.2311991142162806,
+    "peak_ending_kf": 200,
+    "longest_gap_s": 6.499699831008911,
+    "gap_ending_kf": 1
+  },
+  "noffice": {
+    "status": "OK",
+    "poses": 152,
+    "review": [],
+    "path_m": 35.42707130474494,
+    "delta_m": [
+      0.3660102565938225,
+      -0.2089006814601175,
+      0.027117764400779246
+    ],
+    "peak_mps": 1.474920274655798,
+    "peak_ending_kf": 71,
+    "longest_gap_s": 2.0000159740448,
+    "gap_ending_kf": 1
+  },
+  "poffice": {
+    "status": "OK",
+    "poses": 40,
+    "review": [],
+    "path_m": 35.12835031024879,
+    "delta_m": [
+      0.33858010933800436,
+      -0.2110931081574245,
+      -0.013671890194199616
+    ],
+    "peak_mps": 1.2253190551734758,
+    "peak_ending_kf": 30,
+    "longest_gap_s": 2.5999999046325684,
+    "gap_ending_kf": 6
+  },
+  "final1x/slam": {
+    "status": "OK",
+    "poses": 152,
+    "review": [],
+    "path_m": 35.42707130474494,
+    "delta_m": [
+      0.3660102565938225,
+      -0.2089006814601175,
+      0.027117764400779246
+    ],
+    "peak_mps": 1.474920274655798,
+    "peak_ending_kf": 71,
+    "longest_gap_s": 2.0000159740448,
+    "gap_ending_kf": 1
+  },
+  "cr1": {
+    "status": "OK",
+    "poses": 61,
+    "review": [],
+    "path_m": 111.70419252204584,
+    "delta_m": [
+      85.089648901333,
+      28.881031510540993,
+      -0.40895777623010054
+    ],
+    "peak_mps": 1.613748676442001,
+    "peak_ending_kf": 16,
+    "longest_gap_s": 2.1000001430511475,
+    "gap_ending_kf": 1
+  },
+  "hcn1": {
+    "status": "OK",
+    "poses": 61,
+    "review": [],
+    "path_m": 111.6793851956026,
+    "delta_m": [
+      84.9871576689931,
+      28.9317071403755,
+      -0.08853128259889617
+    ],
+    "peak_mps": 1.6222107141000113,
+    "peak_ending_kf": 9,
+    "longest_gap_s": 2.299999952316284,
+    "gap_ending_kf": 1
+  },
+  "pcorridor": {
+    "status": "REVIEW",
+    "poses": 17,
+    "review": [
+      "check expected motion over long keyframe gap (stationary stops are possible)"
+    ],
+    "path_m": 27.83630314471752,
+    "delta_m": [
+      3.173176616604194,
+      26.943610838887267,
+      0.15410599568012454
+    ],
+    "peak_mps": 1.7163090339500686,
+    "peak_ending_kf": 4,
+    "longest_gap_s": 53.599900007247925,
+    "gap_ending_kf": 1
+  },
+  "ncorridor": {
+    "status": "REVIEW",
+    "poses": 35,
+    "review": [
+      "check expected motion over long keyframe gap (stationary stops are possible)"
+    ],
+    "path_m": 28.042973008963852,
+    "delta_m": [
+      3.173176616604201,
+      26.943610838887285,
+      0.15410599568012448
+    ],
+    "peak_mps": 1.741420176069287,
+    "peak_ending_kf": 18,
+    "longest_gap_s": 48.599973917007446,
+    "gap_ending_kf": 1
+  },
+  "hcn0": {
+    "status": "REVIEW",
+    "poses": 29,
+    "review": [
+      "check expected motion over long keyframe gap (stationary stops are possible)"
+    ],
+    "path_m": 27.96259527038735,
+    "delta_m": [
+      2.9100177344343985,
+      26.952550396344925,
+      0.001819910306568552
+    ],
+    "peak_mps": 1.7428837668771169,
+    "peak_ending_kf": 14,
+    "longest_gap_s": 48.50002598762512,
+    "gap_ending_kf": 1
+  },
+  "hcp0": {
+    "status": "REVIEW",
+    "poses": 17,
+    "review": [
+      "check expected motion over long keyframe gap (stationary stops are possible)"
+    ],
+    "path_m": 27.73986281031512,
+    "delta_m": [
+      2.9100177344343985,
+      26.952550396344925,
+      0.001819910306568552
+    ],
+    "peak_mps": 1.6932479631495123,
+    "peak_ending_kf": 4,
+    "longest_gap_s": 53.60010004043579,
+    "gap_ending_kf": 1
+  },
+  "hcp1": {
+    "status": "OK",
+    "poses": 56,
+    "review": [],
+    "path_m": 111.76730064104176,
+    "delta_m": [
+      85.04612242715214,
+      28.92955983614809,
+      -0.17146718578651493
+    ],
+    "peak_mps": 1.6248512640209616,
+    "peak_ending_kf": 7,
+    "longest_gap_s": 4.0,
+    "gap_ending_kf": 1
+  },
+  "crp1": {
+    "status": "OK",
+    "poses": 56,
+    "review": [],
+    "path_m": 111.56910214270046,
+    "delta_m": [
+      84.97402095754181,
+      28.856468707867382,
+      -0.030106974372819534
+    ],
+    "peak_mps": 1.615037529690803,
+    "peak_ending_kf": 25,
+    "longest_gap_s": 4.0,
+    "gap_ending_kf": 1
+  }
+}

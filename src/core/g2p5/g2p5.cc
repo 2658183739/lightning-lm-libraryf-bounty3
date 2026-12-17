@@ -271,9 +271,10 @@ G2P5MapPtr G2P5::GetNewestMap() {
 }
 
 void G2P5::Convert3DTo2DScan(Keyframe::Ptr kf, G2P5MapPtr &map) {
+    const auto cloud = kf->GetCloud();
     // 3D转2D算法
     if (options_.esti_floor_) {
-        if (!DetectPlaneCoeffs(kf)) {
+        if (!DetectPlaneCoeffs(cloud)) {
             /// 如果动态检测失败，就用之前的参数
             floor_coeffs_ = Vec4d(0, 0, 1, -options_.default_floor_height_);
         } else {
@@ -296,8 +297,6 @@ void G2P5::Convert3DTo2DScan(Keyframe::Ptr kf, G2P5MapPtr &map) {
     double max_th = options_.max_th_floor_;
 
     /// 把激光系下的点云转到当前submap坐标系
-    auto cloud = kf->GetCloud();
-
     CloudPtr obstacle_cloud(new PointCloudType);
 
     /// 黑色点的处理方式：所有在障碍物范围内的都是黑色点
@@ -431,7 +430,7 @@ void G2P5::SetWhitePoints(const std::vector<Vec2d> &pt2d, Keyframe::Ptr kf, G2P5
     }
 }
 
-bool G2P5::DetectPlaneCoeffs(Keyframe::Ptr kf) {
+bool G2P5::DetectPlaneCoeffs(const CloudPtr &points) {
     pcl::ModelCoefficients::Ptr coefficients(new pcl::ModelCoefficients);
     pcl::PointIndices::Ptr inliers(new pcl::PointIndices);
     pcl::SACSegmentation<PointType> seg;
@@ -441,7 +440,7 @@ bool G2P5::DetectPlaneCoeffs(Keyframe::Ptr kf) {
     seg.setDistanceThreshold(0.25);
 
     CloudPtr cloud(new PointCloudType);
-    for (auto &pt : kf->GetCloud()->points) {
+    for (auto &pt : points->points) {
         if (pt.z < options_.lidar_height_ + options_.default_floor_height_) {
             cloud->points.push_back(pt);
         }

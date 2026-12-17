@@ -305,6 +305,7 @@ nav_msgs::msg::OccupancyGrid G2P5Map::ToROS() {
     return occu_map;
 }
 
+#ifndef LF_NO_OPENCV
 cv::Mat G2P5Map::ToCV() {
     int image_width = grid_size_x_ * sub_grid_width_;
     int image_height = grid_size_y_ * sub_grid_width_;
@@ -369,5 +370,6 @@ cv::Mat G2P5Map::ToCV() {
     cv::flip(image, image_flip, 1);
     return image_flip;
 }
+#endif
 
 }  // namespace lightning::g2p5

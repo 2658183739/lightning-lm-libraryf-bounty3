@@ -4,6 +4,9 @@
 
 #include "core/loop_closing/loop_closing.h"
 #include "core/loop_closing/revisit_geometry.h"
+#include "core/background_budget.h"
+#include "core/lio/scan_budget.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include "common/keyframe.h"
@@ -110,6 +113,8 @@ void LoopClosing::HandleKF(Keyframe::Ptr kf) {
 
     // 检测回环候选
     DetectLoopCandidates();
+    LOG(INFO) << "Graph input " << cur_kf_->GetID() << " " << std::setprecision(16)
+              << cur_kf_->GetState().timestamp_ << " " << cur_kf_->GetLIOPose().translation().transpose();
 
     if (options_.verbose_) {
         LOG(INFO) << "lc: get kf " << cur_kf_->GetID() << " candi: " << candidates_.size();
@@ -138,6 +143,13 @@ void LoopClosing::DetectLoopCandidates() {
         return;
     }
 
+    // A junction briefly opens the view. Keep the approach check across that transition.
+    const auto recent = std::min<size_t>(4, kfs_mapping.size());
+    const bool near_corridor = std::any_of(kfs_mapping.rbegin(), kfs_mapping.rbegin() + recent,
+                                           [](const auto& frame) { return frame->ParallelWallsAtStart(); });
+    const auto passage = sampling::LastPassage(kfs_mapping.size(), [&](size_t i) {
+        return kfs_mapping[i]->ParallelWallsAtStart();
+    });
     for (auto kf : kfs_mapping) {
         if (check_first != nullptr && abs(int(kf->GetID() - check_first->GetID())) <= options_.min_id_interval_) {
             // 同条轨迹内，跳过一定的ID区间
@@ -154,6 +166,12 @@ void LoopClosing::DetectLoopCandidates() {
         double range_th = options_.max_range_;
 
         if (t2d < range_th) {
+            if (near_corridor || kf->ParallelWallsAtStart() || kf->GetID() < passage) {
+                const Vec3d anchor = kf->GetLIOPose().translation();
+                if (!sampling::Reapproached(kf->GetID(), cur_kf_->GetID(), [&](size_t i) {
+                        return (kfs_mapping.at(i)->GetLIOPose().translation() - anchor).norm();
+                    })) continue;
+            }
             LoopCandidate c(kf->GetID(), cur_kf_->GetID());
             c.Tij_ = kf->GetLIOPose().inverse() * cur_kf_->GetLIOPose();
 
@@ -182,7 +200,39 @@ void LoopClosing::ComputeLoopCandidates() {
     std::vector<LoopCandidate> succ_candidates;
     for (const auto& lc : candidates_) {
         LOG(INFO) << "candi " << lc.idx1_ << ", " << lc.idx2_ << " s: " << lc.ndt_score_;
+        if (!(lc.ndt_score_ > options_.ndt_score_th_))
+            LOG(INFO) << "Revisit rejected score " << lc.idx1_ << " " << lc.idx2_ << " " << lc.ndt_score_;
         if (lc.ndt_score_ > options_.ndt_score_th_) {
+            // With sparse scans, one NDT match can rotate the whole graph before
+            // the independent bidirectional revisit check sees the original drift.
+            // Leave large vertical discrepancies on long baselines to that check.
+            if (sparse_corrections_ && !options_.with_height_ &&
+                std::getenv("LF_EXPERIMENT_VERIFIED_REVISITS") && std::getenv("LF_EXPERIMENT_GAP_COAST")) {
+                const auto& a = all_keyframes_.at(lc.idx1_);
+                const auto& b = all_keyframes_.at(lc.idx2_);
+                const SE3 innovation = b->GetOptPose().inverse() * a->GetOptPose() * lc.Tij_;
+                // A low-confidence edge with a large angular innovation can
+                // move a long downstream section even when dz is small.
+                if (lc.ndt_score_ < 1. && (innovation.so3().log().norm() > .02 ||
+                                          innovation.translation().norm() > .6)) {
+                    LOG(INFO) << "Revisit weak innovation " << lc.idx1_ << " " << lc.idx2_
+                              << " m " << innovation.translation().norm()
+                              << " rad " << innovation.so3().log().norm();
+                    continue;
+                }
+                const double dz = (a->GetOptPose() * lc.Tij_).translation().z() - b->GetOptPose().translation().z();
+                if (std::abs(dz) > 2.) {
+                    double traveled = 0.;
+                    for (int j = lc.idx2_; j > lc.idx1_ && traveled <= 150.; --j) {
+                        traveled += (all_keyframes_[j]->GetLIOPose().translation() -
+                                     all_keyframes_[j - 1]->GetLIOPose().translation()).norm();
+                    }
+                    if (traveled > 150.) {
+                        LOG(INFO) << "Revisit deferred to geometry " << lc.idx1_ << " " << lc.idx2_ << " dz " << dz;
+                        continue;
+                    }
+                }
+            }
             succ_candidates.emplace_back(lc);
         }
     }
@@ -237,6 +287,7 @@ void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c) {
         return submap;
     };
 
+    BackgroundBudget budget(options_.online_mode_);
     auto submap_kf1 = build_submap(kf1->GetID(), true);
 
     CloudPtr submap_kf2 = kf2->GetCloud();
@@ -265,10 +316,13 @@ void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c) {
         ndt.setResolution(r);
         rough_map1 = VoxelGrid(submap_kf1, r * 0.1);
         rough_map2 = VoxelGrid(submap_kf2, r * 0.1);
+        budget.Checkpoint();
         ndt.setInputTarget(rough_map1);
         ndt.setInputSource(rough_map2);
+        budget.Checkpoint();
 
         ndt.align(*output, Tw2);
+        budget.Checkpoint();
         Tw2 = ndt.getFinalTransformation();
 
         c.ndt_score_ = ndt.getTransformationProbability();
@@ -371,6 +425,10 @@ void LoopClosing::PoseOptimization() {
     auto v = std::make_shared<miao::VertexSE3>();
     v->SetId(cur_kf_->GetID());
     v->SetEstimate(cur_kf_->GetOptPose());
+    // Relative edges alone leave the world frame undetermined. Pin only
+    // the gauge, never the height of later frames on ramps or stairs.
+    if (sparse_corrections_ && !options_.with_height_ && kf_vert_.empty())
+        v->SetFixed(true);
 
     optimizer_->AddVertex(v);
     kf_vert_.emplace_back(v);
@@ -469,6 +527,17 @@ void LoopClosing::PoseOptimization() {
         }
     }
 
+    for (size_t i = 0; i < candidates_.size(); ++i) {
+        const auto& c = candidates_[i];
+        const auto& edge = edge_loops_[edge_loops_.size() - candidates_.size() + i];
+        const auto residual = [&](const SE3& a, const SE3& b) {
+            return (a * c.Tij_).translation().z() - b.translation().z();
+        };
+        LOG(INFO) << "Revisit solve " << c.idx1_ << " " << c.idx2_ << " " << c.ndt_score_
+                  << " " << edge->Level() << " " << edge->Chi2()
+                  << " " << residual(before_solve.at(c.idx1_), before_solve.at(c.idx2_))
+                  << " " << residual(kf_vert_.at(c.idx1_)->Estimate(), kf_vert_.at(c.idx2_)->Estimate());
+    }
     if (options_.verbose_) {
         LOG(INFO) << "loop outliers: " << cnt_outliers << "/" << edge_loops_.size();
     }

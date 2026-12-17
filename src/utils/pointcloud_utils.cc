@@ -18,6 +18,10 @@ namespace lightning {
 
 /// 体素滤波
 CloudPtr VoxelGrid(CloudPtr cloud, float voxel_size) {
+    return VoxelGridSubset(cloud, voxel_size, nullptr);
+}
+
+CloudPtr VoxelGridSubset(CloudPtr cloud, float voxel_size, pcl::IndicesPtr subset) {
     const float inverse = 1.0f / voxel_size;
     if (!cloud || !std::isfinite(voxel_size) || voxel_size <= 0 || !std::isfinite(inverse))
         throw std::invalid_argument("VoxelGrid requires a cloud and a finite positive leaf size");
@@ -27,22 +31,31 @@ CloudPtr VoxelGrid(CloudPtr cloud, float voxel_size) {
     output->sensor_orientation_ = cloud->sensor_orientation_;
     output->height = 1;
     output->is_dense = true;
-    if (cloud->empty()) return output;
+    const size_t count = subset ? subset->size() : cloud->size();
+    if (!count) return output;
+    auto selected = [&](size_t i) -> const PointType& {
+        return cloud->points.at(subset ? static_cast<size_t>((*subset)[i]) : i);
+    };
 
     Eigen::Vector3f minimum = Eigen::Vector3f::Constant(std::numeric_limits<float>::infinity());
     Eigen::Vector3f maximum = -minimum;
     size_t finite = 0;
-    for (const auto& point : *cloud) {
+    for (size_t i = 0; i < count; ++i) {
+        const auto& point = selected(i);
         const auto xyz = point.getVector3fMap();
         if (!xyz.allFinite()) continue;
         minimum = minimum.cwiseMin(xyz);
         maximum = maximum.cwiseMax(xyz);
         ++finite;
     }
-    if (finite != cloud->size()) {
-        LOG(WARNING) << "VoxelGrid rejected " << cloud->size() - finite << " non-finite points";
+    if (finite != count) {
+        LOG(WARNING) << "VoxelGrid rejected " << count - finite << " non-finite points";
         CloudPtr valid(new PointCloudType);
-        for (const auto& point : *cloud) if (point.getVector3fMap().allFinite()) valid->push_back(point);
+        for (size_t i = 0; i < count; ++i) {
+            const auto& point = selected(i);
+            if (point.getVector3fMap().allFinite()) valid->push_back(point);
+        }
+        subset.reset();
         valid->header = cloud->header;
         valid->sensor_origin_ = cloud->sensor_origin_;
         valid->sensor_orientation_ = cloud->sensor_orientation_;
@@ -72,9 +85,9 @@ CloudPtr VoxelGrid(CloudPtr cloud, float voxel_size) {
         // require memory proportional to point count, not the bounding-box volume.
         struct Entry { std::array<int64_t, 3> key; size_t index; };
         std::vector<Entry> entries;
-        entries.reserve(cloud->size());
-        for (size_t i = 0; i < cloud->size(); ++i) {
-            const auto xyz = (*cloud)[i].getVector3fMap();
+        entries.reserve(finite);
+        for (size_t i = 0; i < finite; ++i) {
+            const auto xyz = selected(i).getVector3fMap();
             entries.push_back({{static_cast<int64_t>(std::floor(xyz.z() * inverse)),
                                 static_cast<int64_t>(std::floor(xyz.y() * inverse)),
                                 static_cast<int64_t>(std::floor(xyz.x() * inverse))}, i});
@@ -86,7 +99,7 @@ CloudPtr VoxelGrid(CloudPtr cloud, float voxel_size) {
             size_t end = first;
             pcl::CentroidPoint<PointType> centroid;
             while (end < entries.size() && entries[end].key == entries[first].key)
-                centroid.add((*cloud)[entries[end++].index]);
+                centroid.add(selected(entries[end++].index));
             PointType point;
             point.getVector4fMap().setZero();
             point.intensity = 0;
@@ -96,12 +109,13 @@ CloudPtr VoxelGrid(CloudPtr cloud, float voxel_size) {
             first = end;
         }
         LOG(INFO) << "VoxelGrid used sparse 64-bit indices: leaf=" << voxel_size
-                  << ", input=" << cloud->size() << ", output=" << output->size();
+                  << ", input=" << finite << ", output=" << output->size();
         return output;
     }
     pcl::VoxelGrid<PointType> voxel;
     voxel.setLeafSize(voxel_size, voxel_size, voxel_size);
     voxel.setInputCloud(cloud);
+    if (subset) voxel.setIndices(subset);
 
     voxel.filter(*output);
     return output;

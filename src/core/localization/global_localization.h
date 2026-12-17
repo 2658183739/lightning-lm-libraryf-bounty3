@@ -14,6 +14,7 @@ class GlobalLocalization {
  public:
     struct Result {
         bool valid = false;
+        bool clear_lead = false;
         SE3 pose;
         double confidence = 0;
     };
@@ -24,7 +25,10 @@ class GlobalLocalization {
                           const std::vector<Keyframe::Ptr>& keyframes, bool optimized);
     bool Init(const std::string& config, const std::string& directory);
     // Single worker only. The caller owns scheduling and temporal confirmation.
-    Result Search(const CloudPtr& scan);
+    void FinishSearch();
+    struct View { SE3 pose; double similarity = 0., rival = 0.; };
+    View Nearby(const CloudPtr& scan, const SE3& estimate) const;
+    Result Search(const CloudPtr& scan, bool exhaustive = true);
 
  private:
     struct Impl;

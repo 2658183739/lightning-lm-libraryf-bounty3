@@ -36,6 +36,7 @@ int main(int argc, char** argv) {
         }
         lightning::SlamSystem::Options options;
         options.online_mode_ = false;
+        options.final_save_ = true;  // The bag is exhausted when we export.
         if (FLAGS_record_bag) options.recording_directory_ = terminal->Directory();
         lightning::SlamSystem system(options);
         if (!system.Init(FLAGS_config)) return 1;

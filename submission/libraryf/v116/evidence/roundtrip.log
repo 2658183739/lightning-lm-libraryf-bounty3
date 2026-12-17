@@ -1,0 +1,28 @@
+test fallback
+In file included from ./dev116/new/src/common/keyframe.cc:1,
+                 from ./export/v116/key-test.cc:1:
+./dev116/new/src/common/keyframe.h: In constructor ‘lightning::Keyframe::Keyframe(long unsigned int, lightning::CloudPtr, lightning::NavState)’:
+./dev116/new/src/common/keyframe.h:82:14: warning: ‘lightning::Keyframe::state_’ will be initialized after [-Wreorder]
+   82 |     NavState state_;  // 卡尔曼滤波器状态
+      |              ^~~~~~
+./dev116/new/src/common/keyframe.h:79:9: warning:   ‘lightning::SE3 lightning::Keyframe::pose_lio_’ [-Wreorder]
+   79 |     SE3 pose_lio_;  // 前端的pose
+      |         ^~~~~~~~~
+./dev116/new/src/common/keyframe.h:22:5: warning:   when initialized here [-Wreorder]
+   22 |     Keyframe(unsigned long id, CloudPtr cloud, NavState state)
+      |     ^~~~~~~~
+PASS snapshot roundtrip for both layouts, nine sizes
+test zstd
+In file included from ./dev116/new/src/common/keyframe.cc:1,
+                 from ./export/v116/key-test.cc:1:
+./dev116/new/src/common/keyframe.h: In constructor ‘lightning::Keyframe::Keyframe(long unsigned int, lightning::CloudPtr, lightning::NavState)’:
+./dev116/new/src/common/keyframe.h:82:14: warning: ‘lightning::Keyframe::state_’ will be initialized after [-Wreorder]
+   82 |     NavState state_;  // 卡尔曼滤波器状态
+      |              ^~~~~~
+./dev116/new/src/common/keyframe.h:79:9: warning:   ‘lightning::SE3 lightning::Keyframe::pose_lio_’ [-Wreorder]
+   79 |     SE3 pose_lio_;  // 前端的pose
+      |         ^~~~~~~~~
+./dev116/new/src/common/keyframe.h:22:5: warning:   when initialized here [-Wreorder]
+   22 |     Keyframe(unsigned long id, CloudPtr cloud, NavState state)
+      |     ^~~~~~~~
+PASS snapshot roundtrip for both layouts, nine sizes

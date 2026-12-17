@@ -31,7 +31,33 @@ void MapChunk::LoadCloud(bool optional) {
     loaded_ = true;
 }
 
+void MapChunk::PackXYZ() {
+    if (!cloud_) return;
+    std::vector<Eigen::Vector3f> packed;
+    packed.reserve(cloud_->size());
+    for (const auto& p : *cloud_) packed.emplace_back(p.getVector3fMap());
+    xyz_.swap(packed);
+    cloud_.reset();
+}
+
+CloudPtr MapChunk::Geometry() const {
+    if (cloud_ || !loaded_) return cloud_;
+    CloudPtr result(new PointCloudType);
+    result->resize(xyz_.size());
+    for (size_t i = 0; i < xyz_.size(); ++i) result->at(i).getVector3fMap() = xyz_[i];
+    return result;
+}
+
+CloudPtr MapChunk::Original() const {
+    if (cloud_ || !loaded_) return cloud_;
+    MapChunk copy;
+    copy.filename_ = filename_;
+    copy.LoadCloud();
+    return copy.cloud_;
+}
+
 void MapChunk::Unload() {
+    std::vector<Eigen::Vector3f>().swap(xyz_);
     cloud_ = nullptr;
     loaded_ = false;
 }

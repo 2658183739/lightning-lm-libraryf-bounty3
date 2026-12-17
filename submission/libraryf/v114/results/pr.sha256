@@ -1,0 +1,4 @@
+547fcdc7e674ede75f656374b7ba7ab4ea90aa2565799b2f15b93fdc37852753  source/bin/run_slam_offline
+ce915fba093afa25f819b4fd3a94cbcfc660c40ad82486a41cb10bbe080fce7f  build/src/liblightning.libs.so
+ed9d121f29bd02142068b3e792d9c16fe988c664d70758cc3d427e8cfdc2aa1a  source/src/core/lio/laser_mapping.cc
+a525e3a40009deb9da45a090f542398ff2613ac85b55db0a3bc82d91db4c74b1  source/src/core/loop_closing/loop_closing.cc

@@ -28,4 +28,5 @@ cmake --install build-pangolin
 export CMAKE_PREFIX_PATH="$repo_dir/.deps${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 colcon build --base-paths . --packages-select lightning --executor sequential \
     --cmake-args -DCMAKE_BUILD_TYPE="$build_type" "${launcher_args[@]}" \
+    "-DLF_NO_OPENCV=${LF_NO_OPENCV:-OFF}" \
     -DPython3_EXECUTABLE=/usr/bin/python3 -DPYTHON_EXECUTABLE=/usr/bin/python3

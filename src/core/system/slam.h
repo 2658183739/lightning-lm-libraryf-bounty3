@@ -44,6 +44,7 @@ class SlamSystem {
     struct Options {
         Options() {}
 
+        bool final_save_ = false;
         bool online_mode_ = true;  // 在线模式，在线模式下会起一些子线程来做异步处理
         bool with_rviz_ = false;
         std::string recording_directory_;  // Empty disables internal recording.
@@ -95,6 +96,7 @@ class SlamSystem {
     bool adaptive_preview_ = false;
     PreviewBudget preview_budget_;
     Options options_;
+    bool finalized_ = false;
     std::atomic_bool running_ = false;
 
     rclcpp::Service<SaveMapService>::SharedPtr savemap_service_ = nullptr;

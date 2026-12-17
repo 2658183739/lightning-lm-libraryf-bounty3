@@ -3,7 +3,11 @@
 //
 
 #include <cstdlib>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include "core/system/slam.h"
+#include "core/lio/compact_pcd.h"
 #include "core/g2p5/g2p5.h"
 #include "core/lio/laser_mapping.h"
 #include "core/loop_closing/loop_closing.h"
@@ -18,7 +22,10 @@
 
 #include <yaml-cpp/yaml.h>
 #include <filesystem>
+#include "utils/deploy_grid.h"
+#ifndef LF_NO_OPENCV
 #include <opencv2/opencv.hpp>
+#endif
 
 namespace lightning {
 
@@ -71,6 +78,10 @@ bool SlamSystem::Init(const std::string& yaml_path) {
         }
 
         if (options_.with_2dvisualization_) {
+#ifdef LF_NO_OPENCV
+            LOG(ERROR) << "2D preview requires LF_NO_OPENCV=OFF. Grid export remains available without preview.";
+            return false;
+#else
             g2p5_->SetMapUpdateCallback([this](g2p5::G2P5MapPtr map) {
                 cv::Mat image = map->ToCV();
                 cv::imshow("map", image);
@@ -82,6 +93,7 @@ bool SlamSystem::Init(const std::string& yaml_path) {
                     cv::waitKey(10);
                 }
             });
+#endif
         }
     }
 
@@ -103,7 +115,8 @@ bool SlamSystem::Init(const std::string& yaml_path) {
         else if (reliability != "reliable") throw std::invalid_argument("sensor_qos must be reliable or best_effort");
 
         imu_sub_ = node_->create_subscription<sensor_msgs::msg::Imu>(
-            imu_topic_, imu_qos, [this](sensor_msgs::msg::Imu::SharedPtr msg) {
+            imu_topic_, imu_qos, [this, trace = ReplayTrace("imu.ns")](sensor_msgs::msg::Imu::SharedPtr msg) {
+                trace(msg->header.stamp);
                 console::ReceivedImu();
                 IMUPtr imu = std::make_shared<IMU>();
                 imu->timestamp = ToSec(msg->header.stamp);
@@ -116,7 +129,8 @@ bool SlamSystem::Init(const std::string& yaml_path) {
             });
 
         cloud_sub_ = node_->create_subscription<sensor_msgs::msg::PointCloud2>(
-            cloud_topic_, lidar_qos, [this](sensor_msgs::msg::PointCloud2::SharedPtr cloud) {
+            cloud_topic_, lidar_qos, [this, trace = ReplayTrace("lidar.ns")](sensor_msgs::msg::PointCloud2::SharedPtr cloud) {
+                trace(cloud->header.stamp);
                 console::ReceivedLidar();
                 sensor_queue_.AddMessage([this, cloud]() { ProcessLidar(cloud); }, cloud->data.size() + sizeof(*cloud) + 256);
             });
@@ -159,6 +173,7 @@ SlamSystem::~SlamSystem() {
 }
 
 void SlamSystem::StartSLAM(std::string map_name) {
+    if (finalized_) throw std::logic_error("Start a new SLAM process after final save");
     map_name_ = map_name;
     running_ = true;
     console::State("mapping");
@@ -206,6 +221,21 @@ bool SlamSystem::SaveMap(const std::string& path) {
         }
     }
 
+    // The save service and subscriptions share ROS's mutually exclusive default
+    // callback group. Both worker queues are idle and the destination was checked.
+    // Repeated exports and retries only read retained frames, never the live index.
+    if (options_.final_save_ && !finalized_) {
+        running_ = false;
+        finalized_ = true;
+        imu_sub_.reset();
+        cloud_sub_.reset();
+        livox_sub_.reset();
+        lio_->ReleaseTrackingIndex();
+#if defined(__GLIBC__)
+        ::malloc_trim(0);
+#endif
+        console::Event("Final save: sensor intake closed. Restart SLAM for a new mapping session.");
+    }
     if (std::getenv("LF_EXPERIMENT_EXPORT_PAIRED_INDEX")) {
         const auto paired_path = std::filesystem::path(save_path) / "before-verified";
         std::filesystem::create_directories(paired_path);
@@ -227,11 +257,17 @@ bool SlamSystem::SaveMap(const std::string& path) {
     TiledMap::Options tm_options;
     tm_options.map_path_ = save_path;
 
-    TiledMap tm(tm_options);
-    SE3 start_pose = lio_->GetAllKeyframes().front()->GetOptPose();
-    tm.ConvertFromFullPCD(global_map, start_pose, save_path);
+    {
+        TiledMap tm(tm_options);
+        SE3 start_pose = lio_->GetAllKeyframes().front()->GetOptPose();
+        tm.ConvertFromFullPCD(global_map, start_pose, save_path, /*export_only=*/true);
+    }  // Drop tile copies before PCL allocates the compression buffers.
+#if defined(__GLIBC__)
+    if (std::getenv("LF_EXPERIMENT_STRUCTURE")) ::malloc_trim(0);
+#endif
 
-    if (pcl::io::savePCDFileBinaryCompressed(save_path + "/global.pcd", *global_map) < 0) return false;
+    if (!structure::SaveCompactPCD(save_path + "/global.pcd", *global_map)) return false;
+    global_map.reset();
     if (!loc::GlobalLocalization::SaveIndex(save_path, frames, options_.with_loop_closing_)) {
         LOG(WARNING) << "Map saved without a global initialization index; use a manual initial pose";
     }
@@ -241,26 +277,13 @@ bool SlamSystem::SaveMap(const std::string& path) {
     if (options_.with_gridmap_) {
         /// 存为ROS兼容的模式
         auto map = g2p5_->GetNewestMap()->ToROS();
-        const int width = map.info.width;
-        const int height = map.info.height;
-
-        cv::Mat nav_image(height, width, CV_8UC1);
-        for (int y = 0; y < height; ++y) {
-            const int rowStartIndex = y * width;
-            for (int x = 0; x < width; ++x) {
-                const int index = rowStartIndex + x;
-                int8_t data = map.data[index];
-                if (data == 0) {                                   // Free
-                    nav_image.at<uchar>(height - 1 - y, x) = 255;  // White
-                } else if (data == 100) {                          // Occupied
-                    nav_image.at<uchar>(height - 1 - y, x) = 0;    // Black
-                } else {                                           // Unknown
-                    nav_image.at<uchar>(height - 1 - y, x) = 128;  // Gray
-                }
-            }
+        std::ofstream pgm(save_path + "/map.pgm", std::ios::binary);
+        const bool written = deploy::WritePGM(pgm, map.info.width, map.info.height, map.data);
+        pgm.close();
+        if (!written || !pgm) {
+            LOG(ERROR) << "failed to write map.pgm";
+            return false;
         }
-
-        cv::imwrite(save_path + "/map.pgm", nav_image);
 
         /// yaml
         std::ofstream yamlFile(save_path + "/map.yaml");

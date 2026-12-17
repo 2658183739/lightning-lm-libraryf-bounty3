@@ -14,6 +14,9 @@ jobs:
     timeout-minutes: 90
     env:
       DEBIAN_FRONTEND: noninteractive
+      LIBRARYF_TARGET_ARCH: "arm64"
+      LIBRARYF_STRICT_TBB: "1"
+      LF_NO_OPENCV: "ON"
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
     steps:
       - uses: actions/checkout@v4

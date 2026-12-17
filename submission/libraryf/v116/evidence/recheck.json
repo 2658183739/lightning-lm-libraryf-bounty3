@@ -1,0 +1,167 @@
+{
+  "reference": "rechecknew",
+  "runs": {
+    "rechecknew": {
+      "lidar": 452,
+      "imu": 8301,
+      "updates": 397,
+      "warnings": 23,
+      "errors": 0,
+      "mode": "localize",
+      "accepted": 204,
+      "attempts": 204,
+      "details": {
+        "first_init_log_s": 0.7443,
+        "tile_hits": 0,
+        "prepared_targets": 0,
+        "peak_messages": null,
+        "peak_bytes": null,
+        "buffered": 53,
+        "checked": 53,
+        "supported_scans": 53,
+        "unbracketed": 0,
+        "history_checked": 0,
+        "history_supported": 0,
+        "first_cloud_s": 1719154017.9,
+        "rejected": 0,
+        "ndt_rejections": 23,
+        "overflow_events": 0,
+        "queue_drops_logged": 0,
+        "imu_bridges": 0,
+        "dr_events": 0,
+        "jumps": 0,
+        "error_lines": 0
+      },
+      "tiles": 1,
+      "trajectory": {
+        "rows": 204,
+        "first_stamp_s": 1719154019.403089,
+        "max_gap_s": 0.3032209873199463,
+        "max_step_m": 0.3736968809784804,
+        "max_quat_norm_error": 2.220446049250313e-16
+      },
+      "first_fix_sensor_s": 1.5031,
+      "transport": {
+        "pose": 8024,
+        "tf": 8024,
+        "paired": 8024,
+        "bad": 0,
+        "max_norm_error": 2.220446049250313e-16,
+        "max_stamp_gap_s": 0.049976826,
+        "max_wall_gap_s": 0.065394821,
+        "stream_max_wall_gap_s": {
+          "pose": 0.065394821,
+          "tf": 0.065260019
+        },
+        "gaps_over_100_250_500_ms": {
+          "pose": [
+            0,
+            0,
+            0
+          ],
+          "tf": [
+            0,
+            0,
+            0
+          ]
+        },
+        "clean": true
+      },
+      "failures": [],
+      "review": [
+        "review timing, matching and fallback warnings in details.*"
+      ],
+      "status": "REVIEW",
+      "vs_reference_m": {
+        "n": 8024,
+        "fraction_of_reference": 1.0,
+        "median": 0.0,
+        "p95": 0.0,
+        "max": 0.0
+      },
+      "budget_transitions": []
+    },
+    "recheckpr": {
+      "lidar": 452,
+      "imu": 8301,
+      "updates": 450,
+      "warnings": 21,
+      "errors": 0,
+      "mode": "localize",
+      "accepted": 203,
+      "attempts": 203,
+      "details": {
+        "first_init_log_s": 0.9253,
+        "tile_hits": 0,
+        "prepared_targets": 0,
+        "peak_messages": null,
+        "peak_bytes": null,
+        "buffered": 0,
+        "checked": 0,
+        "supported_scans": 0,
+        "unbracketed": 0,
+        "history_checked": 0,
+        "history_supported": 0,
+        "first_cloud_s": 1719154017.9,
+        "rejected": 0,
+        "ndt_rejections": 21,
+        "overflow_events": 0,
+        "queue_drops_logged": 0,
+        "imu_bridges": 0,
+        "dr_events": 0,
+        "jumps": 0,
+        "error_lines": 0
+      },
+      "tiles": 1,
+      "trajectory": {
+        "rows": 203,
+        "first_stamp_s": 1719154019.803201,
+        "max_gap_s": 0.30014896392822266,
+        "max_step_m": 0.44450783328047133,
+        "max_quat_norm_error": 2.220446049250313e-16
+      },
+      "first_fix_sensor_s": 1.9032,
+      "transport": {
+        "pose": 7958,
+        "tf": 7958,
+        "paired": 7958,
+        "bad": 12,
+        "max_norm_error": 2.220446049250313e-16,
+        "max_stamp_gap_s": 0.049976826,
+        "max_wall_gap_s": 0.073331296,
+        "stream_max_wall_gap_s": {
+          "pose": 0.073214996,
+          "tf": 0.073331296
+        },
+        "gaps_over_100_250_500_ms": {
+          "pose": [
+            0,
+            0,
+            0
+          ],
+          "tf": [
+            0,
+            0,
+            0
+          ]
+        },
+        "clean": false
+      },
+      "failures": [
+        "pose / TF pairing or consistency"
+      ],
+      "review": [
+        "review timing, matching and fallback warnings in details.*"
+      ],
+      "status": "FAIL",
+      "vs_reference_m": {
+        "n": 7951,
+        "fraction_of_reference": 0.990902293120638,
+        "median": 0.03992391928510779,
+        "p95": 0.11356788179555499,
+        "max": 0.2006406588343692
+      },
+      "budget_transitions": []
+    }
+  }
+}

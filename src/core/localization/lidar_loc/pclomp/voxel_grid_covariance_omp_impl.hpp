@@ -90,14 +90,14 @@ int pclomp::VoxelGridCovariance<PointT>::getNeighborhoodAtPoint7(const PointT& r
                                                                  std::vector<LeafConstPtr>& neighbors) const {
     neighbors.clear();
 
-    Eigen::MatrixXi relative_coordinates(3, 7);
-    relative_coordinates.setZero();
-    relative_coordinates(0, 1) = 1;
-    relative_coordinates(0, 2) = -1;
-    relative_coordinates(1, 3) = 1;
-    relative_coordinates(1, 4) = -1;
-    relative_coordinates(2, 5) = 1;
-    relative_coordinates(2, 6) = -1;
+    static const Eigen::MatrixXi relative_coordinates = [] {
+      Eigen::MatrixXi m = Eigen::MatrixXi::Zero(3, 7);
+      for (int i = 0; i < 3; ++i) {
+        m(i, 1 + 2 * i) = 1;
+        m(i, 2 + 2 * i) = -1;
+      }
+      return m;
+    }();
 
     return getNeighborhoodAtPoint(relative_coordinates, reference_point, neighbors);
 }
@@ -112,20 +112,16 @@ int pclomp::VoxelGridCovariance<PointT>::getNeighborhoodAtPoint1(const PointT& r
 
 template <typename PointT>
 void pclomp::VoxelGridCovariance<PointT>::AddTarget(pclomp::VoxelGridCovariance<PointT>::PointCloudPtr target) {
-    for (size_t cp = 0; cp < target->points.size(); ++cp) {
-        auto key = Pt2Key(target->points[cp].getVector3fMap());
-
-        auto iter = leaves_.find(key);
-        if (iter == leaves_.end()) {
-            Leaf l;
-            l.points_.emplace_back(target->points[cp].getVector3fMap());
-            l.nr_points = 1;
-            leaves_.insert({key, l});
-        } else {
-            auto& leaf = iter->second;
-            leaf.points_.emplace_back(target->points[cp].getVector3fMap());
-            leaf.nr_points++;
-        }
+    // Each target is built once, tile by tile, then finalized once. Fold
+    // points in their input order using double moments in the original
+    // accumulation order. Keep the identity covariance seed.
+    for (const auto& p : target->points) {
+        const Eigen::Vector3f pt = p.getVector3fMap();
+        auto& leaf = leaves_[Pt2Key(pt)];
+        const Eigen::Vector3d pt3d(pt[0], pt[1], pt[2]);
+        leaf.mean_ += pt3d;
+        leaf.matrix_ += pt3d * pt3d.transpose();
+        ++leaf.nr_points;
     }
 }
 
@@ -134,24 +130,12 @@ void pclomp::VoxelGridCovariance<PointT>::ComputeTargetGrids() {
     std::for_each(leaves_.begin(), leaves_.end(), [this](auto& it) {
         Leaf& leaf = it.second;
 
-        for (auto& pt : leaf.points_) {
-            Eigen::Vector3d pt3d(pt[0], pt[1], pt[2]);
-            // Accumulate point sum for centroid calculation
-            leaf.mean_ += pt3d;
-            // Accumulate x*xT for single pass covariance calculation
-            leaf.cov_ += pt3d * pt3d.transpose();
-
-            // Do we need to process all the fields?
-            leaf.centroid += pt;
-        }
-
         // Eigen values and vectors calculated to prevent near singluar matrices
         Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eigensolver;
         Eigen::Matrix3d eigen_val;
         Eigen::Vector3d pt_sum;
         double min_covar_eigvalue;
 
-        leaf.centroid /= static_cast<float>(leaf.nr_points);
         // Point sum used for single pass covariance calculation
         pt_sum = leaf.mean_;
         // Normalize mean
@@ -162,12 +146,12 @@ void pclomp::VoxelGridCovariance<PointT>::ComputeTargetGrids() {
         }
 
         // Single pass covariance calculation
-        leaf.cov_ =
-            (leaf.cov_ - 2 * (pt_sum * leaf.mean_.transpose())) / leaf.nr_points + leaf.mean_ * leaf.mean_.transpose();
-        leaf.cov_ *= (leaf.nr_points - 1.0) / leaf.nr_points;
+        leaf.matrix_ =
+            (leaf.matrix_ - 2 * (pt_sum * leaf.mean_.transpose())) / leaf.nr_points + leaf.mean_ * leaf.mean_.transpose();
+        leaf.matrix_ *= (leaf.nr_points - 1.0) / leaf.nr_points;
 
         // Normalize Eigen Val such that max no more than 100x min.
-        eigensolver.compute(leaf.cov_);
+        eigensolver.compute(leaf.matrix_);
         eigen_val = eigensolver.eigenvalues().asDiagonal();
         auto evecs = eigensolver.eigenvectors();
 
@@ -186,12 +170,12 @@ void pclomp::VoxelGridCovariance<PointT>::ComputeTargetGrids() {
                 eigen_val(1, 1) = min_covar_eigvalue;
             }
 
-            leaf.cov_ = evecs * eigen_val * evecs.inverse();
+            leaf.matrix_ = evecs * eigen_val * evecs.inverse();
         }
 
-        leaf.icov_ = leaf.cov_.inverse();
-        if (leaf.icov_.maxCoeff() == std::numeric_limits<float>::infinity() ||
-            leaf.icov_.minCoeff() == -std::numeric_limits<float>::infinity()) {
+        leaf.matrix_ = leaf.matrix_.inverse().eval();
+        if (leaf.matrix_.maxCoeff() == std::numeric_limits<float>::infinity() ||
+            leaf.matrix_.minCoeff() == -std::numeric_limits<float>::infinity()) {
             leaf.nr_points = -1;
         }
     });

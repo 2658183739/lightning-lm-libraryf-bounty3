@@ -71,6 +71,7 @@ bool PGOImpl::Reset() {
     CleanProblem();
     frames_.clear();
     frames_by_id_.clear();
+    last_lidar_input_time_ = -1.;
     current_frame_ = nullptr;
     last_frame_ = nullptr;
     return true;

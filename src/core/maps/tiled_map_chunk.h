@@ -37,6 +37,13 @@ struct MapChunk {
     /// 卸载本区块
     void Unload();
 
+    // Read-only geometry for static, headless matching. The PCD remains
+    // authoritative for callers needing intensity or acquisition time.
+    void PackXYZ();
+    CloudPtr Geometry() const;
+    CloudPtr Original() const;
+    std::vector<Eigen::Vector3f> xyz_;
+
     int id_ = 0;                  // 该区块ID
     Vec2i grid_ = Vec2i::Zero();  // 网格中心
     std::string filename_;        // 地图文件名

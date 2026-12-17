@@ -5,9 +5,11 @@
 
 #include <glog/logging.h>
 #include <execution>
+#include <array>
 #include <list>
 #include <thread>
-#include <unordered_map>
+#include <cstdint>
+#include <vector>
 
 #include "common/eigen_types.h"
 #include "core/ivox3d/ivox3d_node.hpp"
@@ -17,6 +19,7 @@ namespace lightning {
 
 enum class IVoxNodeType {
     DEFAULT,  // linear ivox
+    XYZ,      // geometry-only cell for the LIO matching cache
     PHC,      // phc ivox
 };
 
@@ -27,6 +30,11 @@ struct IVoxNodeTypeTraits {};
 template <typename PointT, int dim>
 struct IVoxNodeTypeTraits<IVoxNodeType::DEFAULT, PointT, dim> {
     using NodeType = IVoxNode<PointT, dim>;
+};
+
+template <typename PointT, int dim>
+struct IVoxNodeTypeTraits<IVoxNodeType::XYZ, PointT, dim> {
+    using NodeType = IVoxNode<PointT, dim, true>;
 };
 
 template <typename PointT, int dim>
@@ -71,12 +79,29 @@ class IVox {
      * @param points_to_add
      */
     void AddPoints(const PointVector& points_to_add);
+    IVox(const IVox&) = delete;
+    IVox& operator=(const IVox&) = delete;
 
     /// get nn
     bool GetClosestPoint(const PointType& pt, PointType& closest_pt);
 
     /// get nn with condition
     bool GetClosestPoint(const PointType& pt, PointVector& closest_pt, int max_num = 5, double max_range = 5.0);
+
+    // Valid only during one immutable scan update. Cache occupied cells in the
+    // exact stencil order. Distances and the partial sorts still run on every pose.
+    struct Neighborhood {
+        KeyType key;
+        uint64_t generation = 0;
+        int count = -1;
+        std::array<NodeType*, 27> nodes;
+        Neighborhood() {}  // Only [0,count) is read, and key only after filling.
+    };
+
+    // A worker owns this buffer for a short block of independent queries.
+    // Reuse only storage, never candidates from an earlier point.
+    bool GetClosestPoint(const PointType& pt, PointVector& closest_pt, int max_num, double max_range,
+                         std::vector<DistPoint>& candidates, Neighborhood* cells = nullptr);
 
     /// get nn in cloud
     bool GetClosestPoint(const PointVector& cloud, PointVector& closest_cloud);
@@ -98,9 +123,61 @@ class IVox {
     KeyType Pos2Grid(const PtType& pt) const;
 
     Options options_;
-    std::unordered_map<KeyType, typename std::list<std::pair<KeyType, NodeType>>::iterator, math::hash_vec<dim>>
-        grids_map_;                                        // voxel hash map
-    std::list<std::pair<KeyType, NodeType>> grids_cache_;  // voxel cache
+    using Cache = std::list<std::pair<KeyType, NodeType>>;
+    using Cell = typename Cache::iterator;
+    Cache grids_cache_;  // owns the nodes, stable across splice and index growth
+
+    // Most stencil probes miss. Store the hash next to the list iterator so a
+    // miss usually needs no pointer chase. Zero marks an empty bucket. Always
+    // compare the full signed key on a hash hit, including after wraparound.
+    struct Slot {
+        uint64_t hash = 0;
+        Cell cell{};
+    };
+    std::vector<Slot> slots_ = std::vector<Slot>(256);
+    uint64_t generation_ = 0;
+    static uint64_t Hash(const KeyType& k) {
+        uint64_t h = uint64_t(k[0]) * UINT64_C(0x9e3779b185ebca87) +
+                     uint64_t(k[1]) * UINT64_C(0xc2b2ae3d27d4eb4f) +
+                     uint64_t(k[2]) * UINT64_C(0x165667b19e3779f9);
+        h ^= h >> 32;
+        return h ? h : 1;
+    }
+    size_t Locate(const KeyType& key, uint64_t hash) const {
+        const size_t mask = slots_.size() - 1;
+        size_t i = hash & mask;
+        while (slots_[i].hash && (slots_[i].hash != hash || slots_[i].cell->first != key))
+            i = (i + 1) & mask;
+        return i;
+    }
+    Cell Find(const KeyType& key) {
+        const auto& slot = slots_[Locate(key, Hash(key))];
+        return slot.hash ? slot.cell : grids_cache_.end();
+    }
+    void Index(Cell cell) {
+        const auto hash = Hash(cell->first);
+        slots_[Locate(cell->first, hash)] = {hash, cell};
+    }
+    void IndexFront() {
+        if (grids_cache_.size() * 5 <= slots_.size() * 3) return Index(grids_cache_.begin());
+        slots_ = std::vector<Slot>(slots_.size() * 2);
+        for (auto it = grids_cache_.begin(); it != grids_cache_.end(); ++it) Index(it);
+    }
+    void EvictBack() {
+        const auto& key = grids_cache_.back().first;
+        size_t hole = Locate(key, Hash(key));
+        const size_t mask = slots_.size() - 1;
+        // Close a gap only if it lies on the next cell's probe path.
+        for (size_t j = (hole + 1) & mask; slots_[j].hash; j = (j + 1) & mask) {
+            const size_t home = slots_[j].hash & mask;
+            if (((hole - home) & mask) < ((j - home) & mask)) {
+                slots_[hole] = slots_[j];
+                hole = j;
+            }
+        }
+        slots_[hole] = {};
+        grids_cache_.pop_back();
+    }
     std::vector<KeyType> nearby_grids_;                    // nearbys
 };
 
@@ -110,10 +187,10 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
     auto key = Pos2Grid(math::ToEigen<float, dim>(pt));
     std::for_each(nearby_grids_.begin(), nearby_grids_.end(), [&key, &candidates, &pt, this](const KeyType& delta) {
         auto dkey = key + delta;
-        auto iter = grids_map_.find(dkey);
-        if (iter != grids_map_.end()) {
+        auto iter = Find(dkey);
+        if (iter != grids_cache_.end()) {
             DistPoint dist_point;
-            bool found = iter->second->second.NNPoint(pt, dist_point);
+            bool found = iter->second.NNPoint(pt, dist_point);
             if (found) {
                 candidates.emplace_back(dist_point);
             }
@@ -133,6 +210,13 @@ template <int dim, IVoxNodeType node_type, typename PointType>
 bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, PointVector& closest_pt, int max_num,
                                                       double max_range) {
     std::vector<DistPoint> candidates;
+    return GetClosestPoint(pt, closest_pt, max_num, max_range, candidates);
+}
+
+template <int dim, IVoxNodeType node_type, typename PointType>
+bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, PointVector& closest_pt, int max_num,
+                                                      double max_range, std::vector<DistPoint>& candidates, Neighborhood* cells) {
+    candidates.clear();
     candidates.reserve(max_num * nearby_grids_.size());
 
     auto key = Pos2Grid(math::ToEigen<float, dim>(pt));
@@ -146,11 +230,21 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
     }
 #endif
 
-    for (const KeyType& delta : nearby_grids_) {
-        auto dkey = key + delta;
-        auto iter = grids_map_.find(dkey);
-        if (iter != grids_map_.end()) {
-            iter->second->second.KNNPointByCondition(candidates, pt, max_num, max_range);
+    if (cells && cells->count >= 0 && cells->generation == generation_ && cells->key == key) {
+        for (int i = 0; i < cells->count; ++i)
+            cells->nodes[i]->KNNPointByCondition(candidates, pt, max_num, max_range);
+    } else {
+        if (cells) {
+            cells->key = key;
+            cells->generation = generation_;
+            cells->count = 0;
+        }
+        for (const KeyType& delta : nearby_grids_) {
+            auto iter = Find(key + delta);
+            if (iter == grids_cache_.end()) continue;
+            auto& node = iter->second;
+            if (cells) cells->nodes[cells->count++] = &node;
+            node.KNNPointByCondition(candidates, pt, max_num, max_range);
         }
     }
 
@@ -197,14 +291,14 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
 
 template <int dim, IVoxNodeType node_type, typename PointType>
 size_t IVox<dim, node_type, PointType>::NumValidGrids() const {
-    return grids_map_.size();
+    return grids_cache_.size();
 }
 
 template <int dim, IVoxNodeType node_type, typename PointType>
 size_t IVox<dim, node_type, PointType>::NumPoints() const {
     int ret = 0;
-    for (auto& g : grids_map_) {
-        ret += g.second->second.Size();
+    for (const auto& g : grids_cache_) {
+        ret += g.second.Size();
     }
     return ret;
 }
@@ -256,27 +350,27 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointVector& cloud, 
 
 template <int dim, IVoxNodeType node_type, typename PointType>
 void IVox<dim, node_type, PointType>::AddPoints(const PointVector& points_to_add) {
+    ++generation_;
     std::for_each(points_to_add.begin(), points_to_add.end(), [this](const auto& pt) {
         auto key = Pos2Grid(math::ToEigen<float, dim>(pt));
 
-        auto iter = grids_map_.find(key);
-        if (iter == grids_map_.end()) {
+        auto iter = Find(key);
+        if (iter == grids_cache_.end()) {
             PointType center;
             center.getVector3fMap() = key.template cast<float>() * options_.resolution_;
 
             grids_cache_.push_front({key, NodeType(center, options_.resolution_)});
-            grids_map_.insert({key, grids_cache_.begin()});
+            IndexFront();
 
             grids_cache_.front().second.InsertPoint(pt);
 
-            if (grids_map_.size() >= options_.capacity_) {
-                grids_map_.erase(grids_cache_.back().first);
-                grids_cache_.pop_back();
+            if (grids_cache_.size() >= options_.capacity_) {
+                EvictBack();
             }
         } else {
-            iter->second->second.InsertPoint(pt);
-            grids_cache_.splice(grids_cache_.begin(), grids_cache_, iter->second);
-            grids_map_[key] = grids_cache_.begin();
+            iter->second.InsertPoint(pt);
+            grids_cache_.splice(grids_cache_.begin(), grids_cache_, iter);
+            // list::splice keeps the iterator in the index valid.
         }
     });
 }

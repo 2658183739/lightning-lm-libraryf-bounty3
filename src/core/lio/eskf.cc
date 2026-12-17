@@ -236,7 +236,10 @@ void ESKF::Update(ESKF::ObsType obs, const double& R) {
 
             // Q*H^T * R^-1 * r = K * r
             // <-- K ----->
-            K_r = Q_inv.template block<23, 12>(0, 0) * custom_obs_model_.h_x_.transpose() * custom_obs_model_.residual_;
+            // Project before multiplying by the covariance. Avoid a dense 23 x N gain.
+            const Eigen::Matrix<double, 12, 1> projected =
+                custom_obs_model_.h_x_.transpose() * custom_obs_model_.residual_;
+            K_r.noalias() = Q_inv.template block<23, 12>(0, 0) * projected;
 
             // K_H = Q^-1 H^T R^-1 H
             //       <--  K     ->

@@ -1,3 +1,4 @@
+#include "proposal_budget.h"
 #include "core/localization/global_localization.h"
 
 #include <array>
@@ -62,7 +63,10 @@ Descriptor Describe(const CloudPtr& cloud) {
     return result;
 }
 
+// Only the runtime copy is transposed. Preserve the portable ring-major file
+// and the exact summation order while making each inner product contiguous.
 void Normalize(Place& place) {
+    Descriptor normalized{};
     for (int sector = 0; sector < kSectors; ++sector) {
         double norm = 0;
         for (int ring = 0; ring < kRings; ++ring) {
@@ -72,9 +76,11 @@ void Normalize(Place& place) {
         place.populated[sector] = norm > 1e-10;
         if (place.populated[sector]) {
             norm = std::sqrt(norm);
-            for (int ring = 0; ring < kRings; ++ring) place.descriptor[ring * kSectors + sector] /= norm;
+            for (int ring = 0; ring < kRings; ++ring)
+                normalized[sector * kRings + ring] = place.descriptor[ring * kSectors + sector] / norm;
         }
     }
+    place.descriptor = normalized;
 }
 
 bool SamePlace(const SE3& a, const SE3& b, double distance, double angle) {
@@ -155,7 +161,10 @@ bool GlobalLocalization::Init(const std::string& config, const std::string& dire
     LidarLoc::Options options;
     options.map_option_.map_path_ = directory;
     options.update_dynamic_cloud_ = false;
-    options.recognition_only_ = std::getenv("LF_EXPERIMENT_STARTUP_NDT") != nullptr;
+    // The proposal matcher never tracks. The final scan is revalidated
+    // independently with the full tracking matcher. Allow an A/B rollback.
+    const char* mode = std::getenv("LF_EXPERIMENT_STARTUP_NDT");
+    options.recognition_only_ = !mode || std::string(mode) != "0";
     options.force_2d_ = false;
     options.recover_pose_path_.clear();
     impl_->matcher.reset(new LidarLoc(options));
@@ -164,7 +173,40 @@ bool GlobalLocalization::Init(const std::string& config, const std::string& dire
     return true;
 }
 
-GlobalLocalization::Result GlobalLocalization::Search(const CloudPtr& scan) {
+void GlobalLocalization::FinishSearch() {
+    impl_->matcher.reset();
+}
+
+// Local appearance is independent of the NDT optimum. Keep the original
+// heading quantization out of the correction by considering only views
+// facing the same way. No keyframe clock, identifier or traversal order.
+GlobalLocalization::View GlobalLocalization::Nearby(const CloudPtr& scan, const SE3& estimate) const {
+    View best;
+    Place query;
+    query.descriptor = Describe(VoxelGrid(scan, .5f));
+    Normalize(query);
+    if (std::count(query.populated.begin(), query.populated.end(), true) < 18) return best;
+    for (const auto& place : impl_->places) {
+        if ((place.pose.translation() - estimate.translation()).squaredNorm() > 100. ||
+            (place.pose.so3().inverse() * estimate.so3()).log().squaredNorm() > .35 * .35) continue;
+        double sum = 0.;
+        int count = 0;
+        for (int s = 0; s < kSectors; ++s) {
+            if (place.populated[s] || query.populated[s]) ++count;
+            for (int r = 0; r < kRings; ++r)
+                sum += place.descriptor[s * kRings + r] * query.descriptor[s * kRings + r];
+        }
+        const double score = sum / count;
+        if (score > best.similarity) {
+            best.rival = best.similarity;
+            best.similarity = score;
+            best.pose = place.pose;
+        } else best.rival = std::max(best.rival, score);
+    }
+    return best;
+}
+
+GlobalLocalization::Result GlobalLocalization::Search(const CloudPtr& scan, bool exhaustive) {
     Result result;
     CloudPtr sampled = VoxelGrid(scan, .5f);
     if (sampled->size() < 50) return result;
@@ -177,13 +219,13 @@ GlobalLocalization::Result GlobalLocalization::Search(const CloudPtr& scan) {
         for (int shift = 0; shift < kSectors; ++shift) {
             double sum = 0; int count = 0;
             for (int s = 0; s < kSectors; ++s) {
-                const int qs = (s + kSectors - shift) % kSectors;
+                const int qs = s >= shift ? s - shift : s + kSectors - shift;
                 // Penalize missing directions. Intersection-only normalization
                 // can award a near-perfect score to a tiny accidental overlap.
                 if (place.populated[s] || query.populated[qs]) ++count;
                 if (!place.populated[s] || !query.populated[qs]) continue;
                 for (int r = 0; r < kRings; ++r)
-                    sum += place.descriptor[r * kSectors + s] * query.descriptor[r * kSectors + qs];
+                    sum += place.descriptor[s * kRings + r] * query.descriptor[qs * kRings + r];
             }
             const double score = count ? sum / count : 0;
             if (score > best) { best = score; best_shift = shift; }
@@ -195,16 +237,49 @@ GlobalLocalization::Result GlobalLocalization::Search(const CloudPtr& scan) {
                      [](const Candidate& a, const Candidate& b) { return a.descriptor > b.descriptor; });
     if (candidates.empty() || candidates.front().descriptor < .55) return result;
     std::vector<Candidate> selected, accepted;
+    double first_fit = 0, rival_fit = 0;
+    bool shortened = false;
     for (auto candidate : candidates) {
         if (std::any_of(selected.begin(), selected.end(), [&](const Candidate& other) {
                 return SamePlace(candidate.pose, other.pose, 8, M_PI / 4);
             })) continue;
+        // Provisional probes may abstain, never vote, when two separate
+        // basins already conflict or the descriptor head has no viable fit.
+        // The deciding view always visits the entire original candidate set.
+        if (!exhaustive && selected.size() >= 2) {
+            const auto lead = std::max_element(accepted.begin(), accepted.end(),
+                [](const Candidate& a, const Candidate& b) { return a.confidence < b.confidence; });
+            const bool viable = lead != accepted.end() && lead->confidence >= 2.2;
+            const bool conflict = viable && std::any_of(accepted.begin(), accepted.end(), [&](const Candidate& rival) {
+                return rival.confidence >= .9 * lead->confidence &&
+                       !SamePlace(lead->pose, rival.pose, 3, 20 * M_PI / 180);
+            });
+            if (AbstainOnProbe(exhaustive, selected.size(), viable, conflict,
+                               candidates.front().descriptor, candidate.descriptor)) {
+                LOG(INFO) << "Global provisional abstention: conflict=" << conflict;
+                LOG(INFO) << "Global search candidates: tried=" << selected.size()
+                          << " refined=" << accepted.size() << " exhaustive=0 shortened=1";
+                return result;
+            }
+        }
+        if (CanShortlist(exhaustive, selected.size(), candidates.front().descriptor,
+                         first_fit, rival_fit, candidate.descriptor)) {
+            shortened = true;
+            break;
+        }
         selected.push_back(candidate);
-        if (impl_->matcher->RefineInitialCandidate(sampled, candidate.pose, candidate.confidence)) {
+        const bool refined = impl_->matcher->RefineInitialCandidate(sampled, candidate.pose, candidate.confidence);
+        LOG(INFO) << "Global proposal rank=" << selected.size() << " descriptor=" << candidate.descriptor
+                  << " confidence=" << candidate.confidence << " refined=" << refined;
+        if (refined) {
             accepted.push_back(candidate);
+            if (selected.size() == 1) first_fit = candidate.confidence;
+            else rival_fit = std::max<double>(rival_fit, candidate.confidence);
         }
         if (selected.size() == 10) break;
     }
+    LOG(INFO) << "Global search candidates: tried=" << selected.size() << " refined=" << accepted.size()
+              << " exhaustive=" << exhaustive << " shortened=" << shortened;
     std::stable_sort(accepted.begin(), accepted.end(),
                      [](const Candidate& a, const Candidate& b) { return a.confidence > b.confidence; });
     if (accepted.empty() || accepted.front().confidence < 2.2 || accepted.front().descriptor < .55) return result;
@@ -216,6 +291,10 @@ GlobalLocalization::Result GlobalLocalization::Search(const CloudPtr& scan) {
             return result;
         }
     }
+    // Only schedule the third view early if the first two matches both
+    // have a strong descriptor, fit and lead. The third view examines all competitors.
+    result.clear_lead = best.descriptor >= .8 && best.confidence >= 2.6 &&
+                        (accepted.size() == 1 || accepted[1].confidence < .85 * best.confidence);
     result.valid = true; result.pose = best.pose; result.confidence = best.confidence;
     LOG(INFO) << "Global candidate: descriptor=" << best.descriptor << ", NDT=" << best.confidence;
     return result;

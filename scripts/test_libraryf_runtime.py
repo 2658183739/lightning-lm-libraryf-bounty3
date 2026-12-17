@@ -8,6 +8,48 @@ from libraryf_audit import audit, read_console, trajectory, transport
 from libraryf_runtime import check_map, cloud_time, options, timing
 
 
+class ReplayTest(unittest.TestCase):
+    def test_replay_config(self):
+        import yaml
+        from libraryf_runtime import replay_config
+        base = "common: {sensor_qos: best_effort, hz: 10}\nother: 123\n"
+        for qos in ("best_effort", "reliable"):
+            self.assertEqual(yaml.safe_load(replay_config(base, qos)),
+                             {"common": {"sensor_qos": qos, "hz": 10}, "other": 123})
+        with self.assertRaises(ValueError):
+            replay_config(base, "auto")
+        with self.assertRaises(ValueError):
+            replay_config(base.replace("best_effort", "reliable"), "best_effort")
+
+
+class MemoryTest(unittest.TestCase):
+    def test_container_limit(self):
+        from libraryf_runtime import memory_headroom
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            meminfo = base / "meminfo"
+            meminfo.write_text("MemAvailable: 8388608 kB\n")
+            read = lambda: memory_headroom(meminfo, base)
+            self.assertEqual(read(), 8 * 1024**3)
+            ceiling = base / "memory.max"
+            ceiling.write_text("max")
+            self.assertEqual(read(), 8 * 1024**3)
+            ceiling.write_text(str(6 * 1024**3))
+            self.assertEqual(read(), 0)
+            (base / "memory.current").write_text(str(2 * 1024**3))
+            self.assertEqual(read(), 4 * 1024**3)
+            ceiling.write_text("max")
+            (base / "memory").mkdir()
+            (base / "memory/memory.limit_in_bytes").write_text("1048576")
+            usage = base / "memory/memory.usage_in_bytes"
+            usage.write_text("786432")
+            self.assertEqual(read(), 262144)
+            usage.write_text("1114112")
+            self.assertEqual(read(), 0)
+            usage.write_text("unknown")
+            self.assertEqual(read(), 0)
+
+
 class RuntimeTest(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -130,9 +172,19 @@ class RuntimeTest(unittest.TestCase):
             env=options(mode,self.root)
             self.assertEqual(env["LF_EXPERIMENT_LATE_HISTORY"],"1")
             self.assertEqual("LF_EXPERIMENT_STARTUP_NDT" in env,mode=="localize")
+            self.assertEqual(env.get("MALLOC_MMAP_THRESHOLD_"), "2097152" if mode == "slam" else None)
+            self.assertEqual(env["MALLOC_TRIM_THRESHOLD_"], "4194304" if mode == "slam" else "131072")
             if mode=="localize":
                 self.assertEqual(env["OMP_THREAD_LIMIT"],"2")
                 self.assertEqual(env["OMP_WAIT_POLICY"],"PASSIVE")
+
+    def test_single_cpu_localization(self):
+        from unittest.mock import patch
+        with patch("os.cpu_count", return_value=4):
+            env = options("localize", self.root, "0")
+            self.assertEqual(env["MALLOC_MMAP_THRESHOLD_"], "4194304")
+            self.assertEqual(env["MALLOC_TRIM_THRESHOLD_"], "8388608")
+            self.assertEqual(env["OMP_THREAD_LIMIT"], "1")
 
     def test_live(self):
         from libraryf_runtime import live_window

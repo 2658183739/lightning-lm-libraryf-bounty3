@@ -8,6 +8,7 @@
 DEFINE_string(config, "config/m20_pro.yaml", "Sensor configuration YAML (M20 Pro or Mid360)");
 DEFINE_string(map_name, "new_map", "Name of the mapping session");
 DEFINE_bool(rviz, false, "Publish current LiDAR pose, scan and session trajectory for RViz2 (no map)");
+DEFINE_bool(final_save, false, "Stop accepting sensor data on first valid save. Further saves reuse the frozen session.");
 DEFINE_bool(record_bag, false, "Record synchronized, filtered SLAM inputs beside the detailed log");
 
 int main(int argc, char** argv) {
@@ -23,6 +24,7 @@ int main(int argc, char** argv) {
         lightning::YAML_IO yaml(FLAGS_config);
         lightning::SlamSystem::Options options;
         options.online_mode_ = true;
+        options.final_save_ = FLAGS_final_save;
         options.with_rviz_ = FLAGS_rviz;
         if (FLAGS_record_bag) options.recording_directory_ = terminal->Directory();
         lightning::SlamSystem system(options);

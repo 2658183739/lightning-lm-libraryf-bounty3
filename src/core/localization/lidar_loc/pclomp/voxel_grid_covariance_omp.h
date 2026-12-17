@@ -85,26 +85,14 @@ class VoxelGridCovariance : public pcl::VoxelGrid<PointT> {
     typedef std::shared_ptr<pcl::VoxelGrid<PointT>> Ptr;
     typedef std::shared_ptr<const pcl::VoxelGrid<PointT>> ConstPtr;
 
-    /** \brief Simple structure to hold a centroid, covarince and the number of points in a leaf.
-     * Inverse covariance, eigen vectors and engen values are precomputed. */
+    // The builder owns a leaf until it has finalized its statistics.
     struct Leaf {
         EIGEN_MAKE_ALIGNED_OPERATOR_NEW
-
-        /** \brief Constructor.
-         * Sets \ref nr_points, \ref icov_, \ref mean_ and \ref evals_ to 0 and \ref cov_ and \ref evecs_ to the
-         * identity matrix
-         */
-        Leaf() = default;
-
-        /** \brief Get the voxel covariance.
-         * \return covariance matrix
-         */
-        Eigen::Matrix3d getCov() const { return (cov_); }
 
         /** \brief Get the inverse of the voxel covariance.
          * \return inverse covariance matrix
          */
-        Eigen::Matrix3d getInverseCov() const { return (icov_); }
+        Eigen::Matrix3d getInverseCov() const { return matrix_; }
 
         /** \brief Get the voxel centroid.
          * \return centroid
@@ -117,18 +105,10 @@ class VoxelGridCovariance : public pcl::VoxelGrid<PointT> {
         /** \brief 3D voxel centroid */
         Eigen::Vector3d mean_ = Eigen::Vector3d::Zero();
 
-        /** \brief Nd voxel centroid
-         * \note Differs from \ref mean_ when color data is used
-         */
-        Eigen::Vector3f centroid = Eigen::Vector3f::Zero();
-
-        /** \brief Voxel covariance matrix */
-        Eigen::Matrix3d cov_ = Eigen::Matrix3d::Identity();
-
-        /** \brief Inverse of voxel covariance matrix */
-        Eigen::Matrix3d icov_ = Eigen::Matrix3d::Zero();
-
-        std::vector<Eigen::Vector3f> points_;
+        // Sum of outer products with identity seed during construction,
+        // inverse covariance after ComputeTargetGrids. Only valid cells
+        // are exposed to matching. These two matrices never coexist.
+        Eigen::Matrix3d matrix_ = Eigen::Matrix3d::Identity();
     };
 
     /** \brief Const pointer to VoxelGridCovariance leaf structure */

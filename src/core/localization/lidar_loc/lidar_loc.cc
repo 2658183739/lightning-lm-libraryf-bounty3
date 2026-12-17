@@ -1,4 +1,5 @@
 #include <algorithm>
+#include "core/localization/initialization_window.h"
 #include <cstdlib>
 #include <type_traits>
 #include <execution>
@@ -9,6 +10,8 @@
 #include <pcl/pcl_base.h>
 #include <pcl/registration/ndt.h>
 
+#include "tracking_index.h"
+#include "core/localization/global_localization.h"
 #include "pclomp/ndt_omp_impl.hpp"
 #include "pclomp/voxel_grid_covariance_omp_impl.hpp"
 
@@ -44,7 +47,7 @@ double TrackingScore(Ndt& ndt, const CloudPtr& cloud, const SE3& pose) {
         grid.getNeighborhoodAtPoint7(query, leaves);
         for (auto leaf : leaves) {
             const Vec3d diff = q - leaf->mean_;
-            const double w = std::exp(-.5 * d2 * diff.dot(leaf->icov_ * diff));
+            const double w = std::exp(-.5 * d2 * diff.dot(leaf->getInverseCov() * diff));
             if (d2 * w >= 0 && d2 * w <= 1) score -= d1 * w;
         }
     }
@@ -54,21 +57,21 @@ double TrackingScore(Ndt& ndt, const CloudPtr& cloud, const SE3& pose) {
 // Use geometry that is too sparse to form a well-conditioned NDT cell.
 // Arbitrate conflicting NDT and odometry-seeded estimates on the same scan.
 // A missing neighbour contributes zero to the score for either hypothesis.
-bool PreferFineGeometry(const pcl::KdTreeFLANN<PointType>& tree, const CloudPtr& cloud,
+bool PreferFineGeometry(const TrackingIndex& tree, const CloudPtr& cloud,
                         const SE3& coarse, const SE3& fine, bool stable_prior) {
     if (!coarse.matrix().allFinite() || !fine.matrix().allFinite()) return false;
     int valid = 0, coarse_inliers = 0, fine_inliers = 0;
     double coarse_score = 0., fine_score = 0.;
-    std::vector<int> indices(1);
-    std::vector<float> distances(1);
+    size_t index;
+    float distance;
     auto accumulate = [&](const Vec3d& q, int& inliers, double& score) {
         PointType query{};
         query.x = q.x();
         query.y = q.y();
         query.z = q.z();
-        if (!tree.nearestKSearch(query, 1, indices, distances) || distances[0] > .25 * .25) return;
-        if (distances[0] < .15 * .15) ++inliers;
-        score += 1. / (1. + distances[0] / (.09 * .09));
+        if (!tree.nearest(query, index, distance) || distance > .25 * .25) return;
+        if (distance < .15 * .15) ++inliers;
+        score += 1. / (1. + distance / (.09 * .09));
     };
     for (const auto& p : cloud->points) {
         const Vec3d xyz(p.x, p.y, p.z);
@@ -85,12 +88,11 @@ bool PreferFineGeometry(const pcl::KdTreeFLANN<PointType>& tree, const CloudPtr&
 }
 
 // Fit small corrections around the live odometry prediction, never a saved pose.
-bool RefineTracking(const pcl::KdTreeFLANN<PointType>& tree, const CloudPtr& cloud,
+bool RefineTracking(const TrackingIndex& tree, const CloudPtr& cloud,
                     const SE3& prediction, SE3& result, bool rapid_turn) {
     using V6 = Eigen::Matrix<double, 6, 1>;
     using H6 = Eigen::Matrix<double, 6, 6>;
-    const auto target = tree.getInputCloud();
-    if (!target || target->empty() || !prediction.matrix().allFinite()) return false;
+    if (tree.empty() || !prediction.matrix().allFinite()) return false;
     // Translation and rotation regularization, in the sensor-centred frame.
     V6 prior;
     prior << 30., 30., 30., 900., 900., 900.;
@@ -108,8 +110,8 @@ bool RefineTracking(const pcl::KdTreeFLANN<PointType>& tree, const CloudPtr& clo
     }
     const double scale2 = regularize ? .12 * .12 : .09 * .09;
     SE3 pose = prediction;
-    std::vector<int> indices(1);
-    std::vector<float> distances(1);
+    size_t index;
+    float distance;
     for (int step = 0; step < 8; ++step) {
         H6 H = H6::Zero();
         V6 b = V6::Zero();
@@ -124,9 +126,9 @@ bool RefineTracking(const pcl::KdTreeFLANN<PointType>& tree, const CloudPtr& clo
             query.x = q.x();
             query.y = q.y();
             query.z = q.z();
-            if (!tree.nearestKSearch(query, 1, indices, distances) || distances[0] > .25 * .25) continue;
-            const auto& match = target->points[indices[0]];
-            const Vec3d error = q - Vec3d(match.x, match.y, match.z);
+            if (!tree.nearest(query, index, distance) || distance > .25 * .25) continue;
+            const auto* match = tree.point(index);
+            const Vec3d error = q - Vec3d(match[0], match[1], match[2]);
             const double w = 1. / (1. + error.squaredNorm() / scale2);
             const Eigen::Matrix3d cross = SO3::hat(r);
             H.topLeftCorner<3, 3>().diagonal().array() += w;
@@ -225,11 +227,32 @@ bool LidarLoc::Init(const std::string& config_path) {
     options_.map_option_.save_dyn_when_quit_ = yaml.GetValue<bool>("maps", "save_dyn_when_quit");
     options_.map_option_.save_dyn_when_unload_ = yaml.GetValue<bool>("maps", "save_dyn_when_unload");
 
-    warm_target_ = std::getenv("LF_EXPERIMENT_WARM_TARGET") && std::getenv("LF_EXPERIMENT_TRACKING_POINTS") &&
+    if (options_.recognition_only_ &&
+        (options_.map_option_.load_dyn_cloud_ || options_.map_option_.enable_dynamic_polygon_ ||
+         options_.update_dynamic_cloud_)) {
+        options_.recognition_only_ = false;
+    }
+    // On decimated localization scans, a second point fit from the odometry
+    // seed can pull a good NDT solution off the map. Keep the original NDT
+    // confidence tests and DR recovery, and avoid building the unused index.
+    const char* refine = std::getenv("LF_EXPERIMENT_TRACKING_POINTS");
+    const bool decimated = std::getenv("LF_EXPERIMENT_LOAD_BUDGET") &&
+                           YAML::LoadFile(config_path)["fasterlio"]["skip_lidar_num"].as<int>(0) >= 2;
+    bounded_tracking_ = refine && std::string(refine) == "1" && std::getenv("LF_EXPERIMENT_LOAD_BUDGET") &&
+                        !options_.force_2d_ && !options_.enable_icp_adjust_;
+    held_innovation_ = false;
+    refine_tracking_ = refine && std::string(refine) == "1" && !decimated;
+    warm_target_ = std::getenv("LF_EXPERIMENT_WARM_TARGET") && refine_tracking_ &&
                    !options_.recognition_only_ && !options_.enable_icp_adjust_ && !options_.update_dynamic_cloud_ &&
                    !options_.map_option_.load_dyn_cloud_ && !options_.map_option_.enable_dynamic_polygon_ &&
                    options_.map_option_.load_map_size_ == 2 && options_.map_option_.unload_map_size_ == 4;
     map_ = std::make_shared<TiledMap>(options_.map_option_);
+    if (!warm_target_ && !ui_ && refine && std::string(refine) == "1" &&
+        (refine_tracking_ || options_.recognition_only_) &&
+        !options_.enable_icp_adjust_ && !options_.update_dynamic_cloud_ &&
+        !options_.map_option_.load_dyn_cloud_ && !options_.map_option_.enable_dynamic_polygon_) {
+        map_->UseStaticXYZ();
+    }
     if (!map_->LoadMapIndex()) return false;
 
     auto fps = map_->GetAllFP();
@@ -257,6 +280,23 @@ bool LidarLoc::Init(const std::string& config_path) {
     return true;
 }
 
+// Carry one distinctive observation across the NDT cadence gate. Compose
+// with relative odometry, then require fresh geometry at the next match.
+void LidarLoc::RememberView(const CloudPtr& scan, const NavState& state) {
+    if (!views_ || !scan || scan->empty() || !last_abs_pose_set_ || !last_lo_pose_set_ ||
+        !lo_reliable_ || match_fail_count_ || state.timestamp_ <= last_timestamp_ ||
+        state.timestamp_ - last_timestamp_ > .25) return;
+    const SE3 prediction = last_abs_pose_ * last_lo_pose_.inverse() * state.GetPose();
+    const auto view = views_->Nearby(scan, prediction);
+    if (view.similarity > .87 && view.similarity > view.rival + .045 &&
+        (view_time_ < 0 || state.timestamp_ - view_time_ > .25 || view.similarity > view_score_)) {
+        view_time_ = state.timestamp_;
+        view_from_lo_ = view.pose * state.GetPose().inverse();
+        view_score_ = view.similarity;
+        view_rival_ = view.rival;
+    }
+}
+
 bool LidarLoc::ProcessCloud(CloudPtr cloud_input, double scan_end_time) {
     assert(cloud_input != nullptr);
 
@@ -280,7 +320,9 @@ bool LidarLoc::ProcessCloud(CloudPtr cloud_input, double scan_end_time) {
         return false;
     }
     current_scan_ = cloud;
+    if (views_) raw_view_ = cloud_input;
     Align(cloud, scan_end_time);
+    raw_view_.reset();
     return true;
 }
 
@@ -443,7 +485,17 @@ bool LidarLoc::InitWithFP(CloudPtr input, const SE3& fp_pose) {
     // Prefer the supplied pose when fine registration supports it. A broad
     // yaw search can select a different, ambiguous part of a corridor.
     loc_inited_ = Localize(pose_esti, fitness_score, input, output_cloud);
-    if (!loc_inited_) {
+    if (confirmed_anchor_) {
+        if (loc_inited_ && !InitializationWindow::ConsistentFit(*confirmed_anchor_, fp_pose, pose_esti)) {
+            LOG(WARNING) << "Global initialization rejected inconsistent full-resolution fit";
+            loc_inited_ = false;
+        }
+        // One attempt per confirmed seed. Return to place recognition
+        // instead of keeping a stale external pose or accumulating FP history.
+        confirmed_anchor_.reset();
+        initial_pose_set_ = false;
+        if (!loc_inited_) return false;
+    } else if (!loc_inited_) {
         // Let the first sparse scans pass before an expensive global yaw search.
         // Retry fine registration on each scan; bound broad searches in sensor time.
         if (last_yaw_search_time_ < 0) last_yaw_search_time_ = current_timestamp_;
@@ -481,11 +533,11 @@ bool LidarLoc::InitWithFP(CloudPtr input, const SE3& fp_pose) {
         }
 
         //  定位成功，则清空失败记录
-        fp_init_fail_pose_vec_.clear();
+        last_failed_pose_.reset();
     } else {
         // 添加失败历史记录
         LOG(INFO) << "init failed, score: " << fitness_score;
-        fp_init_fail_pose_vec_.emplace_back(fp_pose);
+        last_failed_pose_.emplace(fp_pose);
         fp_last_tried_time_ = current_timestamp_;
     }
     return loc_inited_;
@@ -551,19 +603,17 @@ LidarLoc::PreparedTarget LidarLoc::BuildTarget(TiledMap::Snapshot tiles) {
     PreparedTarget target;
     target.fine = MakeNdt(false);
     target.coarse = MakeNdt(true);
-    CloudPtr all(new PointCloudType);
-    all->reserve(points);
+    std::vector<CloudPtr> clouds;
     for (const auto& tile : tiles) {
         target.fine->AddTarget(tile.cloud);
         target.coarse->AddTarget(tile.cloud);
-        *all += *tile.cloud;
+        clouds.push_back(tile.cloud);
     }
     for (auto& ndt : {target.fine, target.coarse}) {
         ndt->ComputeTargetGrids();
         ndt->initCompute();
     }
-    target.tree.reset(new pcl::KdTreeFLANN<PointType>());
-    target.tree->setInputCloud(all);
+    target.tree = std::make_shared<TrackingIndex>(clouds);
     target.tiles = std::move(tiles);
     return target;
 }
@@ -640,26 +690,33 @@ bool LidarLoc::ConsumeTarget() {
 
 bool LidarLoc::UpdateGlobalMap() {
     if (warm_target_ && loc_inited_ && ConsumeTarget()) return true;
+    UL lock(match_mutex_);
+    // Synchronous refresh holds the same lock as Localize. Do not pin two
+    // generations of all three static indices while building the next.
+    pcl_ndt_.reset();
+    pcl_ndt_rough_.reset();
+    tracking_tree_.reset();
     auto ndt = MakeNdt(false);
     map_->SetNewTargetForNDT(ndt);
     ndt->initCompute();
 
-    UL lock(match_mutex_);
     pcl_ndt_ = ndt;
     // RefineInitialCandidate always requests fine NDT with loc_inited_ false.
     // Keep the coarse grid, ICP and tracking tree on the separate live matcher.
     if (options_.recognition_only_) return true;
-    const char* refine = std::getenv("LF_EXPERIMENT_TRACKING_POINTS");
-    if (refine && std::string(refine) == "1") {
-        const auto cloud = map_->GetAllMap();
-        tracking_tree_.reset();
-        if (cloud && !cloud->empty()) {
-            tracking_tree_.reset(new pcl::KdTreeFLANN<PointType>());
-            tracking_tree_->setInputCloud(cloud);
+    if (refine_tracking_ && map_->HasStaticXYZ()) {
+        tracking_tree_ = std::make_shared<TrackingIndex>(map_->TrackingPoints());
+    } else if (refine_tracking_) {
+        std::vector<CloudPtr> clouds;
+        if (options_.map_option_.load_dyn_cloud_ || options_.update_dynamic_cloud_) {
+            clouds.push_back(map_->GetAllMap());
+        } else {
+            for (const auto& tile : map_->ActiveTiles()) clouds.push_back(tile.cloud);
         }
+        tracking_tree_ = std::make_shared<TrackingIndex>(clouds);
     }
 
-    {
+    if (!loc_inited_ || options_.update_dynamic_cloud_ || options_.map_option_.load_dyn_cloud_) {
         auto ndt_rough = MakeNdt(true);
         map_->SetNewTargetForNDT(ndt_rough);
         // ndt_rough->initCompute();
@@ -692,13 +749,19 @@ void LidarLoc::RefreshMap(bool force) {
     }
 }
 
-void LidarLoc::SetInitialPose(SE3 init_pose) {
+void LidarLoc::SetInitialPose(SE3 init_pose, std::optional<SE3> anchor) {
     UL lock(initial_pose_mutex_);
     loc_inited_ = false;
     last_yaw_search_time_ = -1;
     // map_->ClearMap();
 
     initial_pose_set_ = true;
+    // Do not extrapolate through a previous, lost localization session.
+    match_fail_count_ = 0;
+    lidar_loc_pose_queue_.clear();
+    held_innovation_ = false;
+    view_time_ = -1.;
+    confirmed_anchor_ = anchor;
     initial_pose_ = init_pose;
     LOG(INFO) << "Set initial pose is: " << initial_pose_.translation().transpose();
 }
@@ -760,8 +823,8 @@ void LidarLoc::Align(const CloudPtr& input, double scan_end_time) {
         if (options_.init_with_fp_) {
             /// 从功能点初始化
             /// 如果之前尝试过，那么需要间隔一段时间再进行搜索
-            if (!fp_init_fail_pose_vec_.empty() && current_dr_pose_set_) {
-                SE3 last_tried_pose = fp_init_fail_pose_vec_.back();
+            if (last_failed_pose_.has_value() && current_dr_pose_set_) {
+                SE3 last_tried_pose = *last_failed_pose_;
                 bool should_try =
                     (current_time - fp_last_tried_time_) > 2.0 ||
                     (current_dr_pose_.translation() - last_tried_pose.translation()).norm() > 0.3 ||
@@ -771,7 +834,7 @@ void LidarLoc::Align(const CloudPtr& input, double scan_end_time) {
                     return;
                 }
             } else {
-                LOG(INFO) << "fp tried pose: " << fp_init_fail_pose_vec_.size()
+                LOG(INFO) << "fp has previous attempt: " << last_failed_pose_.has_value()
                           << ", dr pose set: " << current_dr_pose_set_;
             }
 
@@ -792,11 +855,11 @@ void LidarLoc::Align(const CloudPtr& input, double scan_end_time) {
                     LOG(INFO) << "record fp failed time: " << std::setprecision(12) << current_time
                               << ", pose: " << current_dr_pose_.translation().transpose();
                     fp_last_tried_time_ = current_time;
-                    fp_init_fail_pose_vec_.emplace_back(current_dr_pose_);
+                    last_failed_pose_.emplace(current_dr_pose_);
                 }
             } else {
                 fp_last_tried_time_ = 0;
-                fp_init_fail_pose_vec_.clear();
+                last_failed_pose_.reset();
             }
         }
 
@@ -879,6 +942,24 @@ void LidarLoc::Align(const CloudPtr& input, double scan_end_time) {
     SE3 res_of_self = current_pose_esti;
     double score_dr = 0;
 
+    // A strong solution inside both short-horizon predictions makes a second
+    // and third optimization from nearly identical seeds redundant. For weak,
+    // stale, or disagreeing priors keep the full recovery path below.
+    const double dt = current_timestamp_ - last_timestamp_;
+    const auto close_to = [](const SE3& a, const SE3& b, double m, double rad) {
+        return (a.translation() - b.translation()).squaredNorm() <= m * m &&
+               (a.so3().inverse() * b.so3()).log().squaredNorm() <= rad * rad;
+    };
+    const bool supported = bounded_tracking_ && loc_success_lo && lo_reliable_ && match_fail_count_ == 0 &&
+                           last_lo_pose_set_ && current_lo_pose_set_ && last_dr_pose_set_ && current_dr_pose_set_ &&
+                           dt > 0. && dt <= .35 && close_to(guess_from_dr, guess_from_lo, .09, .035);
+    if (supported && refine_tracking_ && score_lo >= std::max(2., options_.min_tracking_confidence_ + .3) &&
+        close_to(res_of_lo, guess_from_lo, .075, .025) && close_to(res_of_lo, guess_from_dr, .09, .035) &&
+        (!try_self || close_to(guess_from_self, guess_from_lo, .15, .12))) {
+        if (try_dr || try_self) VLOG(1) << "Tracking seeds agree";
+        try_dr = try_self = false;
+    }
+
     // 先尝试外部预测，最后用自身
     if (try_dr) {
         /// 尝试DR外推的pose
@@ -919,8 +1000,7 @@ void LidarLoc::Align(const CloudPtr& input, double scan_end_time) {
     }
 
     // Tracking only. Keep global initialization, NDT validity and DR recovery intact.
-    const char* refine = std::getenv("LF_EXPERIMENT_TRACKING_POINTS");
-    if (refine && std::string(refine) == "1" && !dr_fallback && loc_success_lo &&
+    if (refine_tracking_ && !dr_fallback && loc_success_lo &&
         last_lo_pose_set_ && current_lo_pose_set_ && !options_.force_2d_) {
         UL lock(match_mutex_);
         SE3 refined = current_pose_esti;
@@ -987,10 +1067,98 @@ void LidarLoc::Align(const CloudPtr& input, double scan_end_time) {
                  (arbitrate && std::string(arbitrate) == "1" &&
                   PreferFineGeometry(*tracking_tree_, input, current_pose_esti, refined, stable_prior)))) {
                 if (support + margin < fitness_score) LOG(INFO) << "Tracking geometry arbitration: " << support;
+                // On compact static maps constrain the second fit to the local NDT basin.
+                if (bounded_tracking_ && !options_.recognition_only_ &&
+                    !options_.update_dynamic_cloud_ && !options_.map_option_.load_dyn_cloud_ &&
+                    !options_.allow_default_initialization_ && map_->IndexedChunks() == 1) {
+                    const auto change = (current_pose_esti.inverse() * refined).log();
+                    const double magnitude = std::max(change.head<3>().norm(), 2. * change.tail<3>().norm());
+                    if (magnitude > .04) {
+                        refined = current_pose_esti * SE3::exp(change * (.04 / magnitude));
+                        support = TrackingScore(*pcl_ndt_, input, refined);
+                        if (!std::isfinite(support) || support < options_.min_tracking_confidence_) {
+                            refined = current_pose_esti;
+                            support = fitness_score;
+                        }
+                    }
+                }
                 current_pose_esti = refined;
                 fitness_score = support;
                 LOG(INFO) << "Tracking refinement accepted: " << support;
             }
+        }
+    }
+
+    if (views_ && raw_view_ && !raw_view_->empty() && loc_success_lo && !dr_fallback && tracking_tree_) {
+        auto view = views_->Nearby(raw_view_, current_pose_esti);
+        const bool carry = current_lo_pose_set_ && lo_reliable_ && view_time_ >= 0. &&
+                           current_timestamp_ > view_time_ && current_timestamp_ - view_time_ <= .25 &&
+                           view_score_ > view.similarity;
+        if (carry) view = {view_from_lo_ * current_lo_pose_, view_score_, view_rival_};
+        view_time_ = -1.;
+        const double shift = (view.pose.translation() - current_pose_esti.translation()).norm();
+        const bool distinctive = view.similarity > .975 && view.similarity > view.rival + .10;
+        // Weak retrieval is reserved for larger drift and must improve the scan score.
+        if (view.similarity > .87 && view.similarity > view.rival + .045 && shift > (distinctive ? .35 : .75)) {
+            UL lock(match_mutex_);
+            SE3 trial = view.pose;
+            const bool fit = RefineTracking(*tracking_tree_, input, view.pose, trial, false);
+            const double support = fit ? TrackingScore(*pcl_ndt_, input, trial) : 0.;
+            const bool accept = fit && std::isfinite(support) &&
+                                support >= options_.min_tracking_confidence_ &&
+                                support > (distinctive ? .78 : 1.02) * fitness_score &&
+                                (trial.translation() - view.pose.translation()).norm() < .35;
+            LOG(INFO) << "View match " << std::setprecision(15) << current_timestamp_ << " " << view.similarity << " "
+                      << view.rival << " " << shift << " " << support << " " << fitness_score << " "
+                      << view.pose.translation().transpose() << " " << trial.translation().transpose() << " " << accept;
+            if (accept) {
+                current_pose_esti = trial;
+                fitness_score = support;
+            }
+        }
+    }
+
+    bool delayed_held = false;
+    if (delayed_support_ && !delayed_support_->empty() && current_lo_pose_set_ && loc_success_lo && !dr_fallback) {
+        UL lock(match_mutex_);
+        const auto inverse = current_lo_pose_.inverse();
+        const double fine = TrackingScore(*pcl_ndt_, delayed_support_, current_pose_esti * inverse);
+        const double prior = TrackingScore(*pcl_ndt_, delayed_support_, guess_from_lo * inverse);
+        if (std::isfinite(fine) && std::isfinite(prior) && prior > 1.15 * fine &&
+            prior >= options_.min_tracking_confidence_ && supported && !held_innovation_ &&
+            close_to(guess_from_lo, guess_from_dr, .05, .025) &&
+            !close_to(guess_from_lo, current_pose_esti, .12, .04)) {
+            const double primary = TrackingScore(*pcl_ndt_, input, guess_from_lo);
+            if (primary >= options_.min_tracking_confidence_ && primary >= .97 * fitness_score) {
+                current_pose_esti = guess_from_lo;
+                fitness_score = primary;
+                delayed_held = true;
+            }
+        }
+        LOG(INFO) << "Late lidar map support " << delayed_support_->size() << " estimate " << fine
+                  << " prior " << prior << " held " << delayed_held << " scans " << delayed_scans_;
+    }
+    // A single NDT optimum can jump to a parallel surface even at rest.
+    // Check the original scan at the odometry prediction, never invent a
+    // score. Require measured map support and allow a persistent correction
+    // through on the next scan, including after a loss of odometry.
+    const bool may_hold = supported && !held_innovation_ && !dr_fallback &&
+                          close_to(guess_from_lo, guess_from_dr, .04, .025) &&
+                          close_to(guess_from_lo, last_abs_pose_, .10, .075) &&
+                          close_to(guess_from_lo, current_pose_esti, .65, .20) &&
+                          (current_pose_esti.translation() - guess_from_lo.translation()).norm() > .16;
+    held_innovation_ = delayed_held;
+    if (may_hold) {
+        UL lock(match_mutex_);
+        const double support = TrackingScore(*pcl_ndt_, input, guess_from_lo);
+        if (std::isfinite(support) && support >= options_.min_tracking_confidence_ &&
+            support >= .70 * fitness_score) {
+            LOG(INFO) << "Tracking innovation checked: shift="
+                      << (current_pose_esti.translation() - guess_from_lo.translation()).norm()
+                      << ", support=" << support << ", ndt=" << fitness_score;
+            current_pose_esti = guess_from_lo;
+            fitness_score = support;
+            held_innovation_ = true;
         }
     }
 
@@ -1168,8 +1336,14 @@ bool LidarLoc::Localize(SE3& pose, double& confidence, CloudPtr input, CloudPtr 
 
     UL lock(match_mutex_);
     NDTType::Ptr ndt = nullptr;
-
+    auto ensure_coarse = [this] {
+        if (pcl_ndt_rough_) return;
+        auto coarse = MakeNdt(true);
+        map_->SetNewTargetForNDT(coarse);
+        pcl_ndt_rough_ = std::move(coarse);
+    };
     if (use_rough_res) {
+        ensure_coarse();
         ndt = pcl_ndt_rough_;
     } else {
         ndt = pcl_ndt_;
@@ -1185,6 +1359,7 @@ bool LidarLoc::Localize(SE3& pose, double& confidence, CloudPtr input, CloudPtr 
     // on the coarse grid, then require a supported match on the fine grid again.
     if (loc_inited_ && !use_rough_res &&
         (!ndt->hasConverged() || !std::isfinite(confidence) || confidence < min_confidence)) {
+        ensure_coarse();
         pcl_ndt_rough_->setInputSource(input);
         pcl_ndt_rough_->align(*output, guess_pose);
         if (pcl_ndt_rough_->hasConverged() &&

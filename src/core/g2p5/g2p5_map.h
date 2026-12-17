@@ -11,7 +11,9 @@
 
 #include <bitset>
 #include <nav_msgs/msg/occupancy_grid.hpp>
+#ifndef LF_NO_OPENCV
 #include <opencv2/core.hpp>
+#endif
 
 namespace lightning::g2p5 {
 
@@ -46,8 +48,10 @@ class G2P5Map {
     /// 转换至ros occupancy grid
     nav_msgs::msg::OccupancyGrid ToROS();
 
+#ifndef LF_NO_OPENCV
     /// 转换至opencv::Mat
     cv::Mat ToCV();
+#endif
 
     /// 清空内部数据
     void ReleaseResources();

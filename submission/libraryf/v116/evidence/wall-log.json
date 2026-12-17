@@ -1,0 +1,138 @@
+{
+  "znew": {
+    "startup_and_walls": [
+      "Low scan support confirmed before map insertion, stride=3 voxel=0.30",
+      "Wall tracking active=1 scan=100 time=1700000009.899974",
+      "Wall tracking active=0 scan=272 time=1700000027.099974",
+      "Wall tracking active=1 scan=374 time=1700000037.299983",
+      "Wall tracking active=0 scan=545 time=1700000054.399974",
+      "Wall tracking active=1 scan=581 time=1700000057.999974"
+    ],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 0,
+    "time_recovered": 0
+  },
+  "zJ": {
+    "startup_and_walls": [
+      "Low scan support confirmed before map insertion, stride=3 voxel=0.30",
+      "Wall tracking active=1 scan=100 time=1700000009.899974",
+      "Wall tracking active=0 scan=272 time=1700000027.099974",
+      "Wall tracking active=1 scan=374 time=1700000037.299991",
+      "Wall tracking active=0 scan=545 time=1700000054.399974",
+      "Wall tracking active=1 scan=582 time=1700000058.099974"
+    ],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 0,
+    "time_recovered": 0
+  },
+  "zK": {
+    "startup_and_walls": [
+      "Low scan support confirmed before map insertion, stride=3 voxel=0.30",
+      "Wall tracking active=1 scan=99 time=1700000009.799991",
+      "Wall tracking active=0 scan=272 time=1700000027.099974",
+      "Wall tracking active=1 scan=374 time=1700000037.299974",
+      "Wall tracking active=0 scan=545 time=1700000054.399983",
+      "Wall tracking active=1 scan=582 time=1700000058.099974"
+    ],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 0,
+    "time_recovered": 0
+  },
+  "zL": {
+    "startup_and_walls": [
+      "Low scan support confirmed before map insertion, stride=3 voxel=0.30",
+      "Wall tracking active=1 scan=100 time=1700000009.899974",
+      "Wall tracking active=0 scan=272 time=1700000027.099974",
+      "Wall tracking active=1 scan=374 time=1700000037.299974",
+      "Wall tracking active=0 scan=545 time=1700000054.399974",
+      "Wall tracking active=1 scan=583 time=1700000058.199974"
+    ],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 0,
+    "time_recovered": 0
+  },
+  "zA": {
+    "startup_and_walls": [
+      "Opposing walls confirmed before map insertion, stride=3 voxel=0.30",
+      "Wall tracking active=0 scan=545 time=1700000054.399974",
+      "Wall tracking active=1 scan=581 time=1700000057.999974"
+    ],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 0,
+    "time_recovered": 0
+  },
+  "zB": {
+    "startup_and_walls": [
+      "Opposing walls confirmed before map insertion, stride=3 voxel=0.30",
+      "Wall tracking active=0 scan=544 time=1700000054.299991",
+      "Wall tracking active=1 scan=582 time=1700000058.099974"
+    ],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 0,
+    "time_recovered": 0
+  },
+  "zC": {
+    "startup_and_walls": [
+      "Opposing walls confirmed before map insertion, stride=3 voxel=0.30",
+      "Wall tracking active=0 scan=543 time=1700000054.199974",
+      "Wall tracking active=1 scan=582 time=1700000058.099974"
+    ],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 0,
+    "time_recovered": 0
+  },
+  "zoffice": {
+    "startup_and_walls": [],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 53,
+    "time_recovered": 0
+  },
+  "zfront": {
+    "startup_and_walls": [],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 0,
+    "time_recovered": 0
+  },
+  "zrear": {
+    "startup_and_walls": [],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 0,
+    "time_recovered": 0
+  },
+  "z2": {
+    "startup_and_walls": [],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 191,
+    "time_recovered": 0
+  },
+  "old3": {
+    "startup_and_walls": [],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 191,
+    "time_recovered": 0
+  },
+  "same4": {
+    "startup_and_walls": [],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 0,
+    "time_recovered": 0
+  },
+  "y1": {
+    "startup_and_walls": [],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 191,
+    "time_recovered": 0
+  },
+  "y2": {
+    "startup_and_walls": [],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 191,
+    "time_recovered": 0
+  },
+  "old2": {
+    "startup_and_walls": [],
+    "yaml": "edf88793930dc108eb7419661ffb88495f917cf93eea47e677ede4aa497f6bca",
+    "supported_late": 191,
+    "time_recovered": 0
+  }
+}

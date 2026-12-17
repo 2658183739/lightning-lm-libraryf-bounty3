@@ -1,0 +1,7 @@
+Linux x86_64 / ROS humble / 4 CPUs
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sdf       1007G   52G  904G   6% /
+MemAvailable:   13406716 kB
+SwapFree:        3515428 kB
+OK: library and online executables have x86_64 ELF headers.
+OK: local ROS prefix, Python interfaces and both online executables.
