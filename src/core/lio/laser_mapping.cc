@@ -991,7 +991,20 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             const bool reversal = long_joint_gap && previous.vel_.dot(tangent) > .5 && chord.dot(tangent) > .4 * span &&
                                   (best.pos-previous.pos_).dot(tangent) < 0. && std::abs(best.angle.z()) < .3;
             if (reversal) LOG(INFO) << "Rejected reverse chord";
-            if (!reversal && verified_short && (confirmed || std::abs(best.angle.z()) > .35 || translation || (uncertain && best.score > original.score)) && best.score > base + 10 && check > held + 8 &&
+            // A near right-angle match on one wall can beat the straight
+            // prediction on both ray splits. They share the same scene.
+            // Large heading jumps need a second source of information:
+            // a compatible turn rate, or the independent arc search.
+            const bool corroborated_turn = measures_.imu_.size() >= 12 &&
+                std::abs(yaw_hint - best.angle.z()) < .25;
+            const bool ambiguous_turn = long_joint_gap && !confirmed && !corroborated_turn &&
+                std::abs(best.angle.z()) > 1.2 && yaw_disagreement > .6;
+            if (ambiguous_turn) {
+                LOG(WARNING) << "Unverified turn after outage " << best.angle.z()
+                             << " yaw innovation " << yaw_disagreement << " imu hint " << yaw_hint
+                             << " scan_end " << std::setprecision(15) << lidar_end_time_;
+            }
+            if (!ambiguous_turn && !reversal && verified_short && (confirmed || std::abs(best.angle.z()) > .35 || translation || (uncertain && best.score > original.score)) && best.score > base + 10 && check > held + 8 &&
                 std::min(best.score, check) > .08 * rays.size()) {
                 seed.pos_ = best.pos;
                 seed.rot_ = rotation(best.angle) * previous.rot_;

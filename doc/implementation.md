@@ -663,6 +663,16 @@ gains above seven and six on the respective ray sets. Reject a second
 boundary maximum. This is a local heading seed. It does not establish
 a global fix after an extended loss of both sensors.
 
+A long simultaneous outage can make a near-right-angle match on a
+single wall score well on both subsets. When this broad search suggests
+an absolute heading increment over 1.2 rad, and innovation exceeds
+0.6 rad, require arc confirmation or a compatible inertial turn hint
+(at least 12 IMU readings and disagreement below 0.25 rad). Otherwise
+log the veto and retain the existing prediction for scan matching.
+This guard can reject a real sharp turn when the IMU is also missing.
+It does not identify the global location or establish that tracking
+has recovered. Test sharp turns and repeated corridors on unseen runs.
+
 Keep raw filter height, gravity odometry and graph-adjusted keyframes
 separate. A trial roll/pitch prior failed under mixed sensor loss and was
 removed. The raw estimator remains free to move in three dimensions.
