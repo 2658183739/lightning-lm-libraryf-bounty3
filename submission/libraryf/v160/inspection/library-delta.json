@@ -1,0 +1,63 @@
+{
+  "raw": {
+    "offline": 5451,
+    "online": 5452,
+    "common": 5451,
+    "first_only_offline_s": null,
+    "first_only_online_s": 1109.3000240325928,
+    "first_over_1mm_s": null,
+    "median_m": 0.0,
+    "p95_m": 0.0,
+    "max_m": 0.0
+  },
+  "gravity": {
+    "offline": 5451,
+    "online": 5452,
+    "common": 5451,
+    "first_only_offline_s": null,
+    "first_only_online_s": 1109.3000240325928,
+    "first_over_1mm_s": null,
+    "median_m": 0.0,
+    "p95_m": 0.0,
+    "max_m": 0.0
+  },
+  "saved": {
+    "offline": 3900,
+    "online": 3900,
+    "common": 3899,
+    "first_only_offline_s": 1109.1000249385834,
+    "first_only_online_s": 1109.3000240325928,
+    "first_over_1mm_s": null,
+    "median_m": 0.0,
+    "p95_m": 0.0,
+    "max_m": 0.0
+  },
+  "map": [
+    {
+      "group": "libLive",
+      "case": "libonline-4",
+      "reference": "library/liboffline-4",
+      "leaf_m": 0.25,
+      "points": 2055807,
+      "cells": 658509,
+      "ref_cells": 658511,
+      "overlap": 658399,
+      "jaccard": 0.9996629320960005,
+      "sha256": "786c2abf2b123b77f76725007052e11c68adc941b7f599f1b5525fe90a1ea57e",
+      "ref_sha256": "faae4d242ed3f1c2b89709abf6c410115c0449c094b11fbc7314f58ba3c46d4f"
+    },
+    {
+      "group": "libLive",
+      "case": "libonline-4",
+      "reference": "library/liboffline-4",
+      "leaf_m": 0.5,
+      "points": 2055807,
+      "cells": 225124,
+      "ref_cells": 225116,
+      "overlap": 225086,
+      "jaccard": 0.9996979844906153,
+      "sha256": "786c2abf2b123b77f76725007052e11c68adc941b7f599f1b5525fe90a1ea57e",
+      "ref_sha256": "faae4d242ed3f1c2b89709abf6c410115c0449c094b11fbc7314f58ba3c46d4f"
+    }
+  ]
+}

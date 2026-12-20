@@ -40,7 +40,9 @@ def check(bag, directory):
         meta = yaml.safe_load((bag / "metadata.yaml").read_text())["rosbag2_bagfile_information"]
     except yaml.YAMLError as exc:
         raise ValueError("Invalid rosbag metadata") from exc
-    if meta["storage_identifier"] != "sqlite3" or meta.get("compression_mode"):
+    if (meta["storage_identifier"] != "sqlite3" or
+            meta.get("compression_mode") not in (None, "", "none") or
+            meta.get("compression_format") not in (None, "")):
         return dict(status="REVIEW", reason="Header verification requires uncompressed SQLite3")
     stamps = {key: [] for key, _ in TOPICS.values()}
     for name in meta["relative_file_paths"]:

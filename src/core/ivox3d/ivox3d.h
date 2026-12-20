@@ -101,7 +101,26 @@ class IVox {
     // A worker owns this buffer for a short block of independent queries.
     // Reuse only storage, never candidates from an earlier point.
     bool GetClosestPoint(const PointType& pt, PointVector& closest_pt, int max_num, double max_range,
-                         std::vector<DistPoint>& candidates, Neighborhood* cells = nullptr);
+                         std::vector<DistPoint>& candidates, Neighborhood* cells = nullptr,
+                         bool* unchanged = nullptr);
+
+    // Recovery scoring uses only min(distance^2, cap), never the identity
+    // of a nearest point. Visit the same cells without sorting or storing hits.
+    float CappedSquaredDistance(const PointType& pt, float cap) {
+        static_assert(node_type == IVoxNodeType::XYZ && dim == 3);
+        const auto key = Pos2Grid(math::ToEigen<float, dim>(pt));
+        const Eigen::Vector3f query = pt.getVector3fMap();
+        for (const auto& delta : nearby_grids_) {
+            const auto iter = Find(key + delta);
+            if (iter == grids_cache_.end()) continue;
+            const auto& node = iter->second;
+            for (size_t i = 0; i < node.Size(); ++i) {
+                const Eigen::Vector3f diff = node.GetPoint(i).getVector3fMap() - query;
+                cap = std::min(cap, diff.squaredNorm());
+            }
+        }
+        return cap;
+    }
 
     /// get nn in cloud
     bool GetClosestPoint(const PointVector& cloud, PointVector& closest_cloud);
@@ -215,7 +234,9 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
 
 template <int dim, IVoxNodeType node_type, typename PointType>
 bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, PointVector& closest_pt, int max_num,
-                                                      double max_range, std::vector<DistPoint>& candidates, Neighborhood* cells) {
+                                                      double max_range, std::vector<DistPoint>& candidates,
+                                                      Neighborhood* cells, bool* unchanged) {
+    if (unchanged) *unchanged = false;
     candidates.clear();
     candidates.reserve(max_num * nearby_grids_.size());
 
@@ -239,6 +260,15 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
             cells->generation = generation_;
             cells->count = 0;
         }
+        // The stencil probes independent buckets. Issue reads together
+        // before following any collision chain. Keep the exact visit order.
+#if defined(__GNUC__) || defined(__clang__)
+        if (cells && nearby_grids_.size() >= 19) {
+            const size_t mask = slots_.size() - 1;
+            for (const auto& delta : nearby_grids_)
+                __builtin_prefetch(&slots_[Hash(key + delta) & mask], 0, 1);
+        }
+#endif
         for (const KeyType& delta : nearby_grids_) {
             auto iter = Find(key + delta);
             if (iter == grids_cache_.end()) continue;
@@ -249,6 +279,7 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
     }
 
     if (candidates.empty()) {
+        if (unchanged) closest_pt.clear();
         return false;
     }
 
@@ -282,6 +313,19 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
     }
 #endif
 
+    // The XYZ cache stores no per-hit attributes. Compare the ordered
+    // inputs to the plane fit directly, before expanding to PCL points.
+    if constexpr (node_type == IVoxNodeType::XYZ) {
+        if (unchanged && closest_pt.size() == candidates.size() &&
+            std::equal(candidates.begin(), candidates.end(), closest_pt.begin(),
+                       [](const auto& hit, const auto& point) {
+                           return hit.point->x() == point.x && hit.point->y() == point.y &&
+                                  hit.point->z() == point.z;
+                       })) {
+            *unchanged = true;
+            return true;
+        }
+    }
     closest_pt.clear();
     for (auto& it : candidates) {
         closest_pt.emplace_back(it.Get());

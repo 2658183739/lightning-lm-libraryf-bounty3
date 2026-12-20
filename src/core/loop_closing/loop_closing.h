@@ -5,6 +5,7 @@
 #ifndef LIGHTNING_LOOP_CLOSING_H
 #define LIGHTNING_LOOP_CLOSING_H
 
+#include <array>
 #include "common/keyframe.h"
 #include "common/loop_candidate.h"
 #include "utils/async_message_process.h"
@@ -70,7 +71,11 @@ class LoopClosing {
     void ComputeLoopCandidates();
 
     /// 计算单个回环候选
-    void ComputeForCandidate(LoopCandidate& c);
+    struct SourcePyramid {
+        CloudPtr scan;
+        std::array<CloudPtr, 4> levels;
+    };
+    void ComputeForCandidate(LoopCandidate& c, SourcePyramid& source);
     void ComputeIsolatedCandidate(LoopCandidate& c);
 
     /// 优化位姿

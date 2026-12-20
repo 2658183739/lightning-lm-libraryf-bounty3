@@ -82,6 +82,14 @@ class SensorTests(unittest.TestCase):
             meta = dict(storage_identifier="sqlite3", relative_file_paths=names)
             (root / "metadata.yaml").write_text(yaml.safe_dump(dict(rosbag2_bagfile_information=meta)))
             self.assertEqual(check(root, root)["status"], "CLEAN")
+            for mode, fmt, status in (("", "", "CLEAN"), ("none", "", "CLEAN"),
+                                      ("file", "zstd", "REVIEW"), ("message", "", "REVIEW"),
+                                      ("none", "zstd", "REVIEW"), ("unknown", "", "REVIEW")):
+                meta.update(compression_mode=mode, compression_format=fmt)
+                (root / "metadata.yaml").write_text(yaml.safe_dump(dict(rosbag2_bagfile_information=meta)))
+                self.assertEqual(check(root, root)["status"], status)
+            meta.update(compression_mode="none", compression_format="")
+            (root / "metadata.yaml").write_text(yaml.safe_dump(dict(rosbag2_bagfile_information=meta)))
             (root / "imu.ns").write_text("1\n0\n")
             self.assertEqual(check(root, root)["status"], "REVIEW")
             (root / "imu.ns").write_text("0\n0\n")

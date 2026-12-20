@@ -1,0 +1,5 @@
+group,case,event
+stationA,drop6-4,I1220 18:11:41.708725  6446 laser_mapping.cc:1128] Reacquire dual fit distance 0.0117728 angle 0.00796353 pending 0
+official,drop6-4,I1220 19:09:41.226114 13352 laser_mapping.cc:1182] Reacquire dual fit distance 0.0117728 angle 0.00796353 pending 0
+control,drop6-1,I1220 18:00:15.893133  5269 laser_mapping.cc:1128] Reacquire dual fit distance 0.0117728 angle 0.00796353 pending 0
+extra,drop6-1,I1220 18:10:31.115599  6237 laser_mapping.cc:1182] Reacquire dual fit distance 0.0117728 angle 0.00796353 pending 0

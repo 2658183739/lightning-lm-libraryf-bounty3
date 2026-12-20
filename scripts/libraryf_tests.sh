@@ -120,6 +120,7 @@ python3 -m compileall -q scripts
 python3 scripts/test_libraryf_runtime.py
 python3 scripts/test_libraryf_elf.py
 python3 scripts/test_libraryf_sensors.py
+python3 scripts/test_libraryf_player_profile.py
 python3 scripts/test_libraryf_motion.py
 python3 scripts/test_libraryf_health.py
 python3 - <<'PY'

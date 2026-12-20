@@ -43,6 +43,7 @@ class ImuProcess {
     bool IsIMUInited() const { return imu_need_init_ == false; }
     void SetGapCoast(bool enabled) { gap_coast_ = enabled; }
     double TotalCoastSeconds() const { return coast_seconds_; }
+    bool RecoveringLongCoast(double stamp) const { return stamp < long_coast_until_; }
     bool Coasted() const { return coasted_; }
     void SetClockDeskew(bool enabled) { clock_deskew_ = enabled; }
     void SetUseIMUFilter(bool enabled) { use_imu_filter_ = enabled; }
@@ -83,6 +84,8 @@ class ImuProcess {
 
     bool gap_coast_ = false;
     double coast_seconds_ = 0.;
+    double long_coast_until_ = 0.;
+    double recovery_until_ = 0.;
     bool coasted_ = false;
     bool clock_deskew_ = false;
     bool use_imu_filter_ = true;
@@ -106,6 +109,7 @@ inline ImuProcess::~ImuProcess() {}
 
 inline void ImuProcess::Reset() {
     coast_seconds_ = 0.;
+    recovery_until_ = long_coast_until_ = 0.;
     mean_acc_ = Vec3d(0, 0, -1.0);
     mean_gyr_ = Vec3d(0, 0, 0);
     angvel_last_.setZero();
@@ -239,6 +243,11 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
     // velocity, limit the angular extrapolation horizon and increase uncertainty.
     // Never integrate a single impact acceleration across an entire outage.
     auto coast = [&](double seconds, double age, const Vec3d *other = nullptr) {
+        // Age includes earlier scans in the same interruption.
+        // Require a clean interval to leave recovery after a long outage.
+        if (age + seconds >= 1. || pcl_end_time < long_coast_until_) {
+            long_coast_until_ = pcl_end_time + 5.;
+        }
         coast_seconds_ += seconds;
         coasted_ = true;
         LOG(WARNING) << "IMU coast span_s=" << seconds << " age_s=" << age
@@ -248,6 +257,16 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
         const auto bias = kf_state.GetX().bg_;
         const double horizon = std::clamp(0.12 - age, 0., seconds);
         Vec3d rate = bias + (gyro - bias) * (horizon / seconds);
+        // An isolated body swing is a poor long-horizon tilt predictor.
+        // Bound the unobserved part, keeping the measured yaw unchanged.
+        if (!other && meas.imu_.empty() && seconds > .06 && age < .12) {
+            const Vec3d up = kf_state.GetX().rot_.inverse() * Vec3d::UnitZ();
+            const Vec3d swing = gyro - bias - (gyro - bias).dot(up) * up;
+            if (swing.norm() * horizon > .045) {
+                rate -= swing * (std::max(0., horizon - std::max(0., .04 - age)) / seconds);
+                LOG(INFO) << "Limited angular coast " << swing.norm() << " for " << horizon;
+            }
+        }
         // Trust the missing part of a turn only if the measured rates
         // at both ends independently support the same direction. A step
         // from rest or a sign reversal does not locate the turn in time.
@@ -270,6 +289,20 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
         acc_s_last_.setZero();
     };
 
+    // Preserve the regular midpoint prediction within the ESKF's 100 ms
+    // step bound. Empty scans and longer outages still use the coast model.
+    constexpr double max_prediction_step = .1;
+    // After a timeout or a multi-scan outage, do not alternate between
+    // extrapolation and mid-point integration across repeated holes.
+    // Require five seconds of clean sensor time before relaxing again.
+    auto needs_coast = [&](double gap, double stamp, bool timeout) {
+        if (gap <= .025) return false;
+        if (timeout || gap > 2. * max_prediction_step || stamp < recovery_until_) {
+            recovery_until_ = stamp + 5.;
+            return true;
+        }
+        return gap > max_prediction_step;
+    };
     for (auto it_imu = v_imu.begin(); it_imu < (v_imu.end() - 1); it_imu++) {
         auto &&head = *(it_imu);
         auto &&tail = *(it_imu + 1);
@@ -293,7 +326,7 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
         acc = acc_avr;
         gyro = angvel_avr;
 
-        if (gap_coast_ && tail->timestamp - head->timestamp > .025) {
+        if (gap_coast_ && needs_coast(tail->timestamp - head->timestamp, tail->timestamp, false)) {
             coast(dt, std::max(0., integration_start - head->timestamp), &tail->angular_velocity);
             imu_state = kf_state.GetX();
             imu_pose_.emplace_back(tail->timestamp - pcl_beg_time, acc_s_last_, angvel_last_,
@@ -306,10 +339,10 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
         // Keep the original error path for unbounded or invalid gaps. Only bridge a
         // short, fully bracketed interval after IMU filtering, without fabricating
         // packets or feeding estimates back into the filter.
-        const bool bridge = dt > 0.1 && dt <= 0.2 && head->timestamp >= integration_start &&
+        const bool bridge = dt > max_prediction_step && dt <= 0.2 && head->timestamp >= integration_start &&
                             std::getenv("LF_EXPERIMENT_BOUNDED_IMU_GAP") &&
                             gyro.allFinite() && acc.allFinite() && mean_acc_.norm() > 1e-6;
-        if (dt > 0.1 && !bridge) {
+        if (dt > max_prediction_step && !bridge) {
             LOG(ERROR) << "get abnormal dt: " << dt;
             kf_state.SetTime((*it_imu)->timestamp);
             break;
@@ -362,7 +395,9 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
     double note = pcl_end_time > imu_end_time ? 1.0 : -1.0;
     dt = use_clock_deskew ? std::max(0.0, pcl_end_time - std::max(imu_end_time, integration_start))
                           : note * (pcl_end_time - imu_end_time);
-    if (gap_coast_ && dt > 0 && (pcl_end_time - imu_end_time > .025 || meas.imu_.empty())) {
+    // At a timeout even a partial scan can be the start of a long loss.
+    if (gap_coast_ && dt > 0 &&
+        (needs_coast(pcl_end_time - imu_end_time, pcl_end_time, !meas.imu_covers_end_) || meas.imu_.empty())) {
         gyro = v_imu.back()->angular_velocity;
         coast(dt, std::max(0., integration_start - imu_end_time));
     } else {
@@ -402,12 +437,19 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, ESKF &kf_state, C
         const SE3 end_lidar_from_world = (SE3(imu_state.rot_, imu_state.pos_) * body_from_lidar).inverse();
         size_t next = 1;
         size_t cached_next = 0;
+        size_t first_index = 0;
+        SO3 first_rotation(imu_pose_.front().rot);
         Vec3d relative_rotation = Vec3d::Zero();
         for (auto& point : pcl_out->points) {
             const double offset = point.timestamp / 1000.0;
             while (next < imu_pose_.size() && imu_pose_[next].offset_time < offset) ++next;
             const auto& first = imu_pose_[next - 1];
-            SO3 rotation(first.rot);
+            // Sorted returns in one IMU interval share the same rotation anchor.
+            if (first_index != next - 1) {
+                first_index = next - 1;
+                first_rotation = SO3(first.rot);
+            }
+            SO3 rotation(first_rotation);
             Vec3d position(first.pos);
             if (offset < first.offset_time) {
                 // A non-normalized stream can contain points from the preceding scan.

@@ -29,14 +29,14 @@ struct Patch {
     CloudPtr fit, test;
     Grid walls;
 };
-Patch Sample(const Frames &frames, int center) {
+Patch Sample(const Frames &frames, int center, bool raw_pose=false) {
     CloudPtr raw[2] = {CloudPtr(new PointCloudType), CloudPtr(new PointCloudType)};
-    const Vec3d origin = frames[center]->GetOptPose().translation();
+    const Vec3d origin = (raw_pose ? frames[center]->GetLIOPose() : frames[center]->GetOptPose()).translation();
     for (int i = std::max(0, center - 9); i <= std::min(int(frames.size())-1, center + 9); ++i) {
         const auto cloud = frames[i]->GetCloud();
         if (!cloud) continue;
         const auto state = frames[i]->GetState();
-        const auto world = frames[i]->GetOptPose() * SE3(state.offset_R_lidar_,state.offset_t_lidar_);
+        const auto world = (raw_pose ? frames[i]->GetLIOPose() : frames[i]->GetOptPose()) * SE3(state.offset_R_lidar_,state.offset_t_lidar_);
         for (const auto &p : *cloud) {
             const Vec3d q = XYZ(p);
             if (!q.allFinite() || q.squaredNorm() < 4.) continue;
@@ -82,7 +82,7 @@ std::vector<Seed> Vote(const Grid &a, const Grid &b) {
     std::stable_sort(seeds.begin(),seeds.end(),[](const Seed &x,const Seed &y){return x.votes>y.votes;});
     return seeds;
 }
-bool Fit(const Tree &tree, const CloudPtr &src, SE3 &t) {
+bool Fit(const Tree &tree, const CloudPtr &src, SE3 &t, bool correct_reflection=false) {
     std::vector<int> ids(1);
     std::vector<float> dist(1);
     for (int iter=0;iter<36;++iter) {
@@ -102,7 +102,12 @@ bool Fit(const Tree &tree, const CloudPtr &src, SE3 &t) {
         Eigen::JacobiSVD<Mat3d> svd(cross-sum*a*b.transpose(),Eigen::ComputeFullU|Eigen::ComputeFullV);
         if (svd.singularValues()[1]<sum) return false;
         Mat3d R=svd.matrixU()*svd.matrixV().transpose();
-        if (R.determinant()<0.) return false;
+        if (R.determinant()<0.) {
+            if (!correct_reflection) return false;
+            Mat3d sign=Mat3d::Identity();
+            sign(2,2)=-1.;
+            R=svd.matrixU()*sign*svd.matrixV().transpose();
+        }
         SE3 delta(SO3(R),a-R*b);
         t=delta*t;
         if (iter>=18 && delta.log().norm()<.0002) break;
@@ -182,13 +187,13 @@ bool RedistributeYaw(const Frames &f, int a, int b, const std::vector<Vec3d> &x,
 }
 } // namespace
 
-bool WideRevisit(const Frames &frames,std::vector<SE3> &output) {
+static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose) {
     const int n=frames.size();
     if (n<40) return false;
     std::vector<double> s(n,0.);
     std::vector<Vec3d> x;
     for (int i=0;i<n;++i) {
-        const auto t=frames[i]->GetOptPose();
+        const auto t=(raw_pose ? frames[i]->GetLIOPose() : frames[i]->GetOptPose());
         if (!t.matrix().allFinite()) return false;
         x.push_back(t.translation());
         if (i) s[i]=s[i-1]+(x[i]-x[i-1]).norm();
@@ -204,9 +209,15 @@ bool WideRevisit(const Frames &frames,std::vector<SE3> &output) {
             a=i; b=j; span=s[j]-s[i]; break;
         }
     }
-    if (a<0) return false;
-    const auto p=Sample(frames,a), q=Sample(frames,b);
-    if (p.walls.size()<30 || q.walls.size()<30) return false;
+    if (a<0) {
+        LOG(INFO) << "Wide revisit: no eligible pair";
+        return false;
+    }
+    const auto p=Sample(frames,a,raw_pose), q=Sample(frames,b,raw_pose);
+    if (p.walls.size()<30 || q.walls.size()<30) {
+        LOG(INFO) << "Wide revisit: sparse walls " << a << " " << b << " " << p.walls.size() << " " << q.walls.size();
+        return false;
+    }
     Tree fit,back,valid,reverse;
     back.setInputCloud(q.fit);
     fit.setInputCloud(p.fit); valid.setInputCloud(p.test); reverse.setInputCloud(q.test);
@@ -221,7 +232,7 @@ bool WideRevisit(const Frames &frames,std::vector<SE3> &output) {
     // Score both directions on training data. Reserve odd scans exclusively
     // for validation of the selected transform, never for model selection.
     BackgroundBudget budget;
-    for (size_t i=0;i<10;++i) {
+    for (size_t i=0;i<std::min<size_t>(10,seeds.size());++i) {
         budget.Checkpoint();
         auto t=seeds[i].transform;
         if (seeds[i].votes<25 || !Fit(fit,q.fit,t)) continue;
@@ -233,8 +244,10 @@ bool WideRevisit(const Frames &frames,std::vector<SE3> &output) {
     const double after=check(valid,reverse,p,q,best);
     const Vec3d corr=best.translation()-prior.translation();
     const Vec3d omega=best.so3().log();
-    const bool accept=after>.29 && after>before+.14 && corr.norm()<.055*span &&
-                      omega.head<2>().norm()<.16 && std::abs(omega.z())<.52;
+    const char* reason = !(after>.29) ? "support" : !(after>before+.14) ? "gain" :
+        !(corr.norm()<.055*span) ? "translation" : !(omega.head<2>().norm()<.16) ? "tilt" :
+        !(std::abs(omega.z())<.52) ? "yaw" : nullptr;
+    const bool accept = reason == nullptr;
     // Integrate smoothly rotated increments, then spread the remaining
     // translation by distance. Never move stationary poses relative to one another.
     std::vector<Vec3d> pos(n),angle(n);
@@ -264,10 +277,179 @@ bool WideRevisit(const Frames &frames,std::vector<SE3> &output) {
     LOG(INFO)<<"Wide revisit: "<<a<<" "<<b<<" pillars "<<p.walls.size()<<" "<<q.walls.size()
              <<" vote "<<seeds[0].votes<<" fit "<<score<<" test "<<before<<" -> "<<after
              <<" delta "<<corr.transpose()<<" rot "<<omega.transpose()<<" accepted "<<applied;
+    if (accept) reason = applied ? "accepted" : "strain";
+    LOG(INFO) << "Wide decision " << a << " " << b << " " << reason << " span_m " << span
+              << " prior_dz_m " << prior.translation().z() << " measured_dz_m " << best.translation().z()
+              << " integrated_residual_m " << residual.transpose();
     if (!applied) return false;
     for (int i=0;i<n;++i)
-        output.emplace_back(SO3::exp(angle[i])*frames[i]->GetOptPose().so3(), pos[i]+u[i]*residual);
+        output.emplace_back(SO3::exp(angle[i])*(raw_pose ? frames[i]->GetLIOPose() : frames[i]->GetOptPose()).so3(), pos[i]+u[i]*residual);
     return true;
 }
-} // namespace lightning
+bool WideRevisit(const Frames &frames,std::vector<SE3> &output) {
+    if (frames.size()<40) return false;
+    const double coast=frames.back()->imu_coast_seconds_-frames.front()->imu_coast_seconds_;
+    const double elapsed=frames.back()->GetState().timestamp_-frames.front()->GetState().timestamp_;
+    const double gaps=frames.back()->lidar_gap_seconds_-frames.front()->lidar_gap_seconds_;
+    // Raw odometry is a useful alternative only while scans remain sufficiently continuous.
+    LOG(INFO)<<"Wide coast "<<coast<<" lidar gaps "<<gaps<<" elapsed "<<elapsed;
+    if (coast>5. && elapsed>0. && gaps>=0. && gaps<.15*elapsed && TryWide(frames,output,true)) return true;
+    return TryWide(frames,output,false);
+}
 
+bool BridgeRevisits(const Frames &frames, size_t last, std::vector<SE3> &output, std::vector<std::pair<size_t,size_t>>& anchors) {
+    const int n=frames.size();
+    std::vector<double> s(n);
+    std::vector<Vec3d> x;
+    for (int i=0;i<n;++i) {
+        x.push_back(frames[i]->GetOptPose().translation());
+        if (!x.back().allFinite()) return false;
+        if (i) s[i]=s[i-1]+(x[i]-x[i-1]).norm();
+    }
+    struct Anchor {int a,b; SE3 adjust;};
+    std::vector<Anchor> candidates;
+    BackgroundBudget budget;
+    int attempts=0;
+    for (int b=n-1, prev=n; b>int(last)+9 && n-b<=250; --b) {
+        if (prev<n && s[prev]-s[b]<5.) continue;
+        int a=-1;
+        double d=18.;
+        for(int i=0;i<int(last) && s[b]-s[i]>180.;++i) {
+            const double xy=(x[b]-x[i]).head<2>().norm();
+            if(xy<d) {d=xy;a=i;}
+        }
+        if(a<0 || std::abs(x[b].z()-x[a].z())<1.6) continue;
+        if(++attempts>42) break;
+        prev=b;
+        const auto p=Sample(frames,a),q=Sample(frames,b);
+        LOG(INFO)<<"Bridge pair "<<a<<" "<<b<<" s "<<s[b]-s[last]<<" centers "<<x[a].transpose()<<" / "<<x[b].transpose()
+                 <<" walls "<<p.walls.size()<<" "<<q.walls.size();
+        if(p.walls.size()<15 || q.walls.size()<15) continue;
+        Tree fit,back,valid,reverse;
+        fit.setInputCloud(p.fit); back.setInputCloud(q.fit);
+        valid.setInputCloud(p.test); reverse.setInputCloud(q.test);
+        const auto seeds=Vote(p.walls,q.walls);
+        double score=0.;
+        SE3 best;
+        int picked=-3;
+        for(int i=-2;i<std::min<int>(8,seeds.size());++i){
+            budget.Checkpoint();
+            SE3 t;
+            if(i==-2){
+                if(candidates.empty()) continue;
+                t=candidates.back().adjust;
+                t.translation()=t*x[b]-x[a];
+            } else if(i<0){t.translation()=x[b]-x[a];t.translation().z()=0.;}
+            else {if(seeds[i].votes<20) continue;t=seeds[i].transform;}
+            if(!Fit(fit,q.fit,t,true)) continue;
+            const double trial=std::min(Support(fit,q.fit,t),Support(back,p.fit,t.inverse()));
+            if(trial>score){score=trial;best=t;picked=i;}
+        }
+        if(score==0.) { LOG(INFO)<<"Bridge no match "<<a<<" "<<b;continue;}
+        const double after=std::min(Support(valid,q.test,best),Support(reverse,p.test,best.inverse()));
+        const SE3 prior(SO3(),x[b]-x[a]);
+        const double before=std::min(Support(valid,q.test,prior),Support(reverse,p.test,prior.inverse()));
+        const Vec3d delta=best.translation()-prior.translation(), omega=best.so3().log();
+        LOG(INFO)<<"Bridge match "<<a<<" "<<b<<" support "<<before<<" "<<score<<" "<<after
+                 <<" delta "<<delta.transpose()<<" rot "<<omega.transpose()<<" seed "<<picked;
+        if(score<.12 || after<.12 || std::sqrt(score*after)<.145 || after<before+.12 || omega.head<2>().norm()>.16 ||
+           std::abs(omega.z())>.35 || delta.norm()>.055*(s[b]-s[a])) continue;
+        candidates.push_back({a,b,SE3(best.so3(),x[a]+best.translation()-best.so3()*x[b])});
+    }
+    std::vector<Anchor> matches;
+    for (const auto& v:candidates) {
+        for (const auto& w:candidates) {
+            const double dist=std::abs(s[v.b]-s[w.b]);
+            if (dist<12. || dist>65. || std::abs(s[v.a]-s[w.a])<10.) continue;
+            const Vec3d mid=.5*(x[v.b]+x[w.b]);
+            if ((v.adjust*mid-w.adjust*mid).norm()>.25+.035*dist ||
+                (v.adjust.so3().inverse()*w.adjust.so3()).log().norm()>.025+.001*dist) continue;
+            LOG(INFO)<<"Bridge consistent "<<v.b<<" "<<w.b;
+            matches.push_back(v);
+            break;
+        }
+    }
+    if(matches.size()<3 || s[matches.front().b]-s[matches.back().b]<32.) return false;
+    // Grow a confirmed chain only when two distinct local patch fits
+    // agree and the change from the nearest established anchor is bounded.
+    std::vector<Anchor> extra;
+    for (const auto& v:candidates) {
+        if (v.b>=matches.back().b) continue;
+        const auto& ref=matches.back();
+        const double gap=s[ref.b]-s[v.b];
+        const Vec3d center=.5*(x[ref.b]+x[v.b]);
+        if(gap>100. || (ref.adjust*center-v.adjust*center).norm()>.3+.06*gap ||
+           (ref.adjust.so3().inverse()*v.adjust.so3()).log().norm()>.03+.0015*gap) continue;
+        for (const auto& w:candidates) {
+            double dist=std::abs(s[v.b]-s[w.b]);
+            if (dist<5. || dist>20. || std::abs(s[v.a]-s[w.a])<1.5) continue;
+            const Vec3d mid=.5*(x[v.b]+x[w.b]);
+            if ((v.adjust*mid-w.adjust*mid).norm()>.10+.03*dist ||
+                (v.adjust.so3().inverse()*w.adjust.so3()).log().norm()>.012+.0012*dist) continue;
+            LOG(INFO)<<"Bridge extra "<<v.b<<" "<<w.b;
+            extra.push_back(v);
+            break;
+        }
+    }
+    matches.insert(matches.end(),extra.begin(),extra.end());
+    std::reverse(matches.begin(),matches.end());
+    int l=last;
+    SE3 from;
+    output.reserve(n);
+    for(int i=0;i<=l;++i) output.push_back(frames[i]->GetOptPose());
+    for(const auto& v:matches) {
+        anchors.emplace_back(v.a,v.b);
+        const double length=s[v.b]-s[l];
+        if (!(length>1e-6)) return false;
+        const Vec3d omega=(from.so3().inverse()*v.adjust.so3()).log();
+        // Interior rotation offsets vanish at the measured anchors. Use the
+        // lever arm of each step to minimize non-rigid translation strain.
+        Vec3d correction;
+        auto fit = [&](double damping) {
+            std::array<Vec3d,3> offset{Vec3d::Zero(),Vec3d::Zero(),Vec3d::Zero()};
+            auto rotation=[&](double u) {
+                Vec3d extra=Vec3d::Zero();
+                for(int j=0;j<3;++j) extra+=offset[j]*std::sin((j+1)*M_PI*u);
+                return SO3::exp(extra)*from.so3()*SO3::exp(u*omega);
+            };
+            Vec3d pos;
+            for(int iter=0;iter<3;++iter) {
+                std::array<Mat3d,3> jac{Mat3d::Zero(),Mat3d::Zero(),Mat3d::Zero()};
+                pos=from*x[l];
+                for(int i=l+1;i<=v.b;++i) {
+                    const double mid=(.5*(s[i-1]+s[i])-s[l])/length;
+                    const Vec3d step=rotation(mid)*(x[i]-x[i-1]);
+                    pos+=step;
+                    if(iter==2) output.emplace_back(rotation((s[i]-s[l])/length)*frames[i]->GetOptPose().so3(),pos);
+                    else for(int j=0;j<3;++j) jac[j]-=SO3::hat(step)*std::sin((j+1)*M_PI*mid)/(j+1);
+                }
+                if(iter==2) break;
+                Mat3d normal=damping*Mat3d::Identity();
+                for(const auto& m:jac) normal+=m*m.transpose();
+                const Vec3d solve=normal.ldlt().solve(v.adjust*x[v.b]-pos);
+                for(int j=0;j<3;++j) {
+                    offset[j]+=jac[j].transpose()*solve/(j+1);
+                    if(!offset[j].allFinite() || offset[j].norm()>.09) {
+                        return false;
+                    }
+                }
+            }
+            correction=v.adjust*x[v.b]-pos;
+            return correction.allFinite() && correction.norm() <= .065*length;
+        };
+        // Retry only from the last accepted anchor. Each fit must satisfy
+        // the same rotation and fractional translation bounds.
+        bool fitted=false;
+        for (double damping : {225., 400., 900.}) {
+            output.resize(l+1);
+            if (fit(damping)) { fitted=true; break; }
+        }
+        if (!fitted) return false;
+        for(int i=l+1;i<=v.b;++i) output[i].translation()+=correction*((s[i]-s[l])/length);
+        l=v.b;
+        from=v.adjust;
+    }
+    for(int i=l+1;i<n;++i) output.push_back(from*frames[i]->GetOptPose());
+    return true;
+}
+}

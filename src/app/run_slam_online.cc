@@ -1,6 +1,7 @@
 #include <gflags/gflags.h>
 #include <glog/logging.h>
 #include <tbb/global_control.h>
+#include "utils/mapping_runtime.h"
 #include "io/yaml_io.h"
 #include "core/system/slam.h"
 #include "utils/console.h"
@@ -12,6 +13,7 @@ DEFINE_bool(final_save, false, "Stop accepting sensor data on first valid save. 
 DEFINE_bool(record_bag, false, "Record synchronized, filtered SLAM inputs beside the detailed log");
 
 int main(int argc, char** argv) {
+    const int concurrency = lightning::MappingConcurrency();
     google::InitGoogleLogging(argv[0]);
     FLAGS_colorlogtostderr = true;
     FLAGS_stderrthreshold = google::INFO;
@@ -19,7 +21,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<lightning::console::Session> terminal;
     try {
         terminal = std::make_unique<lightning::console::Session>("Mapping", true);
-        tbb::global_control parallelism(tbb::global_control::max_allowed_parallelism, 4);
+        tbb::global_control parallelism(tbb::global_control::max_allowed_parallelism, concurrency);
         rclcpp::init(argc, argv);
         lightning::YAML_IO yaml(FLAGS_config);
         lightning::SlamSystem::Options options;

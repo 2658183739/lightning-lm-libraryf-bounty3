@@ -1,5 +1,6 @@
 // Synthetic geometry only. Nonzero true separation, no closing constraint.
 #include "common/keyframe.h"
+#include "core/loop_closing/revisit_support.h"
 #include <cassert>
 #include <algorithm>
 #include <random>
@@ -8,7 +9,16 @@ bool WideRevisit(const std::vector<Keyframe::Ptr>&, std::vector<SE3>&);
 }
 using namespace lightning;
 
+static void CheckRevisitSupport() {
+    using namespace revisit_support;
+    assert(!HasBothSurfaces(0, 100));
+    assert(!HasBothSurfaces(100, 0));
+    assert(!HasBothSurfaces(7, 33));
+    assert(HasBothSurfaces(8, 32));
+}
+
 int main() {
+    CheckRevisitSupport();
     std::mt19937 gen(12345);
     std::uniform_real_distribution<double> xy(-14.,14.), z(.5,5.);
     const Vec3d separation(2.,-1.,.08);

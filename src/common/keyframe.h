@@ -28,6 +28,7 @@ class Keyframe {
     // Cumulative missing IMU time when this graph frame was captured.
     // Set once before the frame is published. Not part of the map format.
     double imu_coast_seconds_ = 0.;
+    double lidar_gap_seconds_ = 0.;
 
     unsigned long GetID() const { return id_; }
     CloudPtr GetCloud() const;

@@ -47,25 +47,47 @@ bool LocSystem::Init(const std::string &yaml_path, const std::string &map_overri
 
     auto imu_qos = rclcpp::QoS(rclcpp::KeepLast(1000));
     auto lidar_qos = rclcpp::QoS(rclcpp::KeepLast(16));
-    const auto reliability = YAML::LoadFile(yaml_path)["common"]["sensor_qos"].as<std::string>("best_effort");
+    const auto config = YAML::LoadFile(yaml_path);
+    const auto reliability = config["common"]["sensor_qos"].as<std::string>("best_effort");
     if (reliability == "best_effort") { imu_qos.best_effort(); lidar_qos.best_effort(); }
     else if (reliability != "reliable") throw std::invalid_argument("sensor_qos must be reliable or best_effort");
 
+    // The executor normally takes one sample per ready subscription. When a
+    // workstation replay resumes, this can advance LiDAR ahead of its IMU
+    // coverage and overflow the synchronizer despite lossless DDS delivery.
+    const bool catch_up = std::getenv("LF_EXPERIMENT_REPLAY_MATCH") &&
+                          std::getenv("LF_EXPERIMENT_ADAPTIVE_INPUT") &&
+                          config["fasterlio"]["lidar_type"].as<int>(0) == 3;
+    auto cloud_qos = lidar_qos;
+    if (catch_up) {
+        cloud_qos.keep_last(64);
+        imu_qos.keep_last(1600);
+    }
+    const auto enqueue_imu = [this, trace = ReplayTrace("imu.ns")](const sensor_msgs::msg::Imu& msg) {
+        trace(msg.header.stamp);
+        console::ReceivedImu();
+        IMUPtr imu = std::make_shared<IMU>();
+        imu->timestamp = ToSec(msg.header.stamp);
+        imu->linear_acceleration =
+            Vec3d(msg.linear_acceleration.x, msg.linear_acceleration.y, msg.linear_acceleration.z);
+        imu->angular_velocity = Vec3d(msg.angular_velocity.x, msg.angular_velocity.y, msg.angular_velocity.z);
+        sensor_queue_.AddMessage([this, imu]() { ProcessIMU(imu); }, sizeof(IMU) + 128);
+    };
     imu_sub_ = node_->create_subscription<sensor_msgs::msg::Imu>(
-        imu_topic_, imu_qos, [this, trace = ReplayTrace("imu.ns")](sensor_msgs::msg::Imu::SharedPtr msg) {
-            trace(msg->header.stamp);
-            console::ReceivedImu();
-            IMUPtr imu = std::make_shared<IMU>();
-            imu->timestamp = ToSec(msg->header.stamp);
-            imu->linear_acceleration =
-                Vec3d(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z);
-            imu->angular_velocity = Vec3d(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z);
-
-            sensor_queue_.AddMessage([this, imu]() { ProcessIMU(imu); }, sizeof(IMU) + 128);
+        imu_topic_, imu_qos, [this, enqueue_imu, catch_up](sensor_msgs::msg::Imu::SharedPtr msg) {
+            enqueue_imu(*msg);
+            if (!catch_up) return;
+            sensor_msgs::msg::Imu pending;
+            rclcpp::MessageInfo info;
+            // Nonblocking, bounded, and in the same mutually exclusive callback group.
+            constexpr int kMaxBatch = 32;
+            for (int i = 1; i < kMaxBatch && imu_sub_->take(pending, info); ++i) {
+                enqueue_imu(pending);
+            }
         });
 
     cloud_sub_ = node_->create_subscription<sensor_msgs::msg::PointCloud2>(
-        cloud_topic_, lidar_qos, [this, trace = ReplayTrace("lidar.ns")](sensor_msgs::msg::PointCloud2::SharedPtr cloud) {
+        cloud_topic_, cloud_qos, [this, trace = ReplayTrace("lidar.ns")](sensor_msgs::msg::PointCloud2::SharedPtr cloud) {
             trace(cloud->header.stamp);
             console::ReceivedLidar();
             sensor_queue_.AddMessage([this, cloud]() { ProcessLidar(cloud); }, cloud->data.size() + sizeof(*cloud) + 256);
@@ -126,7 +148,7 @@ bool LocSystem::Init(const std::string &yaml_path, const std::string &map_overri
     if (ret) {
         sensor_queue_.SetName("sensor input");
         sensor_queue_.SetMaxSize(4096);
-        sensor_queue_.SetMaxBytes(128 * 1024 * 1024);
+        sensor_queue_.SetMaxBytes((catch_up ? 256 : 128) * 1024 * 1024);
         sensor_queue_.SetProcFunc([](const std::function<void()>& process) { process(); });
         sensor_queue_.Start();
         LOG(INFO) << "online loc node has been created.";

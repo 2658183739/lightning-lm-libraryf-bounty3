@@ -25,7 +25,9 @@ def main():
     stop = Path(sys.argv[2]) if len(sys.argv) == 3 else None
     rclpy.init(args=[])
     node = rclpy.create_node("libraryf_observer")
-    qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.BEST_EFFORT)
+    # Buffer a bounded burst of paired predictions after a workstation stall.
+    # Preserve the actual arrival times and report gaps even if no sample is lost.
+    qos = QoSProfile(depth=1600, reliability=ReliabilityPolicy.BEST_EFFORT)
     with Path(sys.argv[1]).open("x") as f:
         log = csv.writer(f)
         log.writerow(["stream", "wall_ns", "stamp_ns", "frame", "child", "x", "y", "z", "qx", "qy", "qz", "qw"])

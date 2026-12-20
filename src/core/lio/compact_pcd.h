@@ -7,17 +7,58 @@
 #include "core/background_budget.h"
 #include <cstring>
 #include <fstream>
+#include <filesystem>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <string>
 
 namespace lightning::structure {
 
+namespace detail {
+// Build in a private directory on the destination filesystem. Preserve normal
+// file permissions and do not follow a temporary symlink or publish a short file.
+template <class Write>
+bool PublishPCD(const std::string& path, Write write) {
+    namespace fs = std::filesystem;
+    const fs::path dst(path);
+    if (dst.filename().empty()) return false;
+    std::error_code ec;
+    const auto type = fs::symlink_status(dst, ec).type();
+    if (type != fs::file_type::not_found && type != fs::file_type::regular) return false;
+    std::string pattern = (dst.parent_path() / ".pcd-XXXXXX").string();
+    if (!::mkdtemp(pattern.data())) return false;
+    struct Staging {
+        fs::path dir, file;
+        ~Staging() {
+            std::error_code ignored;
+            fs::remove(file, ignored);
+            fs::remove(dir, ignored);
+        }
+    } stage{pattern, fs::path(pattern) / "cloud"};
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        errno = 0;
+        if (write(stage.file.string())) {
+            fs::rename(stage.file, dst, ec);
+            return !ec;
+        }
+        // A persistent I/O failure still fails the save. Do not retry
+        // invalid input, permissions, quotas, or a full filesystem.
+        const int error = errno;
+        if (attempt || (error != EINTR && error != EAGAIN && error != EIO &&
+                        error != ESTALE && error != ETIMEDOUT)) break;
+        std::fprintf(stderr, "Retrying PCD write to %s (errno %d)\n", path.c_str(), error);
+    }
+    return false;
+}
+
 // LZF is a sequence of literal runs and backwards references. Independent
 // encoders never refer across a block boundary, so their token streams
 // concatenate without separators. The PCD reader sees one planar payload.
 template <class Point>
-bool SaveCompactPCD(const std::string& path, const pcl::PointCloud<Point>& cloud) {
+bool WriteCompactPCD(const std::string& path, const pcl::PointCloud<Point>& cloud) {
     if (cloud.empty()) return false;
     const auto fields = pcl::getFields<Point>();
     std::size_t stride = 0;
@@ -75,6 +116,18 @@ bool SaveCompactPCD(const std::string& path, const pcl::PointCloud<Point>& cloud
     os.seekp(header);
     os.write(reinterpret_cast<const char*>(&size), sizeof(size));
     os.close();
-    return os.good();
+    if (!os.good() || header < 0) return false;
+    std::error_code ec;
+    const auto bytes_written = std::filesystem::file_size(path, ec);
+    return !ec && bytes_written == static_cast<std::uintmax_t>(header) + 2 * sizeof(size) + size;
+}
+}  // namespace detail
+
+template <class Point>
+bool SaveCompactPCD(const std::string& path, const pcl::PointCloud<Point>& cloud) {
+    if (cloud.empty()) return false;
+    return detail::PublishPCD(path, [&](const std::string& file) {
+        return detail::WriteCompactPCD(file, cloud);
+    });
 }
 }  // namespace lightning::structure

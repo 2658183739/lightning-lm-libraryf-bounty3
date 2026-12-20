@@ -15,6 +15,7 @@ class BackgroundBudget {
     using Clock = std::chrono::steady_clock;
     bool enabled_ = false;
     double cpu_ = 0.;
+    const bool loop_;
     Clock::time_point start_;
     static double Seconds() {
 #ifdef __linux__
@@ -25,7 +26,7 @@ class BackgroundBudget {
         return -1.;
     }
    public:
-    explicit BackgroundBudget(bool background = true) {
+    explicit BackgroundBudget(bool background = true, bool loop = false) : loop_(loop) {
 #ifdef __linux__
         cpu_set_t mask;
         enabled_ = background && sched_getaffinity(0, sizeof(mask), &mask) == 0 && CPU_COUNT(&mask) == 1;
@@ -39,9 +40,12 @@ class BackgroundBudget {
     void Checkpoint() {
         if (!enabled_) return;
         const double used = Seconds() - cpu_;
-        if (used < .004) return;
+        if (used < (loop_ ? .0015 : .003)) return;
         const double wall = std::chrono::duration<double>(Clock::now() - start_).count();
-        const double delay = std::min(.045, used / .38 - wall);
+        // A loop alignment can coincide with a large late-scan validation.
+        // Let the sensor worker preempt it even under a fractional CPU quota.
+        const double delay = loop_ ? std::min(.065, used / .11 - wall)
+                                   : std::min(.045, used / .34 - wall);
         if (delay > 0.) std::this_thread::sleep_for(std::chrono::duration<double>(delay));
         start_ = Clock::now();
         cpu_ = Seconds();

@@ -1,5 +1,33 @@
 # Lightning-LM · LibraryF 赛道三
 
+## v1.60.0-rc1 · M20 实机协测申请
+
+[复现步骤与数据校验](submission/libraryf/v160/README.md) · [完整复测报告](submission/libraryf/v160/REPORT.md) · [赛道三要求](https://developer.deeprobotics.cn/community/t/3-15-000-libraryf/338)
+
+本版针对 LibraryF 主楼形状和上弯回访分层，在完整三维建图中保留传感器时间戳、固定外参和回环。以下为 x86-64 工作站回放结果。**M20 AOS 与未见路线仍待实机协测。**
+
+| 同一份 LibraryF 录包，离线各一次 | 上游 `9eb9f938` 默认采样 | RC1 |
+|---|---:|---:|
+| 主楼四角最大直角偏差 | 2.948° | 0.450° |
+| 最长边 / 最短边 | 1.0574 | 1.0142 |
+| 上弯共同平坦网格高度差 P90 | 89.57 cm | 7.54 cm |
+| 有效扫描对和网格样本 | 14/15 对，2,794 个 | 14/15 对，2,893 个 |
+
+![上游默认采样与 RC1 原生点云同尺度俯视图](submission/libraryf/v160/figures/01-library.png)
+
+![两次经过上弯同一位置的高度剖面](submission/libraryf/v160/figures/02-bend.png)
+
+图中六项角差还包含两组对边平行度，RC1 的最大值为 0.559°。上弯仍有 3 对的高度差 P90 超过内部目标 10 cm。主对照为两套完整流程，上游默认 `skip_lidar_num=0`，RC1 为 2。另跑上游同跳帧对照时，固定区域覆盖不足，未计入上表。指标反映形状和重复观测一致性，录包没有测绘真值。
+
+**与上一轮 W3 比较**，RC1 在长时间联合中断后用运动方向筛选重捕获初值，改进独立重力里程计，并调整单核回环调度及体素存储。LibraryF 离线地图保持一致。M20 户外完整输入下，独立重力里程计首尾高度差从 +2.845 m 减至 +1.474 m，原始前端仍为 +5.592 m。严重中断恢复和极端输出间隔仍有风险。
+
+**快速复核**　按[工作站步骤](submission/libraryf/v160/README.md)准备官方录包及工具，先跑 `smoke` 核对严重混合丢包，再运行 `workstation` 五项和 `library`、`library-live`。保留每次的配置、传感器计数、地图与日志。公开目录包含测量程序、逐项统计和复现入口，不含官方数据或实机验收结论。
+
+**English** · This candidate includes source, playback instructions and geometry checks for M20 LibraryF. The results are from workstation replay. Native AOS playback and an unseen route on the robot remain unverified.
+
+<details>
+<summary>历史版本与复测记录（v1.36.0-rc1 及以前）</summary>
+
 ## M20 Pro 户外闭环复测 · v1.36.0-rc1
 
 按官方指南第 3 节完成 5 项工作站回放，另测 4 项单传感器缺失。完整在线单核与四核均处理 3,575 帧雷达和 71,464 条 IMU，应用队列溢出均为 0。单核峰值 RSS 327.44 MiB。当前申请 ARM64 Foxy 实机协测，尚无本版实机结论。
@@ -382,6 +410,8 @@ bash submission/libraryf/v14/run.sh /data/libraryf_0.db3 /tmp/libraryf-14
 其余设备、构建和部署流程见下方上游 Lightning-LM 使用手册。许可见 [LICENSE.txt](LICENSE.txt)。
 
 ---
+
+</details>
 
 </details>
 

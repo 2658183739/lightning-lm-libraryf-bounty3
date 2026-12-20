@@ -22,6 +22,7 @@
 
 #include <yaml-cpp/yaml.h>
 #include <filesystem>
+#include <iomanip>
 #include "utils/deploy_grid.h"
 #ifndef LF_NO_OPENCV
 #include <opencv2/opencv.hpp>
@@ -32,6 +33,7 @@ namespace lightning {
 SlamSystem::SlamSystem(lightning::SlamSystem::Options options) : options_(options) {}
 
 bool SlamSystem::Init(const std::string& yaml_path) {
+    pre_revisit_z_.clear();
     lio_ = std::make_shared<LaserMapping>();
     if (!lio_->Init(yaml_path)) {
         LOG(ERROR) << "failed to init lio module";
@@ -102,44 +104,78 @@ bool SlamSystem::Init(const std::string& yaml_path) {
 
         /// subscribers
         node_ = std::make_shared<rclcpp::Node>("lightning_slam");
+        if (std::getenv("LF_EXPERIMENT_GAP_COAST"))
+            gravity_pub_ = node_->create_publisher<geometry_msgs::msg::PoseStamped>(
+                "~/gravity_pose", rclcpp::QoS(5).best_effort());
         if (options_.with_rviz_) rviz_ = std::make_shared<OnlineVisualization>(node_);
 
         imu_topic_ = yaml["common"]["imu_topic"].as<std::string>();
         cloud_topic_ = yaml["common"]["lidar_topic"].as<std::string>();
         livox_topic_ = yaml["common"]["livox_lidar_topic"].as<std::string>();
 
-        auto imu_qos = rclcpp::QoS(rclcpp::KeepLast(1000));
+        const bool catch_up = std::getenv("LF_EXPERIMENT_ADAPTIVE_INPUT") &&
+                              yaml["fasterlio"]["lidar_type"].as<int>(0) == 3;
+        // A short scheduler stall can deliver several seconds of M20 traffic
+        // in a burst. Keep both DDS histories bounded across the same interval.
+        auto imu_qos = rclcpp::QoS(rclcpp::KeepLast(catch_up ? 1600 : 1000));
         auto lidar_qos = rclcpp::QoS(rclcpp::KeepLast(16));
         const auto reliability = yaml["common"]["sensor_qos"].as<std::string>("best_effort");
         if (reliability == "best_effort") { imu_qos.best_effort(); lidar_qos.best_effort(); }
         else if (reliability != "reliable") throw std::invalid_argument("sensor_qos must be reliable or best_effort");
 
-        imu_sub_ = node_->create_subscription<sensor_msgs::msg::Imu>(
-            imu_topic_, imu_qos, [this, trace = ReplayTrace("imu.ns")](sensor_msgs::msg::Imu::SharedPtr msg) {
-                trace(msg->header.stamp);
-                console::ReceivedImu();
-                IMUPtr imu = std::make_shared<IMU>();
-                imu->timestamp = ToSec(msg->header.stamp);
-                imu->linear_acceleration =
-                    Vec3d(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z);
-                imu->angular_velocity =
-                    Vec3d(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z);
+        const auto enqueue_imu = [this, trace = ReplayTrace("imu.ns")](const sensor_msgs::msg::Imu& msg) {
+            trace(msg.header.stamp);
+            console::ReceivedImu();
+            IMUPtr imu = std::make_shared<IMU>();
+            imu->timestamp = ToSec(msg.header.stamp);
+            imu->linear_acceleration =
+                Vec3d(msg.linear_acceleration.x, msg.linear_acceleration.y, msg.linear_acceleration.z);
+            imu->angular_velocity =
+                Vec3d(msg.angular_velocity.x, msg.angular_velocity.y, msg.angular_velocity.z);
 
-                sensor_queue_.AddMessage([this, imu]() { ProcessIMU(imu); }, sizeof(IMU) + 128);
+            const auto queued = imu_audit_.Receive(imu_sub_, 200);
+            sensor_queue_.AddMessage([this, imu, queued]() {
+                imu_audit_.Observe(queued);
+                ProcessIMU(imu);
+            }, sizeof(IMU) + 128);
+        };
+        // A ready DDS reader gets one executor turn regardless of its backlog.
+        // After a stall, taking one IMU per cloud can mimic a sensor outage.
+        // Keep the default mutually exclusive callback group and bound catch-up
+        // to just over one nominal scan of IMU data. Never wait for new input.
+        imu_sub_ = node_->create_subscription<sensor_msgs::msg::Imu>(
+            imu_topic_, imu_qos, [this, enqueue_imu, catch_up](sensor_msgs::msg::Imu::SharedPtr msg) {
+                enqueue_imu(*msg);
+                if (!catch_up) return;
+                sensor_msgs::msg::Imu pending;
+                rclcpp::MessageInfo info;
+                constexpr int kMaxBatch = 32;
+                for (int i = 1; i < kMaxBatch && imu_sub_->take(pending, info); ++i) {
+                    enqueue_imu(pending);
+                }
             });
 
+        auto cloud_qos = lidar_qos;
+        if (catch_up) cloud_qos.keep_last(64);
         cloud_sub_ = node_->create_subscription<sensor_msgs::msg::PointCloud2>(
-            cloud_topic_, lidar_qos, [this, trace = ReplayTrace("lidar.ns")](sensor_msgs::msg::PointCloud2::SharedPtr cloud) {
+            cloud_topic_, cloud_qos, [this, trace = ReplayTrace("lidar.ns")](sensor_msgs::msg::PointCloud2::SharedPtr cloud) {
                 trace(cloud->header.stamp);
                 console::ReceivedLidar();
-                sensor_queue_.AddMessage([this, cloud]() { ProcessLidar(cloud); }, cloud->data.size() + sizeof(*cloud) + 256);
+                const auto queued = lidar_audit_.Receive(cloud_sub_, 10);
+                sensor_queue_.AddMessage([this, cloud, queued]() {
+                    lidar_audit_.Observe(queued);
+                    ProcessLidar(cloud);
+                }, cloud->data.size() + sizeof(*cloud) + 256);
             });
 
         livox_sub_ = node_->create_subscription<livox_ros_driver2::msg::CustomMsg>(
             livox_topic_, lidar_qos, [this](livox_ros_driver2::msg::CustomMsg ::SharedPtr cloud) {
                 console::ReceivedLidar();
-                sensor_queue_.AddMessage([this, cloud]() { ProcessLidar(cloud); },
-                                        cloud->points.size() * sizeof(cloud->points[0]) + sizeof(*cloud) + 128);
+                const auto queued = lidar_audit_.Receive(livox_sub_, 10);
+                sensor_queue_.AddMessage([this, cloud, queued]() {
+                    lidar_audit_.Observe(queued);
+                    ProcessLidar(cloud);
+                }, cloud->points.size() * sizeof(cloud->points[0]) + sizeof(*cloud) + 128);
             });
 
         savemap_service_ = node_->create_service<SaveMapService>(
@@ -149,7 +185,9 @@ bool SlamSystem::Init(const std::string& yaml_path) {
         adaptive_preview_ = std::getenv("LF_EXPERIMENT_PREVIEW_BUDGET") != nullptr;
         sensor_queue_.SetName("sensor input");
         sensor_queue_.SetMaxSize(4096);
-        sensor_queue_.SetMaxBytes(128 * 1024 * 1024);
+        // Retain the existing message-count cap and finite byte budget.
+        // Leave headroom for deserialized clouds while the worker catches up.
+        sensor_queue_.SetMaxBytes((catch_up ? 256 : 128) * 1024 * 1024);
         sensor_queue_.SetProcFunc([](const std::function<void()>& process) { process(); });
         sensor_queue_.Start();
         LOG(INFO) << "online slam node has been created.";
@@ -247,9 +285,21 @@ bool SlamSystem::SaveMap(const std::string& path) {
             LOG(WARNING) << "Failed to export the paired control map";
         }
     }
+    const auto graph = lio_->GetAllKeyframes();
+    // FinalizeVerifiedRevisits mutates the poses once per keyframe count.
+    // Preserve its input on retries and repeated saves of the same graph.
+    if (pre_revisit_z_.size() != graph.size()) {
+        std::vector<double> snapshot;
+        snapshot.reserve(graph.size());
+        for (const auto& kf : graph) snapshot.push_back(kf->GetOptPose().translation().z());
+        pre_revisit_z_.swap(snapshot);
+    }
     if (lc_) lc_->FinalizeVerifiedRevisits();
     // auto global_map_no_loop = lio_->GetGlobalMap(true);
     const auto frames = lio_->ExportKeyframes();
+#if defined(__GLIBC__)
+    if (!options_.final_save_) ::malloc_trim(0);
+#endif
     auto global_map = lio_->GetGlobalMap(!options_.with_loop_closing_, true, 0.1, &frames);
     if (!global_map || global_map->empty()) return false;
     // auto global_map_raw = lio_->GetGlobalMap(!options_.with_loop_closing_, false, 0.1);
@@ -316,6 +366,23 @@ bool SlamSystem::SaveMap(const std::string& path) {
         }
     }
 
+    // A map can be saved before shutdown. Preserve this snapshot separately
+    // from the lifetime counters printed when the node exits.
+    std::ofstream inputs(save_path + "/sensor_counts.csv");
+    inputs << "sensor,mode,callbacks,worker,sampled_publishers_max,query_errors,wait_samples,"
+              "wait_p99_floor_ms_capped_2000,wait_max_ms\n";
+    lidar_audit_.Write(inputs, "lidar", lidar_messages_, options_.online_mode_);
+    imu_audit_.Write(inputs, "imu", imu_messages_, options_.online_mode_);
+    inputs.close();
+    std::ofstream heights(save_path + "/keyframe_heights.csv");
+    heights << "id,stamp_s,lio_z_m,graph_z_m,final_z_m\n" << std::setprecision(16);
+    for (size_t i = 0; i < graph.size(); ++i) {
+        const auto& kf = graph[i];
+        heights << kf->GetID() << ',' << kf->GetState().timestamp_ << ',' << kf->GetLIOPose().translation().z()
+                << ',' << pre_revisit_z_[i] << ',' << kf->GetOptPose().translation().z() << '\n';
+    }
+    heights.close();
+    if (!inputs || !heights) LOG(WARNING) << "Incomplete map diagnostics in " << save_path;
     console::Event("map saved: " + save_path);
     return true;
 }
@@ -366,6 +433,23 @@ bool SlamSystem::FinishRecording() {
 }
 
 void SlamSystem::HandleLidarResult(bool updated) {
+    if (updated && gravity_pub_ && gravity_pub_->get_subscription_count()) {
+        const auto& g = lio_->GravityPose();
+        if (g.stamp >= 0. && g.stamp == lio_->GetState().timestamp_) {
+            geometry_msgs::msg::PoseStamped msg;
+            msg.header.frame_id = "odom_gravity";
+            msg.header.stamp = rclcpp::Time(static_cast<int64_t>(std::llround(g.stamp * 1e9)));
+            msg.pose.position.x = g.position.x();
+            msg.pose.position.y = g.position.y();
+            msg.pose.position.z = g.position.z();
+            const auto& q = g.orientation.unit_quaternion();
+            msg.pose.orientation.x = q.x();
+            msg.pose.orientation.y = q.y();
+            msg.pose.orientation.z = q.z();
+            msg.pose.orientation.w = q.w();
+            gravity_pub_->publish(msg);
+        }
+    }
     auto kf = lio_->GetKeyframe();
     if (updated && rviz_) {
         const auto state = lio_->GetState();

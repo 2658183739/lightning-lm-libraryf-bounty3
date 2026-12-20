@@ -1,5 +1,6 @@
 #include "utils/async_message_process.h"
 #include "utils/preview_budget.h"
+#include "core/system/input_audit.h"
 //
 // Created by xiang on 25-5-6.
 //
@@ -9,9 +10,11 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/imu.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <string>
 #include <fstream>
+#include <vector>
 
 #include "lightning/srv/save_map.hpp"
 #include "livox_ros_driver2/msg/custom_msg.hpp"
@@ -91,6 +94,7 @@ class SlamSystem {
 
     void ProcessBufferedLidar(bool quiet_sync = false);
     void HandleLidarResult(bool updated);
+    InputAudit lidar_audit_, imu_audit_;
     size_t lidar_messages_ = 0, imu_messages_ = 0;
     AsyncMessageProcess<std::function<void()>> sensor_queue_;
     bool adaptive_preview_ = false;
@@ -105,6 +109,7 @@ class SlamSystem {
 
     std::shared_ptr<LaserMapping> lio_ = nullptr;       // lio 前端
     std::unique_ptr<SlamRecorder> recorder_;
+    std::vector<double> pre_revisit_z_;
     std::shared_ptr<LoopClosing> lc_ = nullptr;         // 回环检测
     std::shared_ptr<ui::PangolinWindow> ui_ = nullptr;  // ui
     std::shared_ptr<g2p5::G2P5> g2p5_ = nullptr;        // 栅格地图
@@ -114,6 +119,7 @@ class SlamSystem {
     /// 实时模式下的ros2 node, subscribers
     rclcpp::Node::SharedPtr node_;
     std::shared_ptr<OnlineVisualization> rviz_;
+    rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr gravity_pub_;
     std::string imu_topic_;
     std::string cloud_topic_;
     std::string livox_topic_;

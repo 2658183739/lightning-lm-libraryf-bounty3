@@ -1,0 +1,51 @@
+group,test,left,right,n,identical,pcd_identical,places_identical,differences
+W3_RC1,offline-4,stationA/offline-4/map,official/offline-4/map,12,12,1,1,
+W3_RC1,drop2-4,stationA/drop2-4/map,official/drop2-4/map,12,12,1,1,
+W3_RC1,drop6-4,stationA/drop6-4/map,official/drop6-4/map,12,12,1,1,
+W3_RC1,online-4,stationOnline/online-4/data/map,official/online-4/data/map,12,11,1,1,sensor_counts.csv
+W3_offline_online,online-4,stationA/offline-4/map,stationOnline/online-4/data/map,12,11,1,1,sensor_counts.csv
+RC1_offline_online,online-4,official/offline-4/map,official/online-4/data/map,12,11,1,1,sensor_counts.csv
+W3_RC1,online-1,memoryA/online-1/data/map,official/online-1/data/map,12,11,1,1,sensor_counts.csv
+W3_offline_online,online-1,stationA/offline-4/map,memoryA/online-1/data/map,12,11,1,1,sensor_counts.csv
+RC1_offline_online,online-1,official/offline-4/map,official/online-1/data/map,12,11,1,1,sensor_counts.csv
+single,offline-1,control/offline-1/map,extra/offline-1/map,12,12,1,1,
+single,drop2-1,control/drop2-1/map,extra/drop2-1/map,12,12,1,1,
+single,drop6-1,control/drop6-1/map,extra/drop6-1/map,12,12,1,1,
+single,imu2-1,control/imu2-1/map,extra/imu2-1/map,12,12,1,1,
+single,imu6-1,control/imu6-1/map,extra/imu6-1/map,12,12,1,1,
+single,lidar2-1,control/lidar2-1/map,extra/lidar2-1/map,12,12,1,1,
+single,lidar6-1,control/lidar6-1/map,extra/lidar6-1/map,12,12,1,1,
+W3_RC1,office,officeA/liboffline-4/map,officeB/liboffline-4/map,6,6,1,1,
+W3_RC1,stairs,stairA/liboffline-4/map,stairB/liboffline-4/map,6,6,1,1,
+W3_RC1,LibraryF,libraryA/liboffline-4/map,library/liboffline-4/map,19,19,1,1,
+RC1_offline_online,LibraryF,library/liboffline-4/map,libLive/libonline-4/data/map,19,12,0,0,0.pcd 3.pcd 7.pcd 8.pcd global.pcd places.bin sensor_counts.csv
+with_quota,pair1A,stationA/offline-4/map,pair1A/online-1/data/map,12,11,1,1,sensor_counts.csv
+with_quota,pair1B,official/offline-4/map,pair1B/online-1/data/map,12,11,1,1,sensor_counts.csv
+with_quota,pair2B,official/offline-4/map,pair2B/online-1/data/map,12,11,1,1,sensor_counts.csv
+with_quota,pair2A,stationA/offline-4/map,pair2A/online-1/data/map,12,11,1,1,sensor_counts.csv
+with_quota,compact1B,official/offline-4/map,compact1B/online-1/data/map,12,11,1,1,sensor_counts.csv
+shift,h1-drop6,fullA/h1-drop6/map,fullB/h1-drop6/map,12,12,1,1,
+shift,h2-drop6,fullA/h2-drop6/map,fullB/h2-drop6/map,12,12,1,1,
+shift,h3-drop6,fullA/h3-drop6/map,fullB/h3-drop6/map,12,12,1,1,
+shift,h4-drop6,fullA/h4-drop6/map,fullB/h4-drop6/map,12,12,1,1,
+shift,n1-drop6,fullA/n1-drop6/map,fullB/n1-drop6/map,12,1,0,0,0.pcd 1.pcd 2.pcd 3.pcd 4.pcd 5.pcd 6.pcd global.pcd index.txt keyframe_heights.csv places.bin
+shift,n2-drop6,fullA/n2-drop6/map,fullB/n2-drop6/map,12,1,0,0,0.pcd 1.pcd 2.pcd 3.pcd 4.pcd 5.pcd 6.pcd global.pcd index.txt keyframe_heights.csv places.bin
+shift,n3-drop6,fullA/n3-drop6/map,fullB/n3-drop6/map,12,12,1,1,
+shift,n4-drop6,fullA/n4-drop6/map,fullB/n4-drop6/map,12,1,0,0,0.pcd 1.pcd 2.pcd 3.pcd 4.pcd 5.pcd 6.pcd global.pcd index.txt keyframe_heights.csv places.bin
+shift,n5-drop6,fullA/n5-drop6/map,fullB/n5-drop6/map,12,12,1,1,
+shift,n6-drop6,fullA/n6-drop6/map,fullB/n6-drop6/map,12,12,1,1,
+shift,neg-drop6,fullA/neg-drop6/map,fullB/neg-drop6/map,12,12,1,1,
+shift,orig-drop2,fullA/orig-drop2/map,fullB/orig-drop2/map,12,12,1,1,
+shift,orig-drop6,fullA/orig-drop6/map,fullB/orig-drop6/map,12,12,1,1,
+shift,orig-offline,fullA/orig-offline/map,fullB/orig-offline/map,12,12,1,1,
+shift,pos-drop6,fullA/pos-drop6/map,fullB/pos-drop6/map,12,12,1,1,
+shift,x1-drop6,fullA/x1-drop6/map,fullB/x1-drop6/map,12,12,1,1,
+shift,x2-drop6,fullA/x2-drop6/map,fullB/x2-drop6/map,12,2,0,0,0.pcd 1.pcd 2.pcd 3.pcd 4.pcd 5.pcd 6.pcd global.pcd keyframe_heights.csv places.bin
+shift,x3-drop6,fullA/x3-drop6/map,fullB/x3-drop6/map,12,12,1,1,
+shift,x4-drop6,fullA/x4-drop6/map,fullB/x4-drop6/map,12,12,1,1,
+shift,y1-drop6,fullA/y1-drop6/map,fullB/y1-drop6/map,12,12,1,1,
+shift,y2-drop6,fullA/y2-drop6/map,fullB/y2-drop6/map,12,1,0,0,0.pcd 1.pcd 2.pcd 3.pcd 4.pcd 5.pcd 6.pcd global.pcd index.txt keyframe_heights.csv places.bin
+shift,y3-drop6,fullA/y3-drop6/map,fullB/y3-drop6/map,12,12,1,1,
+shift,y4-drop6,fullA/y4-drop6/map,fullB/y4-drop6/map,12,12,1,1,
+shift,y5-drop6,fullA/y5-drop6/map,fullB/y5-drop6/map,12,12,1,1,
+shift,y6-drop6,fullA/y6-drop6/map,fullB/y6-drop6/map,12,1,0,0,0.pcd 1.pcd 2.pcd 3.pcd 4.pcd 5.pcd 6.pcd global.pcd index.txt keyframe_heights.csv places.bin

@@ -46,6 +46,12 @@ cd -- "$2"
 printf '%s\n' "$reliability" > reliability.txt
 printf '%s\n' "$rate" > rate.txt
 out=$PWD
+player_env=()
+if [[ -n ${LIBRARYF_PLAYER_SHM_MIB:-} ]]; then
+  profile="$out/player-fastdds.xml"
+  python3 "$root/scripts/libraryf_player_profile.py" "$root/config/fastdds.xml" "$profile" "$LIBRARYF_PLAYER_SHM_MIB"
+  player_env=(env "FASTRTPS_DEFAULT_PROFILES_FILE=$profile" "FASTDDS_DEFAULT_PROFILES_FILE=$profile")
+fi
 mkdir slam loc
 extra=()
 if [[ $3 == 10 ]]; then extra=(--config "$root/config/m20_pro.yaml"); fi
@@ -61,7 +67,9 @@ counts = [int(msgs[t]["message_count"]) for t in topics]
 if min(counts) < 1:
     sys.exit("Empty sensor stream")
 Path('counts.txt').write_text('%d %d\n' % tuple(counts))
-qos = {t:dict(reliability=sys.argv[2],history='keep_last',depth=d) for t,d in zip(topics,[16,1000])}
+# Keep reliable writer history aligned with both replay readers.
+depths = [64,1600] if sys.argv[2] == "reliable" else [16,1000]
+qos = {t:dict(reliability=sys.argv[2],history='keep_last',depth=d) for t,d in zip(topics,depths)}
 Path('qos.yaml').write_text(yaml.safe_dump(qos))
 rclpy.init(args=[])
 n = rclpy.create_node('libraryf_check_domain')
@@ -188,10 +196,10 @@ PY
   grep Cpus_allowed_list "/proc/$app/status" > affinity.txt
   if [[ $reliability == best_effort && -x $root/bin/libraryf_player && ${LIBRARYF_PLAYER:-auto} != cli ]]; then
     echo rosbag2_transport_grace > player-mode.txt
-    "${helpers[@]}" "$root/bin/libraryf_player" "$bag" "$rate" > playback.log 2>&1 &
+    "${helpers[@]}" "${player_env[@]}" "$root/bin/libraryf_player" "$bag" "$rate" > playback.log 2>&1 &
   else
     echo ros2_cli > player-mode.txt
-    "${helpers[@]}" ros2 bag play "$bag" --start-paused --rate "$rate" --read-ahead-queue-size 2500 \
+    "${helpers[@]}" "${player_env[@]}" ros2 bag play "$bag" --start-paused --rate "$rate" --read-ahead-queue-size 2500 \
       "${ack[@]}" --topics /LIDAR/POINTS /IMU --qos-profile-overrides-path "$out/qos.yaml" > playback.log 2>&1 &
   fi
   player=$!

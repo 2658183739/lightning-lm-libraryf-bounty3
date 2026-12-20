@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cmath>
 #include <list>
+#include <memory>
+#include <cstdint>
 #include <type_traits>
 #include <vector>
 
@@ -47,7 +49,40 @@ class IVoxNode {
             return p;
         }
     }
-    std::vector<Stored> points_;
+    // A singleton is stored inside the list node. Larger cells keep
+    // contiguous points so every distance, tie and eviction remains ordered.
+    // Borrowed point pointers never outlive a read-only IVox generation.
+    struct CompactXYZ {
+        Eigen::Vector3f one = Eigen::Vector3f::Zero();
+        std::uint8_t used = 0;
+        std::uint8_t limit = 1;
+        std::unique_ptr<Eigen::Vector3f[]> block;
+        const Eigen::Vector3f* begin() const { return block ? block.get() : &one; }
+        const Eigen::Vector3f* end() const { return begin() + used; }
+        const Eigen::Vector3f& operator[](size_t i) const { return begin()[i]; }
+        size_t size() const { return used; }
+        bool empty() const { return used == 0; }
+        void Push(const Eigen::Vector3f& p) {
+            if (!used) {
+                one = p;
+            } else if (used == 9) {
+                for (int i = 1; i < 9; ++i) block[i-1] = block[i];
+                block[8] = p;
+                return;
+            } else {
+                if (used == limit) {
+                    const auto next = std::min(9, 2 * int(limit));
+                    auto buf = std::make_unique<Eigen::Vector3f[]>(next);
+                    std::copy(begin(), end(), buf.get());
+                    block = std::move(buf);
+                    limit = static_cast<std::uint8_t>(next);
+                }
+                block[used] = p;
+            }
+            ++used;
+        }
+    };
+    std::conditional_t<xyz_only, CompactXYZ, std::vector<Stored>> points_;
 };
 
 template <typename PointT, int dim = 3>
@@ -109,10 +144,13 @@ struct IVoxNode<PointT, dim, xyz_only>::DistPoint {
 template <typename PointT, int dim, bool xyz_only>
 void IVoxNode<PointT, dim, xyz_only>::InsertPoint(const PointT& pt) {
     // Preserve the last nine in order, without growing a full cell to 16.
-    if (points_.size() == 9) points_.erase(points_.begin());
-    if (points_.size() == 8 && points_.capacity() < 9) points_.reserve(9);
-    if constexpr (xyz_only) points_.emplace_back(pt.getVector3fMap());
-    else points_.emplace_back(pt);
+    if constexpr (xyz_only) {
+        points_.Push(pt.getVector3fMap());
+    } else {
+        if (points_.size() == 9) points_.erase(points_.begin());
+        if (points_.size() == 8 && points_.capacity() < 9) points_.reserve(9);
+        points_.emplace_back(pt);
+    }
 }
 
 template <typename PointT, int dim, bool xyz_only>

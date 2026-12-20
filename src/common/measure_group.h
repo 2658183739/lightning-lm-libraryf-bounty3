@@ -26,6 +26,10 @@ struct MeasureGroup {
     CloudPtr scan_ = nullptr;             // 选点、距离过滤之后的数据
     CloudPtr scan_undist_ = nullptr;      // 去畸变后的数据
     CloudPtr scan_undist_raw_ = nullptr;  // 去畸变后的原始数据
+
+    // A buffered IMU at or beyond scan end distinguishes an internal
+    // sampling gap from the first partial scan of a live outage.
+    bool imu_covers_end_ = false;
 };
 
 }  // namespace lightning

@@ -15,6 +15,7 @@
 #include "core/ivox3d/ivox3d.h"
 #include "core/lio/eskf.hpp"
 #include "core/lio/scan_budget.h"
+#include "core/lio/gravity_odometry.h"
 #include "pointcloud_preprocess.h"
 
 #include "livox_ros_driver2/msg/custom_msg.hpp"
@@ -89,6 +90,7 @@ class LaserMapping {
 
     /// 获取激光的状态
     NavState GetState() const { return state_point_; }
+    const GravityOdometry& GravityPose() const { return gravity_pose_; }
 
     /// 获取IMU状态
     NavState GetIMUState() const;
@@ -241,6 +243,18 @@ class LaserMapping {
     bool sustained_coast_ = false;
     double lidar_recovery_until_ = 0.;
     double sparse_returns_until_ = 0.;
+    double last_lidar_gap_ = 0.;
+    double lidar_gap_seconds_ = 0.;
+    bool robust_coast_ = false;
+    // Only a relative hypothesis and counters survive a return. No point
+    // pointers, solver scratch, or submap copy are retained across scans.
+    struct Reacquisition {
+        int samples = 0, wins = 0;
+        double start = 0., advantage = 0.;
+        SE3 other_from_live;
+    } recovery_;
+    double coast_rate_time_ = -1.;
+    double coast_yaw_rate_ = 0.;
     unsigned char coast_streak_ = 0;  // debounce intermittent lidar returns
     double lidar_mean_scantime_ = 0.0;
     int scan_num_ = 0;
@@ -256,6 +270,7 @@ class LaserMapping {
     ESKF kf_imu_;  // imu 最新时刻的eskf状态
 
     NavState state_point_;  // ekf current state
+    GravityOdometry gravity_pose_;
 
     Vec3d pos_lidar_;  // lidar position after eskf update
     SO3 euler_cur_;    // rotation in euler angles

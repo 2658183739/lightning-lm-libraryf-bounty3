@@ -58,8 +58,83 @@ match scan points to local planes. A representative residual is
 The IMU predicts motion and enables scan deskewing; LiDAR updates correct pose.
 Loop closure registers revisited keyframes and optimizes the map poses.
 
+The verified surface graph uses a soft tilt observation per free keyframe.
+It compares the LIO vertical direction rotated by the candidate pose with
+world up, leaving yaw and translation free. Local motion, segment and
+held-out surface checks still gate the update. This cannot establish place
+identity when the two traversals lack shared geometry.
+
+During sustained IMU loss a 140–250 ms scan interval can interrupt the normal
+cadence. The heading search rechecks outage history in this case without
+extending the velocity extrapolation window. For simultaneous gaps of 1–5 s
+the sparse mapping path also tests small roll/pitch changes against the
+previous map. A large turn after a simultaneous outage also triggers a bounded search
+along the predicted chord. The scan must beat the propagated pose on both
+the fitting and held-out rays. A rejected search leaves the state unchanged.
+This recovery cannot reconstruct motion inside an unobserved interval.
+
+For late revisits the bridge retries the rotation fit with higher damping
+before rejecting a segment. A final joint retry raises both plane and anchor
+weights. Rotation, strain, anchor residual, local motion and independent
+segment checks still apply to every accepted correction.
+
+Recovery scores only need the squared distance capped at the support radius
+squared. The XYZ query visits the same cells and skips hit sorting. In the
+sparse graph with verified revisits and gap coasting enabled and height
+constraints disabled, a newly accepted loop may still have weak support.
+For an unverified NDT score below 1, the graph triples the nominal standard
+deviations if cumulative coasting spans at least 20 s and exceeds 10% of
+the interval. Robust screening uses the original weights. After a weight
+change the solver restarts from the estimates preceding that solve.
+
+For decimated input (skip count at least two), compact detail selection
+limits interpolation residuals at sampled LIO poses to 3 mrad in tilt and
+15 mm in height. These bounds also apply to the unfinished export interval.
+Interior detail views keep alternate 30 cm voxel centroids at all ranges.
+Graph scans keep their original resolution. These local interpolation
+bounds do not constrain global drift or guarantee surface alignment.
+
+The XYZ voxel cache compares ordered nearest neighbours before expanding
+them to point records. A new scan always refits its planes. An empty query
+invalidates the previous support.
+
 For M20, propagation integrates gyro and acceleration:
 `p_dot = v`, `R_dot = R [omega - b_g]x`, `v_dot = R (a - b_a) + g`.
+
+In adaptive field mapping with gap coasting and a LiDAR skip count of at
+least two, the frontend records scan intervals longer than 0.45 s. A scan
+that required IMU extrapolation can use a 0.175 m Cauchy loss only outside
+LiDAR recovery and with no such interruption in the last 15–20 s keyframe
+interval. Extrapolation must account for more than 60% of that interval.
+After a continuous IMU outage of at least one second the threshold drops
+to 50% until five seconds pass without coasting. All iterations of a scan
+use the same gate. The residual and Jacobian receive the same square-root
+weight. The existing 0.015 m mode retains priority.
+
+In sparse LiDAR mapping mode, a 60–250 ms propagation interval during
+an inertial gap can leave a moving scan distorted. A previous vertical
+turn rate may bridge an unobserved rotation under the short-gap checks in
+the frontend. Otherwise, when fewer than five IMU samples are present,
+the frontend searches a bounded yaw increment using per-point acquisition
+times and distances to the existing voxel map. With no IMU samples, it
+also tests a small roll/pitch increment relative to the selected yaw.
+Each map search fits one subset and requires improvement on alternating
+held-out points of the same scan. The accepted increments seed the end
+rotation and compensate relative point times before normal 3D estimation.
+The subsets are correlated. Repetitive geometry, sparse overlap or a
+moving platform can still yield a wrong local optimum and long-path drift.
+The method does not assume a horizontal floor or a known return location.
+
+When an IMU outage strands an eligible pending scan within 25 ms of the
+last IMU packet, the newest LiDAR timestamp can demonstrate that the
+pending scan has already waited at least 250 ms. This permits bounded
+coasting without bypassing initialization, maximum outage or step checks.
+
+For repeated IMU integration over one scan interval, the frontend caches the
+starting rotation used by the SO(3) integration. The voxel search also
+prefetches the hash slots for its existing ordered neighbourhood before
+following collision chains. The search order and point selection are
+unchanged.
 Mid360's selected motion model keeps `p_dot = v` and gyro rotation but sets
 `v_dot = 0`. Its translational Jacobian removes acceleration, orientation,
 acceleration-bias, and gravity coupling consistently with that mean; the
@@ -119,6 +194,25 @@ Successful loops retain the `loop_kf_gap` cooldown. Failed attempts instead use
 while allowing another attempt on approach to a revisit. Candidates still depend
 on odometry proximity and NDT alignment. A stopped robot creates no new distance
 keyframes, so waiting alone cannot force recognition.
+
+Each NDT attempt reuses the current scan's four voxel levels across
+historical targets. The cache dies at the end of the attempt. Target frames,
+registration order and gates are unchanged. Revisit match wall time includes
+background pacing. Wide decision residuals are the remaining translation after
+integrating rotation, before distributing that translation along the path.
+
+A map save writes two diagnostic CSV files after both queues have drained.
+`keyframe_heights.csv` compares LIO, graph immediately before this save's
+verification, and final graph heights on the same keyframes. The exported
+index can include additional scans. `sensor_counts.csv` distinguishes callbacks
+from worker entries. Online waits start just before enqueue (including any
+publisher query), end at worker entry and exclude middleware and processing.
+P99 is the nearest rank floored to milliseconds, saturated at 2000. Maximum
+is uncapped. Matched publishers are sampled every ten LiDAR or 200 IMU callbacks,
+including the first. Both LiDAR subscriptions share the LiDAR row. A peak over
+one warrants checking the relay. Sampling cannot establish unique senders or
+pre-callback loss. Offline and unavailable fields are blank. Keep the complete
+map, runtime YAML, publisher counts and detailed logs together.
 
 ## 3. Sensor timing and synchronization
 
@@ -550,3 +644,36 @@ and exactly 26 bytes per return. Other layouts use the PCL conversion path.
   The native build uses the smaller of available host and visible cgroup memory,
   reserves 2 GiB and defaults to at most four compiler jobs. Use a clean source
   directory for each architecture and ROS distribution.
+
+### Experimental recovery for interrupted inertial input and late revisits
+
+During IMU gaps the short-term predictor bounds large roll/pitch extrapolation
+while retaining yaw. A scan-based yaw update during a fast turn requires
+independent support and revalidation after limiting angular acceleration.
+Keyframes track the accumulated duration of LiDAR intervals longer than 0.45 s.
+For long inertial outages, try the unoptimized LIO trajectory for wide revisit
+matching only when long LiDAR gaps occupy less than 15% of the interval.
+Fall back to the optimized poses if that match fails verification.
+
+For a late revisit, solve the connected trailing poses in a separate optimizer.
+Check the candidate against anchors, local motion and previously verified
+surfaces. Fit a height profile with a held-out check and keep a rigid fallback.
+A second robust solve can adjust height, roll and pitch across the graph.
+Anchor the first pose. Penalize absolute height and tilt changes with
+information 2 and 700 respectively. Constrain adjacent poses by motion
+and plane consistency so earlier overlaps can share the correction.
+Apply and validate the same solution without a distance taper. Use local and cross-visit training planes in
+this solve, preserving the two directions and split weights of symmetric
+matches. The cross-visit planes constrain drift even on sloped surfaces.
+The relative information multipliers are 30 for local and 100 for cross-visit
+planes, with 660 total information per group of terrain matches. These are
+empirical weights. Check the held-out residual twice, first with
+fixed correspondences and then after projecting the corrected scans again.
+Require retention of at least 95% of the held-out observation count and lower
+mean absolute error after reprojection. Rejecting this refinement preserves
+the preceding verified poses. All corrections act on poses before map export.
+
+These checks measure internal consistency. They cannot establish absolute
+accuracy, identify every false match or prove agreement where scans share
+no surface. The gap thresholds and the support checks need testing on new
+routes, especially on ramps, multilevel structures and simultaneous outages.

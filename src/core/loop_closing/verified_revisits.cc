@@ -1,5 +1,6 @@
 #include "core/loop_closing/loop_closing.h"
 
+#include "revisit_support.h"
 #include "facade_tracks.h"
 #include "planar_revisits.h"
 #include <algorithm>
@@ -239,7 +240,7 @@ struct HeightObservation {
     double weight;
 };
 
-bool SolveHeightDrift(size_t count, const std::vector<HeightObservation>& observations, Eigen::VectorXd& shifts) {
+bool SolveHeightDrift(size_t count, const std::vector<HeightObservation>& observations, Eigen::VectorXd& shifts, bool warm=false) {
     shifts = Eigen::VectorXd::Zero(count);
     if (observations.empty()) return false;
     std::vector<Eigen::Triplet<double>> entries;
@@ -262,7 +263,7 @@ bool SolveHeightDrift(size_t count, const std::vector<HeightObservation>& observ
         }
         for (const auto& observation : observations) {
             const double residual = shifts[observation.b] - shifts[observation.a] - observation.difference;
-            const double scaled = residual / kRobustScale;
+            const double scaled = warm && iteration<2 ? 0. : residual / kRobustScale;
             add(observation.a, observation.b, observation.difference, observation.weight / (1.0 + scaled * scaled));
         }
         Eigen::SparseMatrix<double> system(count, count);
@@ -278,6 +279,157 @@ bool SolveHeightDrift(size_t count, const std::vector<HeightObservation>& observ
         shifts = next;
     }
     return true;
+}
+
+// Estimate vertical drift only between verified revisit anchors. Hold out
+// entire reference frames and query frames for the acceptance test.
+using PatchGrid = std::map<std::pair<int,int>, std::vector<double>>;
+using ZMap = std::map<std::pair<int,int>,double>;
+double Mid(std::vector<double>& v) {
+    std::sort(v.begin(),v.end());
+    return .5*(v[v.size()/2]+v[(v.size()-1)/2]);
+}
+ZMap Thin(PatchGrid& grid, bool strict=false) {
+    ZMap out;
+    for(auto& [key,z]:grid) {
+        if(z.size()<3) continue;
+        const double m=Mid(z);
+        const size_t k=(z.size()-1)/10;
+        const double r=((z.size()-1)%10)*.1;
+        const double span=(1.-r)*(z[z.size()-1-k]-z[k])+r*(z[z.size()-2-k]-z[k+1]);
+        if(strict ? span<.12 : z[9*(z.size()-1)/10]-z[k]<.12) out.emplace(key,m);
+    }
+    return out;
+}
+void CollectPlane(Keyframe& f, const SE3& pose, PatchGrid& grid, double radius_sq=400.) {
+    const auto cloud=f.GetCloud();
+    if(!cloud) return;
+    const auto state=f.GetState();
+    const auto world=pose*SE3(state.offset_R_lidar_,state.offset_t_lidar_);
+    for(const auto& p:*cloud) {
+        const Vec3d raw=Xyz(p);
+        if(!raw.allFinite() || raw.squaredNorm()<4. || raw.squaredNorm()>radius_sq) continue;
+        const Vec3d x=world*raw;
+        grid[{int(std::floor(x.x()/.6)),int(std::floor(x.y()/.6))}].push_back(x.z());
+    }
+}
+struct Constraint {
+    size_t a,b;
+    Vec3d u,v;
+    double z,w,scale;
+};
+// Linearized world-frame displacement along the measured normal: [dz,roll,pitch].
+Vec3d Jacobian(const Vec3d& offset,const Vec3d& n) {
+    const Vec3d r=offset.cross(n);
+    return {n.z(),r.x(),r.y()};
+}
+std::vector<Constraint> Terrain(const std::vector<Keyframe::Ptr>& f,const Vertices& v,
+                                 const std::vector<double>& traveled,size_t parity) {
+    using Index=std::pair<int,int>;
+    std::map<Index,std::vector<std::pair<size_t,double>>> patches;
+    std::vector<Constraint> edges;
+    for(size_t i=parity;i<v.size();i+=2) {
+        PatchGrid grid;
+        CollectPlane(*f[i],v[i]->Estimate(),grid,1600.);
+        for(auto [key,z]:Thin(grid,true))patches[key].emplace_back(i,z);
+    }
+    for(const auto& [key,hits]:patches) {
+        for(auto [a,z]:hits)for(auto [b,h]:hits) {
+            if(traveled[b]-traveled[a]<65. || std::abs(z-h)>.55)continue;
+            const Vec3d x((key.first+.5)*.6,(key.second+.5)*.6,z);
+            const Vec3d l=x-v[a]->Estimate().translation(), r=x-v[b]->Estimate().translation();
+            edges.push_back({a,b,-Jacobian(l,Vec3d::UnitZ()),Jacobian(r,Vec3d::UnitZ()),z-h,660./hits.size(),.07});
+        }
+    }
+    return edges;
+}
+bool TerrainSolve(const Vertices& v,std::vector<Constraint>& rows,Eigen::VectorXd& x) {
+    const size_t n=v.size();
+    x=Eigen::VectorXd::Zero(n*3);
+    auto reg=[&](size_t a,size_t b,Vec3d u,Vec3d w,double info){
+        rows.push_back({a,b,u,w,0.,info,0.});
+    };
+    for(size_t i=0;i<n;i++){
+        for(int k=0;k<3;k++)reg(i,i,Vec3d::Unit(k),Vec3d::Zero(),!i?1e10:(k?700.:2.));
+        if(!i)continue;
+        const Vec3d step=v[i]->Estimate().translation()-v[i-1]->Estimate().translation();
+        const Vec3d J=Jacobian(.5*step,Vec3d::UnitZ());
+        reg(i-1,i,-J,2.*Vec3d::UnitX()-J,4500.);
+        for(int k=1;k<3;k++)reg(i-1,i,-Vec3d::Unit(k),Vec3d::Unit(k),75000.);
+    }
+    for(int iter=0;iter<6;iter++){
+        std::vector<Eigen::Triplet<double>> trip;
+        Eigen::VectorXd rhs=Eigen::VectorXd::Zero(n*3);
+        for(const auto& r:rows){
+            double e=r.u.dot(x.segment<3>(3*r.a))+r.v.dot(x.segment<3>(3*r.b))-r.z;
+            double w=r.w;
+            if(r.scale>0.)w/=std::max(1.,std::abs(e)/r.scale);
+            for(int j=0;j<6;j++){
+                const int a=3*(j<3?r.a:r.b)+j%3;
+                const double t=w*(j<3?r.u:r.v)[j%3];
+                if(t==0.)continue;
+                rhs[a]+=t*r.z;
+                for(int k=0;k<6;k++)
+                    trip.emplace_back(a,3*(k<3?r.a:r.b)+k%3,t*(k<3?r.u:r.v)[k%3]);
+            }
+        }
+        Eigen::SparseMatrix<double> H(n*3,n*3);
+        H.setFromTriplets(trip.begin(),trip.end());
+        Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> solver(H);
+        if(solver.info()!=Eigen::Success)return false;
+        x=solver.solve(rhs);
+        if(solver.info()!=Eigen::Success || !x.allFinite())return false;
+    }
+    x.head<3>().setZero();
+    return true;
+}
+bool FitStrata(const std::vector<Keyframe::Ptr>& frames, const Vertices& v, size_t last,
+               const std::vector<std::pair<size_t,size_t>>& anchors, Eigen::VectorXd& dz, ZMap& check, std::vector<HeightObservation>& test) {
+    if(anchors.size()<3) return false;
+    size_t lo=v.size(),hi=0;
+    for(auto [a,b]:anchors){lo=std::min(lo,b);hi=std::max(hi,b);}
+    if(lo<=last || hi>=v.size() || hi-lo<8) return false;
+    std::array<ZMap,2> ref;
+    for(int k=0;k<2;k++){
+        PatchGrid grid;
+        for(size_t i=k;i<last;i+=2) {
+            bool near=false;
+            for(size_t j=lo;j<=hi;j+=4)
+                if((v[i]->Estimate().translation()-v[j]->Estimate().translation()).squaredNorm()<625.) {near=true;break;}
+            if(near) CollectPlane(*frames[i],v[i]->Estimate(),grid);
+        }
+        ref[k]=Thin(grid);
+    }
+    std::vector<HeightObservation> obs;
+    for(size_t i=lo;i<=hi;i++){
+        PatchGrid grid;
+        CollectPlane(*frames[i],v[i]->Estimate(),grid);
+        std::vector<double> diff;
+        const auto& r=ref[i%2];
+        for(const auto& [key,z]:Thin(grid)){
+            const auto it=r.find(key);
+            if(it!=r.end() && std::abs(it->second-z)<1.2)diff.push_back(it->second-z);
+        }
+        if(diff.size()<8)continue;
+        double m=Mid(diff);
+        for(double& d:diff)d=std::abs(d-m);
+        double mad=Mid(diff);
+        if(mad>.15)continue;
+        (i%2?test:obs).push_back({0,i,m,std::min(2400.,50.*diff.size())});
+    }
+    check=std::move(ref[1]);
+    if(obs.size()<5 || test.size()<5)return false;
+    for(auto [a,b]:anchors) obs.push_back({0,b,0.,3000.});
+    if(!SolveHeightDrift(v.size(),obs,dz,true))return false;
+    for(size_t i=0;i<lo;i++)dz[i]=0.;
+    for(size_t i=hi+1;i<v.size();i++)dz[i]=0.;
+    double pre=0.,post=0.,step=0.;
+    for(auto& e:test){pre+=std::abs(e.difference);post+=std::abs(e.difference-dz[e.b]);}
+    for(size_t i=lo;i<=hi;i++){
+        step=std::max(step,std::abs(dz[i]-dz[i-1]));
+    }
+    LOG(INFO)<<"Bridge height "<<pre<<" "<<post<<" "<<step;
+    return post<.8*pre && step<.15 && dz.lpNorm<Eigen::Infinity>()<1.;
 }
 
 std::map<size_t, ValidationCost> ScoreSegments(const std::vector<ValidationSample>& validation) {
@@ -311,7 +463,7 @@ bool PreservesLocalMotion(const Vertices& vertices, const std::vector<SE3>& init
         const SE3 after = vertices[i - 1]->Estimate().inverse() * vertices[i]->Estimate();
         const SE3 change = before.inverse() * after;
         if (change.translation().norm() > 0.18 + 0.08 * before.translation().norm() ||
-            change.so3().log().norm() > 0.035 + 0.05 * before.so3().log().norm()) return false;
+            change.so3().log().norm() > 0.035 + 0.05 * before.so3().log().norm()) { LOG(INFO)<<"Bridge motion "<<i<<" "<<change.translation().norm()<<" "<<change.so3().log().norm()<<" vs "<<before.translation().norm()<<" "<<before.so3().log().norm(); return false; }
     }
     return true;
 }
@@ -323,7 +475,12 @@ bool PreservesSegments(const std::map<size_t, ValidationCost>& before,
         for (size_t i = 0; i < original.weight.size(); ++i) {
             // Sparse segments are still included in the overall test.
             if (original.weight[i] < 20.0) continue;
-            if (candidate.error[i] > 1.12 * original.error[i] + 0.01 * original.weight[i]) return false;
+            if (candidate.error[i] > 1.12 * original.error[i] + 0.01 * original.weight[i]) {
+                LOG(INFO) << "Bridge segment rejected id=" << segment << " axis=" << i
+                          << " before=" << original.error[i] / original.weight[i]
+                          << " after=" << candidate.error[i] / original.weight[i];
+                return false;
+            }
         }
     }
     return true;
@@ -337,6 +494,24 @@ struct WallHeading {
     Vec3d normal;
     double heading;
     double weight;
+};
+
+// Keep the LIO estimate of vertical in the sensor frame as a soft reference.
+// Translation is absent and a rotation about world Z leaves the cost unchanged.
+class TiltPrior : public miao::BaseUnaryEdge<3, Vec3d, miao::VertexSE3> {
+   public:
+    explicit TiltPrior(const SO3& rotation) : up_(rotation.inverse() * Vec3d::UnitZ()) {}
+    void ComputeError() override {
+        error_ = static_cast<const miao::VertexSE3*>(vertices_[0])->Estimate().so3() * up_ - Vec3d::UnitZ();
+    }
+    void LinearizeOplus() override {
+        jacobian_oplus_xi_.leftCols<3>().setZero();
+        jacobian_oplus_xi_.rightCols<3>() =
+            -static_cast<const miao::VertexSE3*>(vertices_[0])->Estimate().so3().matrix() * SO3::hat(up_);
+    }
+
+   private:
+    Vec3d up_;
 };
 
 class WallHeadingEdge : public miao::BaseUnaryEdge<1, double, miao::VertexSE3> {
@@ -442,6 +617,7 @@ double AddWallHeadingEdges(miao::Optimizer& graph, const Vertices& vertices, con
 
 }  // namespace
 
+bool BridgeRevisits(const std::vector<Keyframe::Ptr>&, size_t, std::vector<SE3>&, std::vector<std::pair<size_t,size_t>>&);
 bool WideRevisit(const std::vector<Keyframe::Ptr>&, std::vector<SE3>&);
 
 void LoopClosing::FinalizeVerifiedRevisits() {
@@ -489,6 +665,9 @@ void LoopClosing::FinalizeVerifiedRevisits() {
                     edge->GetMeasurement(), edge->Information(), edge->GetRobustKernel());
     }
 
+    struct TrainingPlane {size_t a,b; Observation sample; double information;};
+    std::vector<TrainingPlane> surfaces, revisit_surfaces;
+    size_t last_support = 0;
     size_t pair_count = 0;
     size_t training_count = 0;
     std::vector<ValidationSample> validation;
@@ -578,11 +757,16 @@ void LoopClosing::FinalizeVerifiedRevisits() {
                     }
                     continue;
                 }
-                const auto add_distance = [&](const std::shared_ptr<SurfaceEdge>& observation, double information) {
+                const auto add_distance = [&](const std::shared_ptr<SurfaceEdge>& observation, double information,
+                                              size_t target, size_t source, const Observation& measurement) {
                     observation->SetInformation(Mat1d::Identity() * information);
                     auto robust = std::make_shared<miao::RobustKernelCauchy>();
                     robust->SetDelta(kRobustScale * std::sqrt(information));
                     observation->SetRobustKernel(robust);
+                    if (sparse_corrections_) {
+                        auto& planes = local ? surfaces : revisit_surfaces;
+                        planes.push_back({target, source, measurement, information});
+                    }
                     graph->AddEdge(observation);
                     ++training_count;
                 };
@@ -590,14 +774,14 @@ void LoopClosing::FinalizeVerifiedRevisits() {
                 // One-sided planes are retained with less influence, especially across revisits.
                 const double confidence = plane_confidence && sample.source_normal.isZero() ?
                                           (local ? 0.125 : 0.0625) : 1.0;
-                add_distance(edge, (use_reverse ? 0.5 * weight : weight) * confidence);
+                add_distance(edge, (use_reverse ? 0.5 * weight : weight) * confidence, a, b, sample);
                 if (use_reverse) {
                     const Observation reverse{sample.reverse_point, sample.reverse_plane, sample.squared_distance,
                                               Vec3d::Zero(), Vec3d::Zero(), sample.plane};
                     auto reverse_edge = std::make_shared<SurfaceEdge>(reverse);
                     reverse_edge->SetVertex(0, vertices[b]);
                     reverse_edge->SetVertex(1, vertices[a]);
-                    add_distance(reverse_edge, 0.5 * weight);
+                    add_distance(reverse_edge, 0.5 * weight, b, a, reverse);
                 }
                 if (!(local ? normal_edges : revisit_normals) || sample.source_normal.isZero()) continue;
                 const double normal_weight = (local ? 36.0 : 9.0) * weight * angular_weight;
@@ -691,6 +875,7 @@ void LoopClosing::FinalizeVerifiedRevisits() {
             if (cells.size() < 8) continue;
             anchors.push_back(a);
             ++pair_count;
+            last_support = b;
             add_surfaces(a, b, cells, false, kPairInformation);
         }
     }
@@ -698,6 +883,13 @@ void LoopClosing::FinalizeVerifiedRevisits() {
     LOG(INFO) << "verified revisits: pairs=" << pair_count << " local_pairs=" << local_pairs
               << " medium_pairs=" << medium_pairs << " train=" << training_count << " held_out=" << validation.size();
     if (pair_count < 6 || validation.size() < 40) return;
+    const size_t horizontal = std::count_if(validation.begin(), validation.end(),
+        [](const ValidationSample& s) { return s.horizontal_surface; });
+    if (!revisit_support::HasBothSurfaces(validation.size() - horizontal, horizontal)) {
+        LOG(INFO) << "Revisit rejected: insufficient held-out support lateral=" << validation.size() - horizontal
+                  << " horizontal=" << horizontal;
+        return;
+    }
     const auto segments_before = ScoreSegments(validation);
     const auto before = MeanCost(segments_before);
     const auto local_before = MeanCost(ScoreSegments(local_validation));
@@ -713,6 +905,15 @@ void LoopClosing::FinalizeVerifiedRevisits() {
         double heading = std::numeric_limits<double>::quiet_NaN();
         if (wall_heading) heading = AddWallHeadingEdges(*graph, vertices, traveled, wall_observations, upright);
         wall_observations.clear();
+        // About three degrees of tilt uncertainty, comparable to a motion
+        // edge. Do not propagate the intermediate loop graph's tilt drift.
+        constexpr double kTiltInformation = 360.;
+        for (size_t i = 1; i < count; ++i) {
+            auto edge = std::make_shared<TiltPrior>(all_keyframes_[i]->GetLIOPose().so3());
+            edge->SetVertex(0, vertices[i]);
+            edge->SetInformation(Mat3d::Identity() * kTiltInformation);
+            graph->AddEdge(edge);
+        }
         graph->InitializeOptimization();
         graph->SetVerbose(false);
         if (graph->Optimize(12) < 0) return;
@@ -732,7 +933,9 @@ void LoopClosing::FinalizeVerifiedRevisits() {
     }
     if (max_rotation > 0.20) return;
     double accepted_fraction = 0.0;
-    for (const double fraction : {1.0, 0.75, 0.5, 0.25}) {
+    // A coarse fallback can leave a large uncorrected revisit offset.
+    // Search near the full update before reverting to conservative steps.
+    for (const double fraction : {1.0, 0.95, 0.90, 0.85, 0.80, 0.75, 0.5, 0.25}) {
         for (size_t i = 0; i < count; ++i) vertices[i]->SetEstimate(initial[i] * SE3::exp(fraction * updates[i]));
         const auto segments_after = ScoreSegments(validation);
         const auto after = MeanCost(segments_after);
@@ -788,6 +991,211 @@ void LoopClosing::FinalizeVerifiedRevisits() {
         LOG(INFO) << "Horizontal revisits: proposed=" << stats.proposed << " consistent=" << stats.supported
                   << " checked=" << stats.checked << " support=" << stats.before << " -> " << stats.after
                   << " accepted=" << accepted;
+    }
+    LOG(INFO) << "Bridge info " << sparse_corrections_ << " " << last_support << " " << count;
+    if (sparse_corrections_ && last_support && last_support + 25 < count) {
+        std::vector<SE3> saved, proposal;
+        for (size_t i=0; i<count; ++i) {
+            saved.push_back(vertices[i]->Estimate());
+            all_keyframes_[i]->SetOptPose(saved.back());
+        }
+        const auto local_saved = MeanCost(ScoreSegments(local_validation));
+        const auto segments_saved = ScoreSegments(validation);
+        std::vector<std::pair<size_t,size_t>> anchors;
+        if (BridgeRevisits(all_keyframes_, last_support, proposal, anchors) && proposal.size()==count) {
+            // Retry from the same proposal only if the nominal solution failed.
+            // Stronger plane and relative rotation terms limit local deformation.
+            // All solves must pass the same independent segment and anchor checks.
+            std::vector<SE3> winner;
+            auto solve_tail = [&](bool regularized, bool reinforce = false) {
+                // Rebuild the sparse solver after changing the set of free variables.
+                auto tail = miao::SetupOptimizer<6, 3>(config);
+                Vertices nodes;
+                for (size_t i=0; i<count; ++i) {
+                    auto v=std::make_shared<miao::VertexSE3>();
+                    v->SetId(i);
+                    v->SetEstimate(i<=last_support ? saved[i] : proposal[i]);
+                    v->SetFixed(i<=last_support);
+                    tail->AddVertex(v);
+                    nodes.push_back(v);
+                    if (i<=last_support) continue;
+                    const auto odometry=all_keyframes_[i]->GetLIOPose();
+                    Mat6d adjacent=info_motion_; adjacent.bottomRightCorner<3,3>() *= regularized ? 24. : 12.;
+                    for (size_t gap=1; gap<=std::min(size_t(2),i); ++gap)
+                        AddPoseEdge(*tail,nodes,i-gap,i,all_keyframes_[i-gap]->GetLIOPose().inverse()*odometry,gap==1?adjacent:info_motion_);
+                    auto tilt=std::make_shared<TiltPrior>(odometry.so3());
+                    tilt->SetVertex(0,v);
+                    tilt->SetInformation(Mat3d::Identity()*12.);
+                    tail->AddEdge(tilt);
+                }
+                for (const auto& edge:edge_loops_) {
+                    if(edge->Level()!=0) continue;
+                    const size_t a=edge->GetVertex(0)->GetId(), b=edge->GetVertex(1)->GetId();
+                    if (std::max(a,b)>last_support)
+                        AddPoseEdge(*tail,nodes,a,b,edge->GetMeasurement(),edge->Information(),edge->GetRobustKernel());
+                }
+                for (const auto& t : surfaces) if (t.b>last_support) {
+                    auto edge=std::make_shared<SurfaceEdge>(t.sample);
+                    edge->SetVertex(0,nodes[t.a]);
+                    edge->SetVertex(1,nodes[t.b]);
+                    const double information=(reinforce ? 512. : regularized ? 256. : 16.) * t.information;
+                    edge->SetInformation(Mat1d::Identity()*information);
+                    auto robust=std::make_shared<miao::RobustKernelCauchy>();
+                    robust->SetDelta(kRobustScale*std::sqrt(information));
+                    edge->SetRobustKernel(robust);
+                    tail->AddEdge(edge);
+                }
+                Mat6d info=Mat6d::Identity() * (reinforce ? 3600. : 900.);
+                info.bottomRightCorner<3,3>()*=12.;
+                for (auto [a,b]:anchors)
+                    AddPoseEdge(*tail,nodes,a,b,saved[a].inverse()*proposal[b],info);
+                tail->InitializeOptimization();
+                tail->SetVerbose(false);
+                bool solved=tail->Optimize(regularized ? 30 : 12)>=0;
+                for (size_t i=last_support+1;i<count;++i) vertices[i]->SetEstimate(nodes[i]->Estimate());
+                for (const auto& v:vertices) solved=solved && v->Estimate().matrix().allFinite();
+                Eigen::VectorXd dz;
+                ZMap check;
+                std::vector<HeightObservation> test;
+                const bool fitted=solved && FitStrata(all_keyframes_,vertices,last_support,anchors,dz,check,test);
+                bool accepted=false;
+                double best=1e10;
+                for (auto [scale,tilt] : std::vector<std::pair<double,double>>{{.85,.5},{.7,.5},{.5,.5},{.35,.25},{0.,0.}}) {
+                    if (!regularized && scale>0. && scale<.85) continue;
+                    if (accepted) break;
+                    if(!solved || (!fitted && scale>0.)) continue;
+                    bool candidate=true;
+                    for(size_t i=last_support+1;i<count;++i){
+                        auto pose=nodes[i]->Estimate();
+                        if(scale>0.){
+                            pose.translation().z()+=scale*dz[i];
+                            if(tilt>0. && std::abs(dz[i])>.0001) {
+                                const size_t a=std::max(last_support,i-2), b=std::min(i+2,count-1);
+                                const Vec3d step=nodes[b]->Estimate().translation()-nodes[a]->Estimate().translation();
+                                Vec3d rot=step.cross(Vec3d(0.,0.,dz[b]-dz[a]))/std::max(1.,step.head<2>().squaredNorm());
+                                if(rot.norm()>.03) rot*=.03/rot.norm();
+                                pose.so3()=SO3::exp((tilt*scale*std::min(1.,std::abs(dz[i])/.08))*rot)*pose.so3();
+                            }
+                        }
+                        vertices[i]->SetEstimate(pose);
+                    }
+                    double pre=0.,post=0.;
+                    if(scale>0.) {
+                        for(const auto& e:test){
+                            PatchGrid grid;
+                            CollectPlane(*all_keyframes_[e.b],vertices[e.b]->Estimate(),grid);
+                            std::vector<double> diff;
+                            for(const auto& [key,z]:Thin(grid)){
+                                const auto it=check.find(key);
+                                if(it!=check.end() && std::abs(it->second-z)<1.2)diff.push_back(it->second-z);
+                            }
+                            if(diff.size()<8){candidate=false;break;}
+                            pre+=std::abs(e.difference);
+                            post+=std::abs(Mid(diff));
+                        }
+                        candidate=candidate && post<.8*pre;
+                    }else post=1e8;
+                    for(auto [a,b]:anchors){
+                        const Vec6d residual=(proposal[b].inverse()*vertices[b]->Estimate()).log();
+                        candidate=candidate && residual.head<3>().norm()<.18 && residual.tail<3>().norm()<.035;
+                    }
+                    const auto prior = ScoreSegments(local_validation);
+                    const auto trial = MeanCost(prior);
+                    const bool valid = candidate && PreservesLocalMotion(vertices, saved) && PreservesLocalMotion(vertices, initial)
+                        && PreservesSegments(segments_before, ScoreSegments(validation))
+                        && PreservesSegments(segments_saved, ScoreSegments(validation))
+                        && trial[0] <= 1.03 * local_saved[0] + .002 && trial[1] <= 1.03 * local_saved[1] + .002;
+                    LOG(INFO)<<"Bridge slope "<<scale<<" "<<tilt<<" "<<pre<<" "<<post<<" "<<trial[0]<<" "<<trial[1]<<" "<<valid;
+                    if(valid && post<best) {
+                        best=post;
+                        accepted=true;
+                        winner.clear();
+                        for(const auto& v:vertices) winner.push_back(v->Estimate());
+                    }
+                }
+                for (size_t i=0;i<count;++i)vertices[i]->SetEstimate(accepted?winner[i]:saved[i]);
+                return accepted;
+            };
+            const bool nominal = solve_tail(false);
+            if (!nominal) LOG(INFO) << "Bridge retry with stronger local constraints";
+            // If the motion prior still pulls the fit off the measured anchors,
+            // strengthen both the anchor and surface terms once. A failed
+            // attempt restores the saved trajectory before the next solve.
+            if (nominal || solve_tail(true) || solve_tail(true, true)) {
+                auto rows=Terrain(all_keyframes_,vertices,traveled,0);
+                const auto held=Terrain(all_keyframes_,vertices,traveled,1);
+                LOG(INFO) << "Bridge terrain " << rows.size() << " " << held.size()
+                          << " revisit " << revisit_surfaces.size() << " local " << surfaces.size();
+                // Retain both directions and the split information of each training match.
+                // Local planes regularize the fit. Long-range matches constrain drift.
+                const auto append_planes = [&](const std::vector<TrainingPlane>& planes, double scale) {
+                    for (const auto& t : planes) {
+                        const auto& a = winner[t.a];
+                        const auto& b = winner[t.b];
+                        const Vec3d p = b * t.sample.point, n = a.so3() * t.sample.plane.normal;
+                        const double z = n.dot(a * t.sample.plane.center - p);
+                        // On recovery, keep the already validated lateral alignment
+                        // while fitting height. Penalize relative motion along wall
+                        // normals without adding a global position or height prior.
+                        if (!nominal && std::abs(n.z()) < .7) {
+                            rows.push_back({t.a, t.b, -Jacobian(p - a.translation(), n),
+                                            Jacobian(p - b.translation(), n), 0., 4. * scale * t.information, 0.});
+                        }
+                        rows.push_back({t.a, t.b, -Jacobian(p - a.translation(), n),
+                                        Jacobian(p - b.translation(), n), z, scale * t.information, .09});
+                    }
+                };
+                append_planes(revisit_surfaces, nominal ? 100. : 400.);
+                append_planes(surfaces, 30.);
+                Eigen::VectorXd x;
+                // Apply the same joint field we validate. A distance taper after
+                // solving can suppress earlier revisits and strain adjacent poses.
+                if(held.size()>100 && TerrainSolve(vertices,rows,x)){
+                    // Retry a shorter step from the same verified poses. Recheck
+                    // every constraint and the independent projection on each trial.
+                    const Eigen::VectorXd direction = x;
+                    for (const double step : {1., .95, .9, .85, .8, .75, .70, .65, .5, .25}) {
+                        if (nominal && (step==.95 || step==.85 || step==.75 || step==.70)) continue;
+                        x = step * direction;
+                        bool ok=true;
+                        double before=0., after=0.;
+                        for(auto& r:held){
+                            before+=std::abs(r.z);
+                            after+=std::abs(r.z-r.u.dot(x.segment<3>(3*r.a))-r.v.dot(x.segment<3>(3*r.b)));
+                        }
+                        for(size_t i=0;i<count;i++){
+                            SE3 pose=winner[i];
+                            const Vec3d t=x.segment<3>(i*3);
+                            ok=ok && std::abs(t.x())<.45 && t.tail<2>().norm()<.035;
+                            pose.translation().z()+=t.x();
+                            pose.so3()=SO3::exp(Vec3d(t.y(),t.z(),0.))*pose.so3();
+                            vertices[i]->SetEstimate(pose);
+                        }
+                        for(auto [a,b]:anchors){
+                            const Vec6d residual=(proposal[b].inverse()*vertices[b]->Estimate()).log();
+                            ok=ok && residual.head<3>().norm()<.18 && residual.tail<3>().norm()<.035;
+                        }
+                        const auto checked = ScoreSegments(validation);
+                        auto trial=MeanCost(ScoreSegments(local_validation));
+                        bool valid=ok && after<before*.98 && PreservesLocalMotion(vertices,saved) && PreservesLocalMotion(vertices,initial)
+                            && PreservesSegments(segments_before,checked) && PreservesSegments(segments_saved,checked)
+                            && trial[0]<=1.03*local_saved[0]+.002 && trial[1]<=1.03*local_saved[1]+.002;
+                        // Re-bin the held scans at the proposed poses. Check the observed
+                        // residual as well as the fixed-correspondence linear prediction.
+                        if (valid) {
+                            const auto projected=Terrain(all_keyframes_,vertices,traveled,1);
+                            double error=0.;
+                            for (const auto& r:projected) error+=std::abs(r.z);
+                            valid=projected.size()>=.95*held.size() && error*held.size()<before*projected.size();
+                            LOG(INFO)<<"Bridge reproject "<<held.size()<<" "<<projected.size()<<" "<<error;
+                        }
+                        LOG(INFO)<<"Bridge joint "<<valid<<" "<<ok<<" "<<before<<" "<<after<<" "<<trial[0]<<" "<<trial[1]<<" step="<<step;
+                        if (valid) break;
+                        for (size_t i = 0; i < count; ++i) vertices[i]->SetEstimate(winner[i]);
+                    }
+                }
+            }
+        }
     }
     for (size_t i = 0; i < count; ++i) {
         kf_vert_[i]->SetEstimate(vertices[i]->Estimate());

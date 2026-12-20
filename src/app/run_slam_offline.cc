@@ -2,6 +2,7 @@
 #include <gflags/gflags.h>
 #include <glog/logging.h>
 #include <tbb/global_control.h>
+#include "utils/mapping_runtime.h"
 #include "io/yaml_io.h"
 #include "core/system/slam.h"
 #include "wrapper/bag_io.h"
@@ -17,6 +18,7 @@ DEFINE_bool(replay_recording, false, "Replay an internal SLAM input bag without 
 DEFINE_int32(lidar_phase, -1, "PointCloud2 input test: -1 all, 0 even or 1 odd zero-based messages");
 
 int main(int argc, char** argv) {
+    const int concurrency = lightning::MappingConcurrency();
     google::InitGoogleLogging(argv[0]);
     FLAGS_colorlogtostderr = true;
     FLAGS_stderrthreshold = google::INFO;
@@ -24,7 +26,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<lightning::console::Session> terminal;
     try {
         terminal = std::make_unique<lightning::console::Session>("Mapping", false);
-        tbb::global_control parallelism(tbb::global_control::max_allowed_parallelism, 4);
+        tbb::global_control parallelism(tbb::global_control::max_allowed_parallelism, concurrency);
         if (FLAGS_input_bag.empty()) { LOG(ERROR) << "Specify --input_bag"; return 1; }
         lightning::YAML_IO yaml(FLAGS_config);
         if (FLAGS_lidar_phase < -1 || FLAGS_lidar_phase > 1 ||

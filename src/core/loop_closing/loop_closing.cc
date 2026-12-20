@@ -195,7 +195,21 @@ void LoopClosing::ComputeLoopCandidates() {
     }
 
     // 执行计算
-    std::for_each(candidates_.begin(), candidates_.end(), [this](LoopCandidate& c) { ComputeForCandidate(c); });
+    // All targets in this attempt share one immutable present scan. Keep
+    // neither the decoded cloud nor its four resolutions across keyframes.
+    SourcePyramid source;
+    for (auto& c : candidates_) {
+        const auto start = std::chrono::steady_clock::now();
+        const bool cached = bool(source.levels.back());
+        ComputeForCandidate(c, source);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        const Vec3d separation = all_keyframes_.at(c.idx2_)->GetOptPose().translation() -
+                                 all_keyframes_.at(c.idx1_)->GetOptPose().translation();
+        LOG(INFO) << "Revisit match " << c.idx1_ << " " << c.idx2_
+                  << " xy_m " << separation.head<2>().norm() << " dz_m " << separation.z()
+                  << " cached " << cached << " wall_ms "
+                  << std::chrono::duration<double, std::milli>(elapsed).count();
+    }
     // 保存成功的候选
     std::vector<LoopCandidate> succ_candidates;
     for (const auto& lc : candidates_) {
@@ -244,7 +258,7 @@ void LoopClosing::ComputeLoopCandidates() {
     candidates_.swap(succ_candidates);
 }
 
-void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c) {
+void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c, SourcePyramid& source) {
     LOG(INFO) << "aligning " << c.idx1_ << " with " << c.idx2_;
     const auto& geometry = options_.revisit_geometry_;
     const bool baseline_refinement = geometry == "baseline-verified" || geometry == "baseline-gravity";
@@ -255,7 +269,8 @@ void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c) {
     const int submap_idx_range = 40;
     auto kf1 = all_keyframes_.at(c.idx1_), kf2 = all_keyframes_.at(c.idx2_);
 
-    auto build_submap = [this](int given_id, bool build_in_world) -> CloudPtr {
+    BackgroundBudget budget(options_.online_mode_, true);
+    auto build_submap = [this, &budget](int given_id, bool build_in_world) -> CloudPtr {
         CloudPtr submap(new PointCloudType);
         for (int idx = -submap_idx_range; idx < submap_idx_range; idx += 4) {
             int id = idx + given_id;
@@ -283,14 +298,15 @@ void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c) {
             pcl::transformPointCloud(*cloud, *cloud_trans, Twb.matrix());
 
             *submap += *cloud_trans;
+            budget.Checkpoint();
         }
         return submap;
     };
 
-    BackgroundBudget budget(options_.online_mode_);
     auto submap_kf1 = build_submap(kf1->GetID(), true);
 
-    CloudPtr submap_kf2 = kf2->GetCloud();
+    if (!source.scan) source.scan = kf2->GetCloud();
+    const auto& submap_kf2 = source.scan;
 
     if (submap_kf1->empty() || submap_kf2->empty()) {
         c.ndt_score_ = 0;
@@ -303,19 +319,20 @@ void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c) {
 
     /// 不同分辨率下的匹配
     CloudPtr output(new PointCloudType);
-    std::vector<double> res{10.0, 5.0, 2.0, 1.0};
-
-    CloudPtr rough_map1, rough_map2;
-
-    for (auto& r : res) {
+    constexpr double res[]{10.0, 5.0, 2.0, 1.0};
+    static_assert(std::size(res) == std::tuple_size<decltype(source.levels)>::value);
+    for (size_t level = 0; level < std::size(res); ++level) {
+        const double r = res[level];
         pcl::NormalDistributionsTransform<PointType, PointType> ndt;
         ndt.setTransformationEpsilon(0.05);
         ndt.setStepSize(0.7);
         ndt.setMaximumIterations(40);
 
         ndt.setResolution(r);
-        rough_map1 = VoxelGrid(submap_kf1, r * 0.1);
-        rough_map2 = VoxelGrid(submap_kf2, r * 0.1);
+        const auto rough_map1 = VoxelGrid(submap_kf1, r * 0.1);
+        budget.Checkpoint();
+        auto& rough_map2 = source.levels[level];
+        if (!rough_map2) rough_map2 = VoxelGrid(submap_kf2, r * 0.1);
         budget.Checkpoint();
         ndt.setInputTarget(rough_map1);
         ndt.setInputSource(rough_map2);
@@ -513,8 +530,31 @@ void LoopClosing::PoseOptimization() {
         }
     }
 
+    // Screen with the original noise model. Only after the robust test, reduce
+    // the leverage of weak scan matches across intervals without inertial support.
+    // Only new edges are considered, so subsequent solves cannot compound it.
+    bool reweighted = false;
+    if (sparse_corrections_ && !options_.with_height_ && std::getenv("LF_EXPERIMENT_VERIFIED_REVISITS") &&
+        std::getenv("LF_EXPERIMENT_GAP_COAST")) {
+        for (size_t i = 0; i < candidates_.size(); ++i) {
+            const auto& c = candidates_[i];
+            const auto& edge = edge_loops_[edge_loops_.size() - candidates_.size() + i];
+            if (edge->Level() != 0 || c.has_revisit_information_ || c.ndt_score_ >= 1.) continue;
+            const auto& a = all_keyframes_.at(c.idx1_);
+            const auto& b = all_keyframes_.at(c.idx2_);
+            const double dt = b->GetState().timestamp_ - a->GetState().timestamp_;
+            const double coast = b->imu_coast_seconds_ - a->imu_coast_seconds_;
+            // Require a full recovery horizon of accumulated coasting within
+            // this edge. A short burst can have a large fraction on a short loop.
+            if (!(dt > 0. && coast >= 20. && coast > .1 * dt)) continue;
+            // Triple the nominal standard deviations, preserving anisotropy.
+            edge->SetInformation(info_loops_ / 9.);
+            reweighted = true;
+            LOG(INFO) << "Weak revisit during coast " << c.idx1_ << " " << c.idx2_ << " " << coast / dt;
+        }
+    }
     // Publish/export a solution that no longer contains the rejected constraints.
-    if (rejected) {
+    if (rejected || reweighted) {
         // Avoid retaining the free graph's gauge shift from a rejected solve.
         for (size_t i = 0; i < kf_vert_.size(); ++i) kf_vert_[i]->SetEstimate(before_solve[i]);
         optimizer_->InitializeOptimization();
