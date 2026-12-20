@@ -650,6 +650,23 @@ and exactly 26 bytes per return. Other layouts use the PCL conversion path.
 During IMU gaps the short-term predictor bounds large roll/pitch extrapolation
 while retaining yaw. A scan-based yaw update during a fast turn requires
 independent support and revalidation after limiting angular acceleration.
+With adaptive mapping and sparse corrections, a short inertial gap can
+hide a turn even when the reported gyro increment is small. For a span
+of 0.25 to less than 0.40 seconds with fewer than 100 IMU readings per
+second, also try the scan-based search from a near-zero prediction.
+Search up to 15 steps of 0.035 rad in either direction against the map
+before insertion. Select a hypothesis on one subset of rays and check
+the improvement on a disjoint subset. This is a local heading seed.
+It does not establish a global fix after an extended loss of both sensors.
+
+The diagnostic switch `LF_EXPERIMENT_TILT_PRIOR=1` adds two linearized
+roll and pitch rows with the pre-update attitude held fixed through one
+IEKF update. The alternate filter saves its own prediction. The initial
+gravity direction and current accelerometer bias may be unreliable during
+motion. This option caused large errors after mixed outages in replay.
+Leave it unset for deployment. Do not substitute the separate gravity
+odometry output or the adjusted keyframes for the raw filter trajectory.
+
 Keyframes track the accumulated duration of LiDAR intervals longer than 0.45 s.
 For long inertial outages, try the unoptimized LIO trajectory for wide revisit
 matching only when long LiDAR gaps occupy less than 15% of the interval.

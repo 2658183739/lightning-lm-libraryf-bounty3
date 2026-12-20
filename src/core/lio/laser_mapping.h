@@ -270,6 +270,8 @@ class LaserMapping {
     ESKF kf_imu_;  // imu 最新时刻的eskf状态
 
     NavState state_point_;  // ekf current state
+    // Immutable during one lidar update, including all IEKF iterations.
+    NavState tilt_prediction_;
     GravityOdometry gravity_pose_;
 
     Vec3d pos_lidar_;  // lidar position after eskf update

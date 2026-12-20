@@ -735,9 +735,13 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     // A few surviving IMUs during a missed sweep can still give a
     // plausible but seriously underestimated turn rate. Verify the heading
     // against the pre-update voxel map, even before a sustained outage.
-    const bool sparse_turn = field && health == InputHealth::InertialGap &&
+    // A short blind arc may have too few IMU readings even to trigger a
+    // turn-rate test. Search both ways and require support on held-out rays.
+    const bool blind_arc = field && health == InputHealth::InertialGap &&
+        span >= .25 && span < .40 && measures_.imu_.size() < 100. * span;
+    const bool sparse_turn = blind_arc || (field && health == InputHealth::InertialGap &&
         span >= .28 && span <= .65 && measures_.imu_.size() < 80. * span &&
-        std::abs((kf_.GetX().rot_ * previous.rot_.inverse()).log().z()) > .10;
+        std::abs((kf_.GetX().rot_ * previous.rot_.inverse()).log().z()) > .10);
     bool interior_heading = false;
     if ((!timed_turn || sparse_turn) && (sparse_turn || inertial_outage || (health == InputHealth::JointGap && span <= 5.)) && options_.is_in_slam_mode_ &&
         adaptive_input_ && skip_lidar_num_ >= 2 && cur_pts >= 300) {
@@ -760,7 +764,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             double best = base, yaw = 0.;
             // Short inertial gaps still have recent lidar support. Limit the
             // heading hypothesis to a plausible single-scan turn.
-            const int radius = sparse_turn ? 8 : (inertial_outage ? 4 : 10);
+            const int radius = sparse_turn ? (blind_arc ? 15 : 8) : (inertial_outage ? 4 : 10);
             for (int j = -radius; j <= radius; ++j) {
                 if (!j) continue;
                 const double val = score(j * .035, 0);
@@ -781,7 +785,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             }
             if (best > base + 3 && best >= 8 && score(yaw,1) > score(0.,1) + 2 &&
                 (!sparse_turn || inertial_outage || (std::abs(yaw) >= .07 &&
-                 best > base + 7 && score(yaw, 1) > score(0., 1) + 6))) {
+                 best > base + (blind_arc ? 3 : 7) && score(yaw, 1) > score(0., 1) + (blind_arc ? 3 : 6)))) {
                 if (sparse_turn) LOG(INFO) << "Sparse turn " << yaw;
                 seed.rot_ = Sophus::SO3d::exp(Vec3d(0.,0.,yaw)) * seed.rot_;
                 kf_.ChangeX(seed);
@@ -1136,12 +1140,14 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 auto shadow = kf_;
                 shadow.ChangeX(alternate);
                 plane_valid_.assign(cur_pts, 0);
+                tilt_prediction_ = alternate;
                 shadow.Update(ESKF::ObsType::LIDAR, 1e-3);
                 alternate = shadow.GetX();
                 neighborhoods_.clear();
                 neighborhoods_.resize(cur_pts);
             }
             plane_valid_.assign(cur_pts, 0);
+            tilt_prediction_ = kf_.GetX();
             kf_.Update(ESKF::ObsType::LIDAR, 1e-3);
             neighborhoods_.clear();
             state_point_ = kf_.GetX();
@@ -1939,6 +1945,34 @@ void LaserMapping::ObsModel(NavState &s, ESKF::CustomObservationModel &obs) {
             });
         },
         "    ObsModel (IEKF Build Jacobian)");
+
+    // Optional roll/pitch regularizer for a level, stationary start. Keep
+    // the prediction fixed across IEKF iterations (including the shadow
+    // filter). No measurement of height, position or heading is added.
+    const char* tilt_mode = std::getenv("LF_EXPERIMENT_TILT_PRIOR");
+    if (tilt_mode && tilt_mode[0] == '1' && !tilt_mode[1] && !all_keyframes_.empty() &&
+        options_.is_in_slam_mode_ && adaptive_input_ && skip_lidar_num_ >= 2 &&
+        std::getenv("LF_EXPERIMENT_GAP_COAST") && !p_imu_->Coasted() && !near_field_ &&
+        effect_feat_num_ >= 300 && effect_feat_num_ >= .45 * scan_down_body_->size()) {
+        const auto& ref = tilt_prediction_;
+        const Vec3d observed = (ref.rot_ * ref.ba_ - ref.grav_.vec_).normalized();
+        const Vec3d axis = -all_keyframes_.front()->GetState().grav_.vec_.normalized();
+        Vec3d tilt = observed.cross(axis);
+        const double d = tilt.norm();
+        if (axis.head<2>().norm() < .01745 && axis.z() > 0. && observed.z() > 0. &&
+            d > 1.e-9 && d < .08 && ref.ba_.norm() < .8 && (ref.rot_ * ref.ba_).cross(axis).norm() > 0.) {
+            constexpr double cap = .006;
+            if (d > cap) tilt *= cap / d;
+            tilt -= (s.rot_ * ref.rot_.inverse()).log();
+            const int n = effect_feat_num_;
+            const double lever = 6. * std::sqrt(n);
+            obs.h_x_.conservativeResize(n + 2, 12);
+            obs.residual_.conservativeResize(n + 2);
+            obs.h_x_.bottomRows(2).setZero();
+            obs.h_x_.block<2, 3>(n, 3) = lever * s.rot_.matrix().topRows(2);
+            obs.residual_.tail(2) = lever * tilt.head<2>();
+        }
+    }
 
     // Same upper median and maximum, using the already compacted inliers.
     std::vector<double> squared;
