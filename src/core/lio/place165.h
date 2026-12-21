@@ -188,23 +188,43 @@ std::vector<Peak> Search(const Points &query, int count, Fetch fetch, const Peak
     std::vector<Peak> peaks;
     Peak newest;
     const int skip = std::max(1, (count+111)/112);
-    for (int id = count-1; id >= 0; id -= id >= count-12 ? 1 : skip) {
+    std::array<int,124> seen;
+    size_t used = 0;
+    auto visit = [&](int id) {
+        if (id < 0 || id >= count || used >= seen.size() ||
+            std::find(seen.begin(),seen.begin()+used,id) != seen.begin()+used) return;
+        seen[used++] = id;
         cloud.clear();
         fetch(id, 1024, cloud);
         Slices target;
         for (const auto &p : cloud) target.Add(p);
-        if (target.size < 40) continue;
+        if (target.size < 40) return;
         std::array<float, 64> cost{};
         for (int j=0; j<64; ++j) cost[j] = q.Overlap(target, j);
         const int top = int(std::max_element(cost.begin(),cost.end())-cost.begin());
-        if (cost[top] < .16f) continue;
+        if (cost[top] < .16f) return;
         peaks.push_back({id, top * bin, cost[top]});
         if (id == count-1) newest = peaks.back();
         for (int j=-3; j<=3; ++j) cost[(top+j)&63] = 0;
         const int alt = int(std::max_element(cost.begin(),cost.end())-cost.begin());
         if (cost[alt] > .75f * peaks.back().rank) peaks.push_back({id, alt * bin, cost[alt]});
+    };
+    for (int id = count-1; id >= 0; id -= id >= count-12 ? 1 : skip) visit(id);
+    auto by_rank = [](const Peak &a, const Peak &b){return a.rank > b.rank;};
+    std::stable_sort(peaks.begin(), peaks.end(), by_rank);
+    // Fill the unused part of the descriptor budget around good coarse
+    // matches. A stride jump must not leave every other view unreachable.
+    if (!recent && skip > 1 && used < seen.size() && !peaks.empty()) {
+        const auto coarse = peaks;
+        for (int step=1; step<=std::min(3,skip/2) && used<seen.size(); ++step) {
+            for (const auto &p : coarse) {
+                if (used==seen.size()) break;
+                visit(p.id-step);
+                visit(p.id+step);
+            }
+        }
+        std::stable_sort(peaks.begin(), peaks.end(), by_rank);
     }
-    std::stable_sort(peaks.begin(), peaks.end(), [](const Peak &a, const Peak &b){return a.rank > b.rank;});
     if (peaks.size() > 7) peaks.resize(7);
     if (newest.id >= 0 && std::none_of(peaks.begin(), peaks.end(),
         [&](const Peak &p){return p.id == newest.id;})) peaks.back() = newest;

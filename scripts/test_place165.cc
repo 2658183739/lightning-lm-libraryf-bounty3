@@ -35,6 +35,16 @@ int main() {
     int calls = 0;
     const auto none = Search(query, 100000, [&](int, size_t, Points &) { ++calls; });
     assert(none.empty() && calls <= 124);
+    // At 135 stored views, the first pass visits even older indices only.
+    // An incomplete view at 50 must lead back to its better neighbour.
+    int coarse = 0, refined = 0;
+    const auto sparse = Search(query, 135, [&](int id, size_t n, Points &out) {
+        if (n == 1024) ++coarse; else ++refined;
+        out = (id == 50 || id == 51) ? correct : wrong;
+        if (id == 50) out.resize(420);
+    });
+    assert(!sparse.empty() && sparse.front().id == 51 && sparse.front().support > .90f);
+    assert(coarse <= 124 && refined <= 7);
     Field sweep;
     Points translated;
     for (const auto &p : correct) translated.push_back(p+V(1.6f,-1.2f,0));
