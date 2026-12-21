@@ -92,6 +92,9 @@ class LaserMapping {
 
     /// 获取激光的状态
     NavState GetState() const { return state_point_; }
+    bool CanExport() const {
+        return export_health_.CanSave(witness_.Active() || recovery_.samples != 0);
+    }
     const GravityOdometry& GravityPose() const { return gravity_pose_; }
 
     /// 获取IMU状态
@@ -278,6 +281,8 @@ class LaserMapping {
     NavState state_point_;  // ekf current state
     GravityOdometry gravity_pose_;
     MapWitness witness_;
+    TiltEvidence tilt_evidence_;
+    ExportHealth export_health_;
     // Transient odometry only. No scan, keyframe pointer or graph ownership.
     struct MotionAnchor {
         double timestamp_;

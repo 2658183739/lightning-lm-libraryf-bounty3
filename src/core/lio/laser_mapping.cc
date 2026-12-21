@@ -335,6 +335,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         coast_rate_time_ = -1.;
         coast_yaw_rate_ = 0.;
         witness_ = {};
+        tilt_evidence_ = {};
+        export_health_ = {};
         motion_.clear();
         recovery_ = {};
         sustained_coast_ = false;
@@ -1068,6 +1070,16 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         last_lidar_gap_ = lidar_end_time_;
         lidar_gap_seconds_ += span;
     }
+    if (field) {
+        if (span > .45 || p_imu_->Coasted()) tilt_evidence_ = {};
+        const double elapsed = lidar_end_time_ - std::max(last_lidar_gap_, witness_.imu_gap);
+        const bool before = tilt_evidence_.evaluated;
+        tilt_evidence_.Observe(previous.pos_, elapsed >= 150.);
+        if (!before && tilt_evidence_.evaluated)
+            LOG(INFO) << "Tilt evidence path " << tilt_evidence_.distance
+                      << " chord " << (tilt_evidence_.last-tilt_evidence_.first).head<2>().norm()
+                      << " allowed " << tilt_evidence_.allow;
+    }
     robust_coast_ = false;
     if (field && p_imu_->Coasted() && lidar_end_time_ >= lidar_recovery_until_ &&
         lidar_end_time_ - last_lidar_gap_ >= 15.) {
@@ -1217,6 +1229,16 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     const bool protect = field && !near_field_ && all_keyframes_.size() >= 4 &&
         witness_.Begin(lidar_end_time_, silence, match_fraction, coverage) &&
         CheckHistory(silence, match_fraction, history_jump);
+    if (field) {
+        if (history_jump) tilt_evidence_ = {};
+        const bool was_valid = export_health_.valid;
+        export_health_.Check(state_point_.pos_, previous.pos_, silence, history_jump);
+        if (!state_point_.rot_.matrix().allFinite() || !state_point_.vel_.allFinite())
+            export_health_.valid = false;
+        if (was_valid && !export_health_.valid)
+            LOG(ERROR) << "Unbounded motion, quarantining map until next mapping session";
+        if (!export_health_.valid) return false;
+    }
     coast_rate_time_ = lidar_end_time_;
     coast_yaw_rate_ = field && measures_.imu_.empty() && regular_coast && effect_feat_num_ >= 300
         ? (state_point_.rot_ * previous.rot_.inverse()).log().z() / silence : 0.;
@@ -1966,7 +1988,7 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     const double stable = measures_.lidar_end_time_ - std::max(last_lidar_gap_, witness_.imu_gap);
     const auto& ref = predicted_tilt_;
     const double dt = ref.timestamp_ - gravity_pose_.stamp;
-    if (stable < 150. || dt < 0. || dt >= .6) return;
+    if (!tilt_evidence_.allow || stable < 150. || dt < 0. || dt >= .6) return;
     const Vec3d home = -all_keyframes_.front()->GetState().grav_.vec_.normalized();
     const Vec3d up = gravity_pose_.up;
     Vec3d err = up.cross(home);

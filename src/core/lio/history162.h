@@ -7,6 +7,39 @@
 
 namespace lightning {
 
+// A nearly one-way path cannot separate a small reference tilt from grade.
+// Make a single causal decision per uninterrupted interval using earlier
+// positions only. Ignore sub-metre jitter. Never turn the aid on mid-run
+// merely because a long corridor eventually ends.
+struct TiltEvidence {
+    bool started = false, evaluated = false, allow = false;
+    Vec3d first = Vec3d::Zero(), last = Vec3d::Zero();
+    double distance = 0.;
+    void Observe(const Vec3d &p, bool mature) {
+        if (evaluated) return;
+        if (!p.allFinite()) { evaluated = true; return; }
+        if (!started) { first = last = p; started = true; }
+        const double step = (p-last).head<2>().norm();
+        if (step >= 1.) { last = p; distance += step; }
+        if (!mature) return;
+        evaluated = true;
+        allow = distance >= 30. && (last-first).head<2>().norm() <= .75 * distance;
+    }
+};
+
+// A rejected scan can be recovered. A non-finite state or a grossly
+// implausible uncommanded jump invalidates the whole mapping segment.
+// Do not publish it even if subsequent scans match its own rolling map.
+struct ExportHealth {
+    bool valid = true;
+    void Check(const Vec3d &p, const Vec3d &last, double dt, bool relocalized) {
+        if (!p.allFinite() || !last.allFinite() || !std::isfinite(dt) ||
+            (!relocalized && dt > 0. && (p-last).norm() > 1. + 10.*dt))
+            valid = false;
+    }
+    bool CanSave(bool pending) const { return valid && !pending; }
+};
+
 // Recover only against keyframes older than the interrupt. Seed translation
 // and heading in a bounded gravity-aligned window. Height, roll and pitch
 // are retained from propagation and checked by the full 3D witness.
