@@ -820,6 +820,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         (span >= .45 || std::abs((kf_.GetX().rot_ * previous.rot_.inverse()).log().z()) > .1) &&
         (health == InputHealth::JointGap || health == InputHealth::InertialGap);
     bool dual = false;
+    bool chord_reseeded = false;
     NavState alternate;
     double yaw_hint = 0.;
     if ((long_joint_gap || short_outage) && measures_.imu_.size() >= 6) {
@@ -848,7 +849,12 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             if (x.z() > -.4f && x.head<2>().squaredNorm() >= 9.f &&
                 x.head<2>().squaredNorm() < 900.f) rays.push_back(x);
         }
-        if (rays.size() >= 160 && chord.norm() <= 4. * span) {
+        // Few high returns may still constrain a stop on a grade. Use these
+        // for proposals only. Require a second test against pre-gap scans.
+        const bool can_verify = long_joint_gap && !near_field_ && !witness_.Active() &&
+                                all_keyframes_.size() >= 4;
+        const bool sparse = rays.size() < 160;
+        if ((!sparse || (can_verify && rays.size() >= 80)) && chord.norm() <= 4. * span) {
             struct Candidate {
                 Vec3d pos, angle;
                 double score;
@@ -935,6 +941,17 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             // arc on separate rays before it can enter the live map.
             const auto linear = best;
             const double v0 = previous.vel_.dot(previous.rot_ * Vec3d::UnitX());
+            // When the last velocity is near zero the chord never reaches
+            // a robot that started walking during the gap. Probe a bounded
+            // set of starts. Do not feed them to the legacy turn selector.
+            Candidate restart = linear;
+            if (can_verify && std::abs(v0) < .7 && chord.norm() < .8 * span &&
+                std::min(base, held) < .20 * rays.size()) {
+                for (double speed : {.55, 1., 1.45}) explore(previous.pos_, speed);
+                if (std::min(best.score-linear.score, test(best,1,.0625f)-test(linear,1,.0625f)) > 3.)
+                    restart = best;
+                best = linear;
+            }
             bool confirmed = false;
             if (long_joint_gap && v0 > .15 && v0 < 2.8 &&
                 std::min(base,held) < .10 * rays.size() &&
@@ -971,7 +988,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                           << (previous.rot_.inverse() * (best.pos-previous.pos_)).transpose() << " " << confirmed;
                 if (!confirmed) best = linear;
             }
-            const double check = test(best, 1, .0625f);
+            double check = test(best, 1, .0625f);
             const bool translation = long_joint_gap && !turn && ((best.pos - seed.pos_).norm() < 1.5 ||
                 std::min(base, held) > .11 * rays.size()) && (best.pos-seed.pos_).norm() > 1. &&
                 (best.pos-seed.pos_).norm() < 2.5 &&
@@ -1004,7 +1021,26 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                              << " yaw innovation " << yaw_disagreement << " imu hint " << yaw_hint
                              << " scan_end " << std::setprecision(15) << lidar_end_time_;
             }
-            if (!ambiguous_turn && !reversal && verified_short && (confirmed || std::abs(best.angle.z()) > .35 || translation || (uncertain && best.score > original.score)) && best.score > base + 10 && check > held + 8 &&
+            const bool regular = !sparse && (confirmed || std::abs(best.angle.z()) > .35 ||
+                                 translation || (uncertain && best.score > original.score));
+            if (!regular && restart.score > best.score) {
+                best = restart;
+                check = test(best, 1, .0625f);
+            }
+            bool verified = false;
+            if (can_verify && !regular && !reversal && std::abs(best.angle.z()) < .25 &&
+                (best.pos-seed.pos_).norm() > .95 && (best.pos-previous.pos_).norm() < 2.8 * span) {
+                const SE3 trial(rotation(best.angle) * previous.rot_, best.pos);
+                const auto fit = CompareHistory(seed, trial, lidar_end_time_, 0., trial);
+                verified = fit.enough && fit.gain > .04 && fit.score > .25 &&
+                           std::min(best.score-base,check-held) > .08*rays.size() &&
+                           std::min(best.score,check) > .20*rays.size();
+                LOG(INFO) << "GapFit " << std::setprecision(15) << lidar_end_time_ << " " << rays.size()
+                          << " " << base << " " << held << " " << best.score << " " << check
+                          << " delta " << (best.pos-seed.pos_).transpose() << " history " << fit.live
+                          << " " << fit.score << " " << fit.gain << " " << fit.enough << " " << verified;
+            }
+            if (!ambiguous_turn && !reversal && verified_short && (verified || regular) && best.score > base + 10 && check > held + 8 &&
                 std::min(best.score, check) > .08 * rays.size()) {
                 seed.pos_ = best.pos;
                 seed.rot_ = rotation(best.angle) * previous.rot_;
@@ -1018,6 +1054,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                     alternate = seed;
                     dual = true;
                 } else {
+                    chord_reseeded = verified;
                     kf_.ChangeX(seed);
                     LOG(INFO) << "Recovered interrupted turn " << best.angle.transpose();
                 }
@@ -1104,8 +1141,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     }
     // Evaluate an independent translation prior before iterating into a
     // wrong basin. Leave all ordinary scans and short coasts on the fast path.
-    const bool reseeded = long_joint_gap && span >= 2.0 && !near_field_ && !dual && cur_pts >= 600 &&
-        all_keyframes_.size() >= 4 && !witness_.Active() && ReacquireTranslation(previous, span);
+    const bool reseeded = chord_reseeded || (long_joint_gap && span >= 2.0 && !near_field_ && !dual &&
+        cur_pts >= 600 && all_keyframes_.size() >= 4 && !witness_.Active() && ReacquireTranslation(previous, span));
     const bool anchored = field && !near_field_ && !dual && !reseeded && cur_pts >= 600 &&
         all_keyframes_.size() >= 4 && ReacquireView(previous);
     scan_down_world_->resize(cur_pts);
