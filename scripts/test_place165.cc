@@ -53,6 +53,33 @@ int main() {
     assert(candidate.id==5 && (candidate.Rotation()-rot).norm()<1.e-4f);
     assert((candidate.offset-V(1.6f,-1.2f,0)).norm()<1.e-4f);
     assert(sweep.Sweep({},5).id==-1);
+    // Translation and yaw are recovered jointly. Neighbours guide training
+    // but cannot validate an empty or unrelated central view by themselves.
+    Peak guess;
+    guess.id = 2;
+    guess.rank = .47f;
+    guess.yaw = 19 * bin + .10f;
+    auto centre = [](int i) { return V(float(i - 2), 0, 0); };
+    bool unrelated = false;
+    int loads = 0;
+    auto neighbourhood = [&](int id, size_t limit, Points &out) {
+        ++loads;
+        assert(id >= 1 && id <= 3 && limit == (id == 2 ? 6144 : 4096));
+        if (id == 2 && unrelated) { out.push_back(V(0, 0, -5)); return; }
+        for (const auto &p : translated) out.push_back(p - centre(id));
+    };
+    std::vector<Peak> weak{guess};
+    RefineNeighbourhood(query, 4, neighbourhood, centre, weak);
+    assert(loads == 3 && weak.size() == 2 && weak[0].support > .90f);
+    assert((weak[0].offset - V(1.6f, -1.2f, 0)).norm() < 1.e-4f);
+    RefineNeighbourhood(query, 4, neighbourhood, centre, weak);
+    assert(loads == 3);
+    unrelated = true;
+    weak = {guess};
+    RefineNeighbourhood(query, 4, neighbourhood, centre, weak);
+    assert(loads == 6 && weak.size() == 1 && weak[0].support == 0);
+    RefineNeighbourhood(query, 3, neighbourhood, centre, weak);
+    assert(loads == 6);
     Field bounds;
     bounds.Build({V(18.499f, 18.499f, 5.699f), V(-18.499f, -18.499f, -5.699f),
                   V(std::numeric_limits<float>::quiet_NaN(), 0, 0)});
@@ -71,5 +98,5 @@ int main() {
     assert(w.ConfirmView(3, 4.8, .64, .35, .36));
     assert(w.Active() && w.probation && w.anchor == 3);
     assert(!w.ConfirmView(3, 4.9, .89, .2, .36));
-    std::cout << "place165 retrieval, budget, ambiguity, timestamps and quarantine OK\n";
+    std::cout << "place165 retrieval, neighbouring scans, budget, ambiguity, timestamps and quarantine OK\n";
 }

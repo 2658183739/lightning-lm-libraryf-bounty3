@@ -2234,6 +2234,11 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
                 }
             }
             auto peaks = place165::Search(rays, count, fetch, seed.id < 0 ? nullptr : &seed);
+            if (seed.id < 0) {
+                place165::RefineNeighbourhood(rays, archived, fetch, [&](int id) -> Vec3f {
+                    return view_at(id)->GetLIOPose().translation().cast<float>();
+                }, peaks);
+            }
             // Weak polar overlap at a corner can put all of the headings in
             // the wrong basin. Use a bounded snapshot of committed cells,
             // independent of the live pose, for one additional proposal.

@@ -242,4 +242,54 @@ std::vector<Peak> Search(const Points &query, int count, Fetch fetch, const Peak
     return peaks;
 }
 
+// At most one proposal per weak, unseeded search. Neighbours fill holes in
+// the training field only. Their points must not vote for this proposal on
+// the withheld rays. Keep the original peak as a possible rival.
+template<class Fetch, class Centre>
+void RefineNeighbourhood(const Points &query, int archived, Fetch fetch, Centre centre,
+                         std::vector<Peak> &peaks) {
+    if (peaks.empty() || peaks.front().support >= .40f) return;
+    auto probe = *std::max_element(peaks.begin(), peaks.end(),
+        [](const Peak &a, const Peak &b) { return a.rank < b.rank; });
+    if (probe.id < 0 || probe.id + 1 >= archived) return;
+    const V base = centre(probe.id);
+    Points target;
+    fetch(probe.id, 6144, target);
+    if (target.empty()) return;
+    auto cloud = target;
+    for (int id : {probe.id - 1, probe.id + 1}) {
+        if (id < 0) continue;
+        const V shift = centre(id) - base;
+        if (!shift.allFinite() || shift.squaredNorm() > 36.f) continue;
+        Points adjacent;
+        fetch(id, 4096, adjacent);
+        for (const V &p : adjacent) cloud.push_back(p + shift);
+    }
+    if (cloud.size() == target.size()) return;
+    Points train, verify, coarse;
+    Split(query, train, verify);
+    if (std::min(train.size(), verify.size()) < 64) return;
+    for (size_t i = 0; i < train.size(); i += 2) coarse.push_back(train[i]);
+    Field field;
+    field.Build(cloud);
+    float best = field.Score(coarse, probe);
+    auto trial = probe;
+    trial.tilt.setZero();
+    const float yaw = probe.yaw;
+    for (int r = -4; r <= 4; ++r) {
+        trial.yaw = yaw + .05f * r;
+        for (int i = -5; i <= 5; ++i) for (int j = -5; j <= 5; ++j) {
+            trial.offset = .4f * V(i, j, 0);
+            const float score = field.Score(coarse, trial);
+            if (score > best) { best = score; probe = trial; }
+        }
+    }
+    field.Align(train, probe);
+    field.Build(target);
+    probe.support = field.Score(verify, probe);
+    if (probe.support < .20f) return;
+    peaks.insert(std::upper_bound(peaks.begin(), peaks.end(), probe,
+        [](const Peak &a, const Peak &b) { return a.support > b.support; }), probe);
+}
+
 }  // namespace lightning::place165
