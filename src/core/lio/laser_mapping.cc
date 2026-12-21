@@ -1249,8 +1249,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         cur_pts >= 600 && all_keyframes_.size() >= 4 && !witness_.Active() && ReacquireTranslation(previous, span));
     const bool anchored = field && !near_field_ && !dual && !reseeded && cur_pts >= 300 &&
         all_keyframes_.size() >= 4 && ReacquireView(previous);
-    if ((long_joint_gap || short_outage) && !near_field_ && cur_pts>=600 &&
-        !anchored && all_keyframes_.size()>=4) {
+    if (long_joint_gap && !near_field_ && cur_pts>=600 &&
+        !reseeded && !anchored && all_keyframes_.size()>=4) {
         const auto tic = std::chrono::steady_clock::now();
         auto seed = kf_.GetX();
         trust166::Surface grid;
@@ -1290,6 +1290,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         trust166::Fit live{prior,grid.Score(query,prior,0),grid.Score(query,prior,1)},best=live;
         auto test_pose=[&](const trust166::Pose &p) {
             auto fit=grid.Refine(query,p);
+            if (fit.pose.t.dot(chord)<.56f*chord.squaredNorm() || fit.pose.t.norm()>2.6*span) return;
             if (fit.train>best.train) best=fit;
         };
         test_pose(prior);
@@ -1301,11 +1302,17 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         const Vec3d tilt=(Sophus::SO3d(Eigen::Quaterniond(best.pose.r.cast<double>()).normalized())*
                           seed.rot_.inverse()).log();
         const Vec3f step=best.pose.t;
-        const bool pass=!dual && !reseeded && span>=1. && used>=3 && planes>=80 && query.size()>=300 &&
+        const bool coupled=std::max(live.train,live.held)<.115f &&
+            (std::abs(delta.z())>.27 || tilt.norm()>.055 || (step-chord).norm()<.5*span);
+        const bool along=delta.dot(axis)>.5f && step.dot(axis)>span && std::abs(tilt.z())<.07 &&
+            std::min(best.train,best.held)>.21f;
+        const bool pass=(coupled || along) && used>=3 && planes>=80 && query.size()>=300 &&
             std::min(best.train,best.held)>.12f && std::min(best.train-live.train,best.held-live.held)>.075f &&
-            std::max(live.train,live.held)<.115f && tilt.norm()<.19 && delta.norm()>.38f && delta.norm()<1.15*span &&
+            tilt.norm()<.19 && delta.norm()>.38f && delta.norm()<1.15*span &&
             step.norm()<2.6*span && step.dot(axis)>.20*span && (step-chord).norm()<.85*span;
         if (pass) {
+            dual=false;
+            recovery_={};
             seed.pos_=previous.pos_+step.cast<double>();
             seed.rot_=Sophus::SO3d(Eigen::Quaterniond(best.pose.r.cast<double>()).normalized());
             seed.vel_=step.cast<double>()/span;
@@ -2669,7 +2676,7 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
                         transverse * axis * axis.transpose() * std::min(speed, 1.);
     // Soften the tilt command near gravity noise without weakening the
     // normal matrix or amplifying uncertain measurements after an outage.
-    if (!walls && stable >= 160.) err *= e / std::hypot(e,.003);
+    if (!walls && stable >= 160.) err *= e / std::hypot(e,.0015);
     const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
     const int n = effect_feat_num_;
     obs.h_x_.conservativeResize(n + 3, 12);
