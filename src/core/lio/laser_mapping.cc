@@ -945,6 +945,18 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             // a robot that started walking during the gap. Probe a bounded
             // set of starts. Do not feed them to the legacy turn selector.
             Candidate restart = linear;
+            // A nearly horizontal coast can leave a grade outside the vertical
+            // capture range of the fine search. Extend only on weak support.
+            if (can_verify && chord.head<2>().norm() > 2. &&
+                std::max(base, held) < .10 * rays.size() && std::abs(linear.pos.z()-seed.pos_.z()) > .35) {
+                const double dz = std::copysign(std::min(1.5, .22*chord.head<2>().norm()),
+                                                linear.pos.z()-seed.pos_.z());
+                explore(seed.pos_ + dz * Vec3d::UnitZ());
+                explore(linear.pos + .5 * dz * Vec3d::UnitZ());
+                if (std::min(best.score-linear.score, test(best,1,.0625f)-test(linear,1,.0625f)) > 3.)
+                    restart = best;
+                best = linear;
+            }
             if (can_verify && std::abs(v0) < .7 && chord.norm() < .8 * span &&
                 std::min(base, held) < .20 * rays.size()) {
                 for (double speed : {.55, 1., 1.45}) explore(previous.pos_, speed);
@@ -1028,12 +1040,14 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 check = test(best, 1, .0625f);
             }
             bool verified = false;
+            const bool slow_start = std::abs(v0) < .35 && chord.norm() < .4 * span && span < 2.;
             if (can_verify && !regular && !reversal && std::abs(best.angle.z()) < .25 &&
-                (best.pos-seed.pos_).norm() > .95 && (best.pos-previous.pos_).norm() < 2.8 * span) {
+                (best.pos-seed.pos_).norm() > (slow_start ? .55 : .95) &&
+                (best.pos-previous.pos_).norm() < 2.8 * span) {
                 const SE3 trial(rotation(best.angle) * previous.rot_, best.pos);
                 const auto fit = CompareHistory(seed, trial, lidar_end_time_, 0., trial);
-                verified = fit.enough && fit.gain > .04 && fit.score > .25 &&
-                           std::min(best.score-base,check-held) > .08*rays.size() &&
+                verified = fit.enough && fit.gain > (slow_start ? .065 : .04) && fit.score > .25 &&
+                           std::min(best.score-base,check-held) > (slow_start ? .045 : .08)*rays.size() &&
                            std::min(best.score,check) > .20*rays.size();
                 LOG(INFO) << "GapFit " << std::setprecision(15) << lidar_end_time_ << " " << rays.size()
                           << " " << base << " " << held << " " << best.score << " " << check
@@ -1120,7 +1134,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         const double elapsed = lidar_end_time_ - std::max(last_lidar_gap_, witness_.imu_gap);
         const bool before = tilt_evidence_.evaluated;
         const bool mature = elapsed >= 160. ||
-            (lidar_end_time_ - first_lidar_time_ >= 165. && tilt_evidence_.distance >= 30. && elapsed >= 1.5);
+            (lidar_end_time_ - first_lidar_time_ >= 165. && tilt_evidence_.distance >= 30. && elapsed >= .15);
         if (!interrupted) tilt_evidence_.Observe(previous.pos_, mature);
         if (!before && tilt_evidence_.evaluated)
             LOG(INFO) << "Tilt evidence path " << tilt_evidence_.distance
@@ -2203,7 +2217,7 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     const double stable = measures_.lidar_end_time_ - std::max(last_lidar_gap_, witness_.imu_gap);
     const auto& ref = predicted_tilt_;
     const double dt = ref.timestamp_ - gravity_pose_.stamp;
-    if (!tilt_evidence_.allow || stable < 1.5 || dt < 0. || dt >= .6) return;
+    if (!tilt_evidence_.allow || stable < .15 || dt < 0. || dt >= .6) return;
     const Vec3d home = -all_keyframes_.front()->GetState().grav_.vec_.normalized();
     const Vec3d up = gravity_pose_.up;
     double trust = 1.;
@@ -2213,7 +2227,7 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
         if (!(sensed.norm() > 8. && sensed.norm() < 12.)) return;
         const double disagreement = (sensed.normalized() - up).norm();
         if (!(disagreement < .015)) return;
-        trust = std::clamp((stable - 1.5) / 3., 0., 1.) * (1. - disagreement / .015);
+        trust = std::clamp(stable / .8, 0., 1.) * (1. - disagreement / .015);
         LOG(INFO) << "GTrust " << std::setprecision(16) << ref.timestamp_ << " " << stable << " " << trust;
     }
     Vec3d err = up.cross(home);
