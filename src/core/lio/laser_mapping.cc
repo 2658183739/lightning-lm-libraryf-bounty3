@@ -1072,7 +1072,11 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             // Reject an implausible change in velocity even when the return
             // resembles another surface in both the local and historical map.
             const Vec3d innovation = best.pos - seed.pos_;
+            // Do not displace a plausible coast by less than one support
+            // diameter just to correct tilt. For a larger displacement,
+            // demand a usable live match or strong historical agreement.
             const bool coupled = span >= 3. && innovation.norm() <= .95 &&
+                                 innovation.head<2>().norm() > .4 &&
                                  best.angle.head<2>().norm() > .035 &&
                                  std::min(best.score, check) > .18*rays.size();
             if (can_verify && !regular && !reversal && std::abs(best.angle.z()) < .25 &&
@@ -1090,6 +1094,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 const double min_gain = coupled ? .055 : supported ? .2 : strong_start ? .015 :
                                          (!slow_start && innovation.norm() <= .95 ? .16 : .04);
                 verified = fit.enough && fit.gain > min_gain && fit.score > .25 &&
+                           (!coupled || fit.live > .20 || fit.score > .40) &&
                            std::min(best.score-base,check-held) > (slow_start ? .045 : .08)*rays.size() &&
                            std::min(best.score,check) > .20*rays.size();
                 LOG(INFO) << "GapFit " << std::setprecision(15) << lidar_end_time_ << " " << rays.size()
