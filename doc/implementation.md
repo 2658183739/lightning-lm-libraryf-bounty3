@@ -704,3 +704,10 @@ These checks measure internal consistency. They cannot establish absolute
 accuracy, identify every false match or prove agreement where scans share
 no surface. The gap thresholds and the support checks need testing on new
 routes, especially on ramps, multilevel structures and simultaneous outages.
+
+### v1.62.0-rc1 local candidate
+
+- During a sustained healthy run, use a bounded gravity-direction observation in the iterative filter. Reduce support after a gap and weight tilt using the direction of travel. There is no absolute elevation target. Evaluate raw front-end poses separately from the gravity diagnostic and the optimized graph.
+- After a dropout or sustained mismatch, verify registration against a frozen set of recent keyframes. A large alternative must win on held-out points and across three scans before changing the pose and rotating velocity. This is a bounded local recovery search. It cannot identify an arbitrary global location or certify that repeated structures are unique.
+- Separate rolling voxel support from durable keyframe updates. Quarantine weak alignments and keep the frozen reference independent of live updates. This may delay recovery when the vehicle leaves the reference view.
+- Build a map in a private sibling directory and publish it by rename after validating required outputs. Use a new destination for every save. Existing nonempty maps and symlink destinations are refused. Exception paths remove the private staging tree. A process kill or power loss can leave an unpublished staging directory. This provides no power-loss durability guarantee.

@@ -1,0 +1,135 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+#include "common/eigen_types.h"
+
+namespace lightning {
+
+// Recover only against keyframes older than the interrupt. Seed translation
+// and heading in a bounded gravity-aligned window. Height, roll and pitch
+// are retained from propagation and checked by the full 3D witness.
+struct HistoryMatch {
+    static constexpr int side = 184, depth = 24, range = 14;
+    static constexpr float cell = .22f;
+    static constexpr int plane = side * side;
+    std::vector<uint8_t> grid;
+    explicit HistoryMatch() : grid(plane * depth, 0) {}
+    static int Index(const Vec3f &v, int margin) {
+        if (!v.allFinite() || v.cwiseAbs().maxCoeff() >= 20.f) return -1;
+        const int x = int(v.x() / cell + side / 2);
+        const int y = int(v.y() / cell + side / 2);
+        const int z = int(v.z() / .40f + 6);
+        if (x < margin || y < margin || z < 1 || x >= side-margin ||
+            y >= side-margin || z >= depth-1) return -1;
+        return x + side*y + plane*z;
+    }
+    void Add(const Vec3f &v) {
+        const int i = Index(v, 2);
+        if (i < 0) return;
+        for (int z=-1; z<=1; ++z)
+            for (int y=-2; y<=2; ++y)
+                for (int x=-2; x<=2; ++x) {
+                    uint8_t &p = grid[i + plane*z + y*side + x];
+                    p = std::max<int>(p, std::max(0, 10 - 2*(x*x+y*y) - 5*z*z));
+                }
+    }
+    // Search and refinement use even rays exclusively. Compare scores on
+    // both halves again in a separate point-based 3D map before voting.
+    template<class Score>
+    SE3 Search(const std::vector<Vec3f> &rays, const SE3 &pose, double radius, Score score, int yaw_bins = 1) const {
+        constexpr int width=range*2+1;
+        const Mat3f R = pose.so3().matrix().cast<float>();
+        std::vector<Vec3f> basis;
+        for (size_t i=0; i<rays.size(); i+=2) {
+            Vec3f v = R * rays[i];
+            if (v.z() > -.35f && v.squaredNorm() < 15.f*15.f) basis.push_back(v);
+        }
+        if (basis.size() < 45) return pose;
+        int best=0, bx=0, by=0, az=0;
+        const int maxbin=std::min(range, int(std::ceil(radius/cell)));
+        for (int h=-yaw_bins; h<=yaw_bins; ++h) {
+            const Mat3f yaw = Eigen::AngleAxisf(.045f*h,Vec3f::UnitZ()).toRotationMatrix();
+            int table[width*width]{};
+            for (const Vec3f &v : basis) {
+                const int j = Index(yaw * v, range);
+                if (j < 0) continue;
+                for (int y=-maxbin; y<=maxbin; ++y) {
+                    int *row=table+(y+range)*width+range;
+                    const uint8_t *p=grid.data()+j+side*y;
+                    for (int x=-maxbin; x<=maxbin; ++x) row[x]+=p[x];
+                }
+            }
+            for (int y=-maxbin; y<=maxbin; ++y)
+                for (int x=-maxbin; x<=maxbin; ++x) {
+                    if (cell*cell*(x*x+y*y)>radius*radius) continue;
+                    int cost=table[(y+range)*width+range+x];
+                    if (cost>best) { best=cost; bx=x; by=y; az=h; }
+                }
+        }
+        if (best < int(basis.size())) return pose;
+        SE3 fit(SO3::exp(Vec3d(0.,0.,.045*az))*pose.so3(),
+                pose.translation() + Vec3d(bx*cell, by*cell, 0.));
+        double merit = score(fit,0);
+        for (double step : {.16,.08,.04}) {
+            const SE3 pivot=fit;
+            for (int h=-1; h<=1; ++h)
+                for (int y=-1; y<=1; ++y)
+                    for (int x=-1; x<=1; ++x) {
+                        if (!x && !y && !h) continue;
+                        SE3 candidate(SO3::exp(Vec3d(0.,0.,step*.15*h))*pivot.so3(),
+                                      pivot.translation()+Vec3d(x*step,y*step,0.));
+                        const double merit2=score(candidate,0);
+                        if (merit2>merit) { fit=candidate; merit=merit2; }
+                    }
+        }
+        return fit;
+    }
+};
+
+// The two-frame hysteresis is deliberate. An unresolved match must not be
+// promoted to an anchor merely because a timeout expired.
+struct MapWitness {
+    double imu_gap = -1., since = -1., search_after = -1., last_safe = -1.;
+    int wins = 0, good = 0, weak = 0;
+    SE3 correction;
+    // A single local optimum in repetitive geometry is not enough. A hypothesis
+    // must win separately on the seed and held-out points, then twice more
+    // on new scans, with one unchanged world-frame correction.
+    bool Vote(const SE3 &pose, const SE3 &other, bool enough, double floor, double gain) {
+        const double distance = (other.translation() - pose.translation()).norm();
+        const double angle = (other.so3() * pose.so3().inverse()).log().norm();
+        const bool accept = enough && distance > .40 && distance <= 2.6 && angle <= .04 &&
+                            floor > .28 && gain > (wins == 0 ? .085 : .04);
+        if (accept && !wins) correction = other * pose.inverse();
+        wins = accept ? wins + 1 : 0;
+        if (wins < 3) return false;
+        wins = good = 0;
+        return true;
+    }
+    bool Active() const {return since >= 0.;}
+    bool Begin(double stamp, double dt, double support, double prior) {
+        weak = support < .43 ? std::min(3,weak+1) : 0;
+        if (!Active() && (support < .30 || weak >= 2 ||
+            (dt >= .6 && support < std::max(.76,prior-.14)))) {
+            since=stamp;
+            good=wins=0;
+            search_after=stamp;
+        }
+        if (Active() && dt >= .6 && stamp > since) {
+            good=wins=0;
+            search_after=stamp;
+        }
+        return Active();
+    }
+    bool Ready(double stamp, double support, bool permitted) {
+        good = permitted && support >= .53 ? good+1 : 0;
+        if (good < 2) return false;
+        since=-1.;
+        last_safe=stamp;
+        good=weak=wins=0;
+        return true;
+    }
+};
+}  // namespace lightning

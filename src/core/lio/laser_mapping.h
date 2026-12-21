@@ -16,6 +16,7 @@
 #include "core/lio/eskf.hpp"
 #include "core/lio/scan_budget.h"
 #include "core/lio/gravity_odometry.h"
+#include "core/lio/history162.h"
 #include "pointcloud_preprocess.h"
 
 #include "livox_ros_driver2/msg/custom_msg.hpp"
@@ -130,6 +131,10 @@ class LaserMapping {
     bool SyncPackages();
     bool NormalizeRoboSenseClock(PointCloudType &cloud, double &begin, double &end);
 
+    double SupportScore(const std::vector<Vec3f> &rays, const Vec3f &origin,
+                        const Mat3f &rotation, size_t split, float radius_sq, IVoxType *fixed = nullptr) const;
+    bool CheckHistory(double silence, double match_fraction, bool &history_jump);
+    void AddGravityResidual(NavState &s, ESKF::CustomObservationModel &obs);
     void ObsModel(NavState &s, ESKF::CustomObservationModel &obs);
 
     inline void PointBodyToWorld(const PointType &pi, PointType &po) {
@@ -271,6 +276,8 @@ class LaserMapping {
 
     NavState state_point_;  // ekf current state
     GravityOdometry gravity_pose_;
+    MapWitness witness_;
+    NavState predicted_tilt_;
 
     Vec3d pos_lidar_;  // lidar position after eskf update
     SO3 euler_cur_;    // rotation in euler angles

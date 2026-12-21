@@ -7,6 +7,7 @@
 #include <malloc.h>
 #endif
 #include "core/system/slam.h"
+#include "core/system/map_transaction162.h"
 #include "core/lio/compact_pcd.h"
 #include "core/g2p5/g2p5.h"
 #include "core/lio/laser_mapping.h"
@@ -236,28 +237,17 @@ void SlamSystem::SaveMap(const SaveMapService::Request::SharedPtr request,
     }
 }
 
-bool SlamSystem::SaveMap(const std::string& path) {
+bool SlamSystem::SaveMap(const std::string& path) try {
     sensor_queue_.WaitUntilIdle();
     if (lc_) lc_->WaitUntilIdle();
     if (lio_->GetAllKeyframes().empty()) {
         LOG(ERROR) << "No keyframes to save; provide LiDAR and IMU data first";
         return false;
     }
-    std::string save_path = path;
-    if (save_path.empty()) {
-        save_path = "./data/" + map_name_ + "/";
-    }
-
-    console::Event("Saving map: " + save_path);
-
-    if (!std::filesystem::exists(save_path)) {
-        std::filesystem::create_directories(save_path);
-    } else {
-        if (!std::filesystem::is_empty(save_path)) {
-            LOG(ERROR) << "Map directory already contains files: " << save_path;
-            return false;
-        }
-    }
+    const std::string destination = path.empty() ? "./data/" + map_name_ + "/" : path;
+    console::Event("Saving map: " + destination);
+    deploy::MapTransaction tx(destination);
+    const auto save_path = tx.Directory().string();
 
     // The save service and subscriptions share ROS's mutually exclusive default
     // callback group. Both worker queues are idle and the destination was checked.
@@ -282,7 +272,8 @@ bool SlamSystem::SaveMap(const std::string& path) {
             pcl::io::savePCDFileBinaryCompressed((paired_path / "global.pcd").string(), *control_map) < 0 ||
             !loc::GlobalLocalization::SaveIndex(paired_path.string(), lio_->GetAllKeyframes(),
                                                 options_.with_loop_closing_)) {
-            LOG(WARNING) << "Failed to export the paired control map";
+            LOG(ERROR) << "Failed to export the paired control map";
+            return false;
         }
     }
     const auto graph = lio_->GetAllKeyframes();
@@ -310,7 +301,7 @@ bool SlamSystem::SaveMap(const std::string& path) {
     {
         TiledMap tm(tm_options);
         SE3 start_pose = lio_->GetAllKeyframes().front()->GetOptPose();
-        tm.ConvertFromFullPCD(global_map, start_pose, save_path, /*export_only=*/true);
+        if (!tm.ConvertFromFullPCD(global_map, start_pose, save_path, /*export_only=*/true)) return false;
     }  // Drop tile copies before PCL allocates the compression buffers.
 #if defined(__GLIBC__)
     if (std::getenv("LF_EXPERIMENT_STRUCTURE")) ::malloc_trim(0);
@@ -319,7 +310,8 @@ bool SlamSystem::SaveMap(const std::string& path) {
     if (!structure::SaveCompactPCD(save_path + "/global.pcd", *global_map)) return false;
     global_map.reset();
     if (!loc::GlobalLocalization::SaveIndex(save_path, frames, options_.with_loop_closing_)) {
-        LOG(WARNING) << "Map saved without a global initialization index; use a manual initial pose";
+        LOG(ERROR) << "Map export cancelled: global initialization index is incomplete";
+        return false;
     }
     // pcl::io::savePCDFileBinaryCompressed(save_path + "/global_no_loop.pcd", *global_map_no_loop);
     // pcl::io::savePCDFileBinaryCompressed(save_path + "/global_raw.pcd", *global_map_raw);
@@ -360,6 +352,7 @@ bool SlamSystem::SaveMap(const std::string& path) {
 
             yamlFile << emitter.c_str();
             yamlFile.close();
+            if (!yamlFile) return false;
         } catch (...) {
             yamlFile.close();
             return false;
@@ -382,9 +375,16 @@ bool SlamSystem::SaveMap(const std::string& path) {
                 << ',' << pre_revisit_z_[i] << ',' << kf->GetOptPose().translation().z() << '\n';
     }
     heights.close();
-    if (!inputs || !heights) LOG(WARNING) << "Incomplete map diagnostics in " << save_path;
-    console::Event("map saved: " + save_path);
+    if (!inputs || !heights) {
+        LOG(ERROR) << "Incomplete map diagnostics in " << destination;
+        return false;
+    }
+    tx.Commit();
+    console::Event("map saved: " + destination);
     return true;
+} catch (const std::exception& e) {
+    LOG(ERROR) << "Cannot publish map: " << e.what();
+    return false;
 }
 
 void SlamSystem::ProcessIMU(const lightning::IMUPtr& imu) {
