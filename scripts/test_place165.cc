@@ -35,6 +35,14 @@ int main() {
     int calls = 0;
     const auto none = Search(query, 100000, [&](int, size_t, Points &) { ++calls; });
     assert(none.empty() && calls <= 124);
+    Field sweep;
+    Points translated;
+    for (const auto &p : correct) translated.push_back(p+V(1.6f,-1.2f,0));
+    sweep.Build(translated);
+    const auto candidate=sweep.Sweep(query,5);
+    assert(candidate.id==5 && (candidate.Rotation()-rot).norm()<1.e-4f);
+    assert((candidate.offset-V(1.6f,-1.2f,0)).norm()<1.e-4f);
+    assert(sweep.Sweep({},5).id==-1);
     Field bounds;
     bounds.Build({V(18.499f, 18.499f, 5.699f), V(-18.499f, -18.499f, -5.699f),
                   V(std::numeric_limits<float>::quiet_NaN(), 0, 0)});

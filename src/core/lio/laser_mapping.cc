@@ -1111,6 +1111,10 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                     if (!(travel.norm() < 2.8*span && travel.norm() > .45*span &&
                           std::abs(travel.z()-chord.z()) > .38*span &&
                           (it->rot_.inverse()*previous.rot_).log().norm() < .45)) break;
+                    // Repeating structures can gain score one bay farther
+                    // away. Do not replace an already verified 3-D motion
+                    // consistent with the longer velocity estimate.
+                    if (verified && (best.pos-previous.pos_-travel).norm() < .15*span) break;
                     const auto before = best;
                     best.score = -1.;
                     for (double scale : {1., .75, 1.35})
@@ -2225,6 +2229,59 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
                 }
             }
             auto peaks = place165::Search(rays, count, fetch, seed.id < 0 ? nullptr : &seed);
+            // Weak polar overlap at a corner can put all of the headings in
+            // the wrong basin. Use a bounded snapshot of committed cells,
+            // independent of the live pose, for one additional proposal.
+            // Only its keyframe support competes with the archive scores.
+            if (seed.id < 0 && !peaks.empty() && peaks.front().support < .46f &&
+                std::any_of(peaks.begin(), peaks.end(), [&](const auto &p) {
+                    return p.id == count-1 && p.rank < .30f;
+                })) {
+                const Vec3f base = view_at(count-1)->GetLIOPose().translation().cast<float>();
+                place165::Points cloud, train, check_rays;
+                ivox_->RecentSamples(base,cloud);
+                place165::Split(rays,train,check_rays);
+                place165::Field field;
+                field.Build(cloud);
+                auto wide = field.Sweep(train,count-1);
+                if (wide.id >= 0) {
+                    field.Align(train,wide);
+                    // Remove quantisation bias before the held-out test.
+                    // Only train on half of the rays, against actual points.
+                    IVoxType::ScoreCache lookup(*ivox_);
+                    double best = 0.;
+                    auto test = [&](place165::Peak p) {
+                        const Mat3f rot = p.Rotation();
+                        double score = 0.;
+                        for (size_t i=0;i<train.size();i+=2)
+                            score += .16f-lookup.Distance(rot*train[i]+base+p.offset,.16f);
+                        if (score>best) { best=score; wide=p; }
+                    };
+                    test(wide);
+                    for (float step : {.2f,.1f,.05f}) {
+                        const auto centre = wide;
+                        for (int i=-1;i<=1;++i)
+                            for (int j=-1;j<=1;++j)
+                                for (int k=-1;k<=1;++k) {
+                                    auto trial = centre;
+                                    trial.offset += step*Vec3f(i,j,k);
+                                    test(trial);
+                                }
+                        const auto fixed = wide;
+                        for (int i : {-1,1}) {
+                            auto trial = fixed;
+                            trial.yaw += i*step*.125f;
+                            test(trial);
+                        }
+                    }
+                    cloud.clear();
+                    fetch(wide.id,6144,cloud);
+                    field.Build(cloud);
+                    wide.support=field.Score(check_rays,wide);
+                    peaks.insert(std::upper_bound(peaks.begin(), peaks.end(), wide,
+                        [](const auto &a, const auto &b){return a.support > b.support;}),wide);
+                }
+            }
             // Verify a likely place in the denser local map as well. Only
             // use the training split for this search. Keep the original
             // hypotheses in contention, including the runner-up location.

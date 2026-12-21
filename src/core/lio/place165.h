@@ -90,6 +90,35 @@ class Field {
         }
         return float(sum) / (12.f * rays.size());
     }
+    // Angular overlap can collapse when the scanner moves past the edge
+    // of a corner. For one weak view jointly search yaw and translation.
+    // Pre-rotate a sparse training split once per heading.
+    Peak Sweep(const Points &rays, int id) const {
+        Peak best;
+        int score = 0;
+        for (int j=0; j<64; ++j) {
+            const R rot = Eigen::AngleAxisf(j*bin, V::UnitZ()).toRotationMatrix();
+            std::array<V,192> rotated;
+            const int n = std::min<int>(rotated.size(), rays.size());
+            for (int k=0; k<n; ++k) rotated[k] = rot * rays[k*rays.size()/n];
+            for (int x=-6; x<=6; ++x)
+                for (int y=-6; y<=6; ++y) {
+                    const V off = .4f*V(x,y,0);
+                    int sum = 0;
+                    for (int k=0; k<n; ++k) {
+                        const int i = Index(rotated[k]+off);
+                        if (i>=0) sum += grid_[i];
+                    }
+                    if (sum>score) {
+                        score=sum;
+                        best.id=id;
+                        best.yaw=j*bin;
+                        best.offset=off;
+                    }
+                }
+        }
+        return best;
+    }
     void Align(const Points &rays, Peak &peak) const {
         float score = Score(rays, peak);
         auto try_pose = [&](Peak trial) {
@@ -136,6 +165,15 @@ class Field {
     }
 };
 
+inline void Split(const Points &query, Points &train, Points &check) {
+    const size_t n = std::min<size_t>(query.size(), 640);
+    for (size_t i=0; i<n; ++i) {
+        const auto &p = query[i*query.size()/n];
+        if (p.squaredNorm() > 4.f && p.squaredNorm() < 324.f)
+            (i%2 ? check : train).push_back(p);
+    }
+}
+
 // Fetch supplies levelled, body-centred samples. Only a bounded number of
 // existing clouds are touched. Keep alternate headings of the same view
 // so a rotationally symmetric corridor can veto its own best match.
@@ -144,13 +182,8 @@ std::vector<Peak> Search(const Points &query, int count, Fetch fetch, const Peak
     if (query.size() < 240 || count < 1) return {};
     Points train, check, cloud;
     Slices q;
-    const size_t count_query = std::min<size_t>(query.size(), 640);
-    for (size_t i = 0; i < count_query; ++i) {
-        const auto &p = query[i*query.size()/count_query];
-        if (!(p.squaredNorm() > 4.f && p.squaredNorm() < 324.f)) continue;
-        if (i%2) check.push_back(p);
-        else { train.push_back(p); q.Add(p); }
-    }
+    Split(query,train,check);
+    for (const auto &p : train) q.Add(p);
     if (q.size < 40 || std::min(train.size(), check.size()) < 64) return {};
     std::vector<Peak> peaks;
     Peak newest;

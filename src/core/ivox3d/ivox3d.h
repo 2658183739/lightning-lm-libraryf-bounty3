@@ -154,6 +154,18 @@ class IVox {
         std::vector<Neighborhood> cells_;
     };
 
+    void RecentSamples(const Eigen::Vector3f& origin, std::vector<Eigen::Vector3f>& out) const {
+        static_assert(node_type == IVoxNodeType::XYZ && dim == 3);
+        size_t remaining = 8192;
+        out.reserve(2*remaining);
+        for (const auto& cell : grids_cache_) {
+            const auto& node = cell.second;
+            for (size_t j=0; j<node.Size(); j+=(node.Size()+1)/2)
+                out.push_back(node.GetPoint(j).getVector3fMap() - origin);
+            if (--remaining == 0) break;
+        }
+    }
+
     /// get nn in cloud
     bool GetClosestPoint(const PointVector& cloud, PointVector& closest_cloud);
 
