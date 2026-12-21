@@ -1989,7 +1989,7 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
                   << " angle " << angle << " live " << fit.live << " pass " << (accepted || witness_.wins > 0);
         if (accepted) {
             corrected=history_jump=true;
-            witness_.Quarantine(lidar_end_time_);
+            // A three-scan correction retains the existing write hold.
             state_point_.rot_=other.so3();
             state_point_.pos_=other.translation();
             state_point_.vel_=witness_.correction.so3()*state_point_.vel_;
