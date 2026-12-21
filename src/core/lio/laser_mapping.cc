@@ -1115,10 +1115,13 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         lidar_gap_seconds_ += span;
     }
     if (field) {
-        if (span > .45 || p_imu_->Coasted()) tilt_evidence_ = {};
+        const bool interrupted = span > .45 || p_imu_->Coasted();
+        if (span > 5.) tilt_evidence_ = {};
         const double elapsed = lidar_end_time_ - std::max(last_lidar_gap_, witness_.imu_gap);
         const bool before = tilt_evidence_.evaluated;
-        tilt_evidence_.Observe(previous.pos_, elapsed >= 160.);
+        const bool mature = elapsed >= 160. ||
+            (lidar_end_time_ - first_lidar_time_ >= 165. && tilt_evidence_.distance >= 30. && elapsed >= 1.5);
+        if (!interrupted) tilt_evidence_.Observe(previous.pos_, mature);
         if (!before && tilt_evidence_.evaluated)
             LOG(INFO) << "Tilt evidence path " << tilt_evidence_.distance
                       << " chord " << (tilt_evidence_.last-tilt_evidence_.first).head<2>().norm()
@@ -1294,6 +1297,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         CheckHistory(silence, match_fraction, history_jump);
     if (field) {
         if (history_jump) tilt_evidence_ = {};
+        else if ((span > .45 || p_imu_->Coasted()) && tilt_evidence_.started && !tilt_evidence_.evaluated)
+            tilt_evidence_.last = state_point_.pos_;  // Do not count an unobserved chord as evidence.
         const bool was_valid = export_health_.valid;
         export_health_.Check(state_point_.pos_, previous.pos_, silence, history_jump);
         if (!state_point_.rot_.matrix().allFinite() || !state_point_.vel_.allFinite())
@@ -2188,7 +2193,7 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
 }
 
 // The gravity observation is computed only from the preceding filtered
-// states. A long, continuous inertial history is required after a coast.
+// states. Recheck inertial consistency before resuming after a short coast.
 // Constrain tilt in the IEKF tangent space. There is no height, heading,
 // flat-ground or end-of-trajectory measurement here.
 void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel &obs) {
@@ -2198,9 +2203,19 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     const double stable = measures_.lidar_end_time_ - std::max(last_lidar_gap_, witness_.imu_gap);
     const auto& ref = predicted_tilt_;
     const double dt = ref.timestamp_ - gravity_pose_.stamp;
-    if (!tilt_evidence_.allow || stable < 160. || dt < 0. || dt >= .6) return;
+    if (!tilt_evidence_.allow || stable < 1.5 || dt < 0. || dt >= .6) return;
     const Vec3d home = -all_keyframes_.front()->GetState().grav_.vec_.normalized();
     const Vec3d up = gravity_pose_.up;
+    double trust = 1.;
+    if (stable < 160.) {
+        if (!gravity_pose_.refreshed || dt > .35 || ref.ba_.norm() > .8) return;
+        const Vec3d sensed = ref.rot_ * ref.ba_ - ref.grav_.vec_;
+        if (!(sensed.norm() > 8. && sensed.norm() < 12.)) return;
+        const double disagreement = (sensed.normalized() - up).norm();
+        if (!(disagreement < .015)) return;
+        trust = std::clamp((stable - 1.5) / 3., 0., 1.) * (1. - disagreement / .015);
+        LOG(INFO) << "GTrust " << std::setprecision(16) << ref.timestamp_ << " " << stable << " " << trust;
+    }
     Vec3d err = up.cross(home);
     const double conf = std::clamp((effect_feat_num_ / double(scan_down_body_->size()) - .25) / .35, 0., 1.);
     const double e = err.norm();
@@ -2215,7 +2230,7 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     // Scale with speed, with a weaker isotropic prior at rest.
     const Mat3d basis = .25 * (Mat3d::Identity() - home * home.transpose()) +
                         .75 * axis * axis.transpose() * std::min(speed, 1.);
-    const double lever = 15. * std::sqrt(effect_feat_num_) * conf;
+    const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
     const int n = effect_feat_num_;
     obs.h_x_.conservativeResize(n + 3, 12);
     obs.residual_.conservativeResize(n + 3);
