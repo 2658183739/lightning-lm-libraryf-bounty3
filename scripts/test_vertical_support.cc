@@ -29,15 +29,17 @@ int main() {
     }
     assert(!estimate(floor));
     assert(!estimate(walls));
-    WallVertical opposite = walls;
+    WallVertical opposite = walls, weak = walls;
     for (int i = 0; i < 100; ++i) {
         for (auto w : {&passage, &walls, &split, &invalid, &low}) plane(*w, .06, -.04, 1.);
         plane(opposite, -.06, .04, 1.);
+        plane(weak, .01, 0., 1.);
     }
     assert(!estimate(passage) && !estimate(split));
     assert(!estimate(low) && !estimate(invalid));
     assert(!estimate(opposite));
-    assert(estimate(walls));
+    assert(estimate(weak) > 0. && estimate(weak) < 1.);
+    assert(estimate(walls) == 1.);
     assert(std::abs(u - .03) < 1e-9 && std::abs(v + .02) < 1e-9);
     assert(!walls.Estimate(.03, -.02, u, v));
     // One-way ascent, stair steps and a turn with a genuine height change.
