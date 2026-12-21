@@ -337,10 +337,12 @@ static bool SegmentRevisits(const Frames &frames, std::vector<SE3> &output) {
         if (!transported) {
             part.clear(); // never keep a partial correspondence
             const Frames block(frames.begin()+first,frames.begin()+end);
-            const double coast=block.back()->imu_coast_seconds_-block.front()->imu_coast_seconds_;
+            // No continuous optimised trajectory spans a confirmed reset. Allow a
+            // locally observed loop on a clean section too. TryWide still requires
+            // independent cloud support, gain, bounded rotation and strain.
             const double gaps=block.back()->lidar_gap_seconds_-block.front()->lidar_gap_seconds_;
             const double dt=block.back()->GetState().timestamp_-block.front()->GetState().timestamp_;
-            fitted=coast>5. && dt>0. && gaps>=0. && gaps<.15*dt && TryWide(block,part,true);
+            fitted=dt>0. && gaps>=0. && gaps<.15*dt && TryWide(block,part,true);
             if (!fitted) for (const auto &f:block) part.push_back(f->GetLIOPose());
             if (valid) {
                 const SE3 correction=output[anchor]*frames[anchor]->GetLIOPose().inverse();
