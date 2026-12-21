@@ -137,6 +137,14 @@ class LaserMapping {
 
     double SupportScore(const std::vector<Vec3f> &rays, const Vec3f &origin,
                         const Mat3f &rotation, size_t split, float radius_sq, IVoxType *fixed = nullptr) const;
+    struct HistoryEvidence {
+        SE3 trial;
+        double live, score, gain;
+        bool enough;
+    };
+    HistoryEvidence CompareHistory(const NavState &state, const SE3 &center, double cutoff,
+                                   double radius, const SE3 &fallback);
+    bool ReacquireTranslation(const NavState &previous, double span);
     bool CheckHistory(double silence, double match_fraction, bool &history_jump);
     void AddGravityResidual(NavState &s, ESKF::CustomObservationModel &obs);
     void ObsModel(NavState &s, ESKF::CustomObservationModel &obs);

@@ -1074,7 +1074,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         if (span > .45 || p_imu_->Coasted()) tilt_evidence_ = {};
         const double elapsed = lidar_end_time_ - std::max(last_lidar_gap_, witness_.imu_gap);
         const bool before = tilt_evidence_.evaluated;
-        tilt_evidence_.Observe(previous.pos_, elapsed >= 150.);
+        tilt_evidence_.Observe(previous.pos_, elapsed >= 160.);
         if (!before && tilt_evidence_.evaluated)
             LOG(INFO) << "Tilt evidence path " << tilt_evidence_.distance
                       << " chord " << (tilt_evidence_.last-tilt_evidence_.first).head<2>().norm()
@@ -1095,6 +1095,10 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             break;
         }
     }
+    // Evaluate an independent translation prior before iterating into a
+    // wrong basin. Leave all ordinary scans and short coasts on the fast path.
+    const bool reseeded = long_joint_gap && !near_field_ && !dual && cur_pts >= 600 &&
+        all_keyframes_.size() >= 4 && !witness_.Active() && ReacquireTranslation(previous, span);
     scan_down_world_->resize(cur_pts);
     nearest_points_.resize(cur_pts);
 
@@ -1226,6 +1230,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     }
     const double match_fraction = double(effect_feat_num_) / std::max(1, int(cur_pts));
     bool history_jump = false;
+    if (reseeded) witness_.Quarantine(lidar_end_time_);
     const bool protect = field && !near_field_ && all_keyframes_.size() >= 4 &&
         witness_.Begin(lidar_end_time_, silence, match_fraction, coverage) &&
         CheckHistory(silence, match_fraction, history_jump);
@@ -1251,7 +1256,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     if (adaptive_input_ && !protect && !recovery_.samples) CheckDelayedScans(previous);
     // update local map
     // Only materially different hypotheses require quarantining returns.
-    if (!recovery_.samples && (!protect || (effect_feat_num_ >= 100 && match_fraction >= .26 && !history_jump))) {
+    if (!recovery_.samples && (!protect || (!witness_.probation && effect_feat_num_ >= 100 &&
+                                            match_fraction >= .26 && !history_jump))) {
         Timer::Evaluate([&, this]() { MapIncremental(); }, "    Incremental Mapping");
     }
 
@@ -1879,8 +1885,84 @@ void LaserMapping::UpdateMotion(bool jumped) {
 
 // Hold durable writes while testing a frozen submap. The rolling map
 // remains available for tracking. It cannot vote on the correction.
-bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &history_jump) {
+LaserMapping::HistoryEvidence LaserMapping::CompareHistory(const NavState &state, const SE3 &center,
+                                                           double cutoff, double radius, const SE3 &fallback) {
     const int cur_pts = static_cast<int>(scan_down_body_->size());
+    auto bounded = ivox_options_;
+    bounded.capacity_ = 16000;
+    IVoxType reference(bounded);
+    PointVector support;
+    support.reserve(15360);
+    int views = 0;
+    const SE3 pose = state.GetPose();
+    const Vec3f origin = center.translation().cast<float>();
+    for (auto it=all_keyframes_.rbegin(); it!=all_keyframes_.rend() && views<5; ++it) {
+        const auto &view = *it;
+        const auto &past = view->GetState();
+        if (past.timestamp_ >= cutoff) continue;
+        const auto scan=view->GetCloud();
+        if (!scan || scan->empty()) continue;
+        const SE3 base = view->GetLIOPose() * SE3(past.offset_R_lidar_, past.offset_t_lidar_);
+        const Mat3f rot = base.so3().matrix().cast<float>();
+        const Vec3f center = base.translation().cast<float>();
+        for (size_t i=0; i<scan->size(); i+=(scan->size()+3071)/3072) {
+            PointType pt=scan->points[i];
+            pt.getVector3fMap() = rot * scan->points[i].getVector3fMap() + center;
+            if (pt.getVector3fMap().allFinite()) support.push_back(pt);
+        }
+        ++views;
+    }
+    reference.AddPoints(support);
+    std::vector<Vec3f> rays;
+    const Mat3f R=state.offset_R_lidar_.matrix().cast<float>();
+    const Vec3f t=state.offset_t_lidar_.cast<float>();
+    for (int i=0; i<cur_pts; i+=(cur_pts+511)/512) {
+        Vec3f ray=R * scan_down_body_->points[i].getVector3fMap()+t;
+        if (ray.squaredNorm()>=1.f && ray.squaredNorm()<=400.f) rays.push_back(ray);
+    }
+    auto score = [&](const SE3 &trial, size_t split) {
+        const Vec3f p=trial.translation().cast<float>();
+        const Mat3f rot=trial.so3().matrix().cast<float>();
+        return (SupportScore(rays, p, rot, split, .09f, &reference) +
+                SupportScore(rays, p, rot, split, .36f, &reference)) / std::max<size_t>(1, rays.size());
+    };
+    SE3 other = fallback;
+    if (radius > 0.) {
+        HistoryMatch seed;
+        for (const auto &pt : support) seed.Add(pt.getVector3fMap()-origin);
+        other=seed.Search(rays,center,radius,score);
+    }
+    const double even=score(other,0), odd=score(other,1);
+    const double a=score(pose,0), b=score(pose,1);
+    return {other, std::min(a,b), std::min(even,odd), std::min(even-a,odd-b), rays.size()>=120 && views>=3};
+}
+
+// Recover a bounded horizontal displacement only when the independent
+// velocity extrapolation and old scan geometry agree. Preserve the vertical
+// prior and inertial state. A weak or ambiguous match leaves the filter alone.
+bool LaserMapping::ReacquireTranslation(const NavState &previous, double span) {
+    auto prior = kf_.GetX();
+    Vec3d trace = previous.pos_ + previous.vel_ * span;
+    trace.z() = prior.pos_.z();
+    const double conflict = (trace-prior.pos_).norm();
+    if (!(conflict > .9 && conflict < 3.)) return false;
+    const SE3 anchor(prior.rot_,trace);
+    const auto fit = CompareHistory(prior, anchor, lidar_end_time_, 2.6, anchor);
+    const double step = (fit.trial.translation()-prior.pos_).norm();
+    const double discrepancy = (fit.trial.translation()-trace).norm();
+    const bool accept = fit.enough && fit.gain > .045 && fit.score > .21 &&
+                        step > .65 && step < 3. && discrepancy < .7;
+    LOG(INFO) << "History relocalization " << std::setprecision(16) << lidar_end_time_
+              << " conflict " << conflict << " gain " << fit.gain << " support " << fit.score
+              << " discrepancy " << discrepancy << " distance " << step << " applied " << accept;
+    if (!accept) return false;
+    prior.pos_=fit.trial.translation();
+    prior.rot_=fit.trial.so3();
+    kf_.ChangeX(prior);
+    return true;
+}
+
+bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &history_jump) {
     if (witness_.since == lidar_end_time_) {
         LOG(WARNING) << "History hold " << std::setprecision(16) << lidar_end_time_
                      << " gap " << silence << " coverage " << match_fraction;
@@ -1889,66 +1971,25 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
     const bool propose = !witness_.wins && lidar_end_time_ >= witness_.search_after &&
                          (witness_.since == lidar_end_time_ || match_fraction < .66);
     bool independent = false, corrected = false;
-    if (propose || witness_.wins) {
-        auto bounded = ivox_options_;
-        bounded.capacity_ = 16000;
-        IVoxType reference(bounded);
-        PointVector support;
-        support.reserve(15360);
-        int views = 0;
+    if (propose || witness_.wins || witness_.probation) {
         const SE3 pose = state_point_.GetPose();
-        const Vec3f origin = pose.translation().cast<float>();
-        for (auto it=all_keyframes_.rbegin(); it!=all_keyframes_.rend() && views<5; ++it) {
-            const auto &view = *it;
-            const auto &past = view->GetState();
-            if (past.timestamp_ >= witness_.since) continue;
-            const auto scan=view->GetCloud();
-            if (!scan || scan->empty()) continue;
-            const SE3 base = view->GetLIOPose() * SE3(past.offset_R_lidar_, past.offset_t_lidar_);
-            const Mat3f rot = base.so3().matrix().cast<float>();
-            const Vec3f center = base.translation().cast<float>();
-            for (size_t i=0; i<scan->size(); i+=(scan->size()+3071)/3072) {
-                PointType pt=scan->points[i];
-                pt.getVector3fMap() = rot * scan->points[i].getVector3fMap() + center;
-                if (pt.getVector3fMap().allFinite()) support.push_back(pt);
-            }
-            ++views;
-        }
-        reference.AddPoints(support);
-        std::vector<Vec3f> rays;
-        const Mat3f R=state_point_.offset_R_lidar_.matrix().cast<float>();
-        const Vec3f t=state_point_.offset_t_lidar_.cast<float>();
-        for (int i=0; i<cur_pts; i+=(cur_pts+511)/512) {
-            Vec3f ray=R * scan_down_body_->points[i].getVector3fMap()+t;
-            if (ray.squaredNorm()>=1.f && ray.squaredNorm()<=400.f) rays.push_back(ray);
-        }
-        auto score = [&](const SE3 &trial, size_t split) {
-            const Vec3f p=trial.translation().cast<float>();
-            const Mat3f rot=trial.so3().matrix().cast<float>();
-            return (SupportScore(rays, p, rot, split, .09f, &reference) +
-                    SupportScore(rays, p, rot, split, .36f, &reference)) / std::max<size_t>(1, rays.size());
-        };
-        SE3 other = witness_.correction*pose;
-        if (propose) {
-            HistoryMatch seed;
-            for (const auto &pt : support) seed.Add(pt.getVector3fMap()-origin);
-            other=seed.Search(rays,pose,std::clamp(silence*2.+.8,2.,3.1),score);
-            witness_.search_after=lidar_end_time_+.8;
-        }
-        const double even=score(other,0), odd=score(other,1);
-        const double a=score(pose,0), b=score(pose,1);
-        independent = rays.size() >= 120 && views >= 3 && std::min(a,b) > .21 &&
-                      (match_fraction >= .50 || (match_fraction >= .4 && std::min(a,b) >= .24));
-        const double gain=std::min(even-a,odd-b);
+        const auto fit = CompareHistory(state_point_, pose, witness_.since,
+            propose ? std::clamp(silence*2.+.8,2.,3.1) : 0., witness_.wins ? witness_.correction * pose : pose);
+        if (propose) witness_.search_after=lidar_end_time_+.8;
+        const SE3 &other = fit.trial;
+        independent = fit.enough && fit.live > .21 &&
+                      (match_fraction >= .50 || (match_fraction >= .4 && fit.live >= .24));
+        const double gain=fit.gain;
         const double distance=(other.translation()-pose.translation()).norm();
         const double angle=(other.so3()*pose.so3().inverse()).log().norm();
         const int step = witness_.wins;
-        const bool accepted = witness_.Vote(pose, other, rays.size() >= 120 && views >= 3, std::min(even, odd), gain);
+        const bool accepted = witness_.Vote(pose, other, fit.enough, fit.score, gain);
         LOG(INFO) << "History vote " << std::setprecision(16) << lidar_end_time_ << " step " << step
-                  << " gain " << gain << " score " << std::min(even,odd) << " distance " << distance
-                  << " angle " << angle << " live " << std::min(a,b) << " pass " << (accepted || witness_.wins > 0);
+                  << " gain " << gain << " score " << fit.score << " distance " << distance
+                  << " angle " << angle << " live " << fit.live << " pass " << (accepted || witness_.wins > 0);
         if (accepted) {
             corrected=history_jump=true;
+            witness_.Quarantine(lidar_end_time_);
             state_point_.rot_=other.so3();
             state_point_.pos_=other.translation();
             state_point_.vel_=witness_.correction.so3()*state_point_.vel_;
@@ -1959,7 +2000,7 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
         }
     }
     const double held = lidar_end_time_ - witness_.since;
-    if (independent && !witness_.wins && !corrected && held == 0.) {
+    if (independent && !witness_.probation && !witness_.wins && !corrected && held == 0.) {
         witness_.since=-1.;
         witness_.weak=0;
         LOG(INFO) << "History verified live";
@@ -1970,7 +2011,7 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
         while (!delayed_scans_.empty() && delayed_scans_.front().end <= lidar_end_time_)
             delayed_scans_.pop_front();
         if (witness_.Ready(lidar_end_time_, match_fraction, !witness_.wins && !corrected &&
-                            effect_feat_num_>=100 && (independent || silence<.6))) {
+                            effect_feat_num_>=100 && (witness_.probation ? independent && held>0. : independent || silence<.6))) {
             LOG(INFO) << "History resume after " << held;
         }
     }
@@ -1988,7 +2029,7 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     const double stable = measures_.lidar_end_time_ - std::max(last_lidar_gap_, witness_.imu_gap);
     const auto& ref = predicted_tilt_;
     const double dt = ref.timestamp_ - gravity_pose_.stamp;
-    if (!tilt_evidence_.allow || stable < 150. || dt < 0. || dt >= .6) return;
+    if (!tilt_evidence_.allow || stable < 160. || dt < 0. || dt >= .6) return;
     const Vec3d home = -all_keyframes_.front()->GetState().grav_.vec_.normalized();
     const Vec3d up = gravity_pose_.up;
     Vec3d err = up.cross(home);
@@ -2000,7 +2041,7 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     const double speed = axis.norm();
     if (speed > .05) axis /= speed;
     else axis.setZero();
-    err *= std::min(e, .0005) / e;
+    err *= std::min(e, .0010) / e;
     // A tilt about the transverse axis couples directly to vertical drift.
     // Scale with speed, with a weaker isotropic prior at rest.
     const Mat3d basis = .25 * (Mat3d::Identity() - home * home.transpose()) +

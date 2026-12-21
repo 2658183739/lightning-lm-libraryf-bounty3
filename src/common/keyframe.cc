@@ -17,6 +17,31 @@ namespace {
 // Only the single synchronous codec call borrows a context. Larger frames
 // use the one-shot API so an exceptional scan cannot pin a large workspace.
 constexpr size_t kReuseLimit = 512 * 1024;
+// Reuse one bounded scratch buffer per worker for either packing or
+// unpacking, never for the archive itself. A larger scan is transient.
+class CodecScratch {
+    std::unique_ptr<unsigned char[]> large_;
+    unsigned char* data_;
+  public:
+    explicit CodecScratch(size_t bytes) {
+        const size_t limit = kReuseLimit + ZSTD_compressBound(kReuseLimit);
+        if (bytes > limit) {
+            large_.reset(new unsigned char[bytes]);
+            data_ = large_.get();
+            return;
+        }
+        thread_local std::unique_ptr<unsigned char[]> work;
+        thread_local size_t capacity = 0;
+        if (bytes > capacity) {
+            const auto next = std::min(limit, (bytes + 16383) / 16384 * 16384);
+            work.reset(new unsigned char[next]);
+            capacity = next;
+        }
+        data_ = work.get();
+    }
+    unsigned char* data() const { return data_; }
+};
+
 size_t Compress(unsigned char* dst, size_t capacity, const unsigned char* src, size_t size) {
     if (size <= kReuseLimit) {
         thread_local std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> ctx(ZSTD_createCCtx(), ZSTD_freeCCtx);
@@ -73,7 +98,7 @@ struct Keyframe::Archive {
     }
 
     Archive(const PointCloudType& cloud, bool keep_time)
-        : count(cloud.size()), timed(keep_time), bytes(Size()) {
+        : count(cloud.size()), timed(keep_time) {
         static_assert(sizeof(float) == 4 && sizeof(double) == 8);
         metadata.header = cloud.header;
         metadata.sensor_origin_ = cloud.sensor_origin_;
@@ -81,16 +106,21 @@ struct Keyframe::Archive {
         metadata.is_dense = cloud.is_dense;
         metadata.width = cloud.width;
         metadata.height = cloud.height;
-        Fields(bytes, cloud);
 #ifdef LF_HAVE_ZSTD
-        if (bytes.size() >= 1024) {
-            std::vector<unsigned char> tmp(ZSTD_compressBound(Size()));
-            const auto n = Compress(tmp.data(), tmp.size(), bytes.data(), Size());
-            if (!ZSTD_isError(n) && n < Size()) {
-                std::vector<unsigned char>(tmp.begin(), tmp.begin() + n).swap(bytes);
-            }
+        if (Size() >= 1024) {
+            const auto space = ZSTD_compressBound(Size());
+            CodecScratch scratch(Size()+space);
+            auto raw = scratch.data();
+            Fields(raw, cloud);
+            auto packed = raw+Size();
+            const auto n = Compress(packed, space, raw, Size());
+            if (!ZSTD_isError(n) && n < Size()) bytes.assign(packed, packed+n);
+            else bytes.assign(raw, raw+Size());
+            return;
         }
 #endif
+        bytes.resize(Size());
+        Fields(bytes, cloud);
     }
 
     void Read(PointCloudType& cloud) const {
@@ -101,8 +131,9 @@ struct Keyframe::Archive {
         }
 #ifdef LF_HAVE_ZSTD
         if (bytes.size() < Size()) {
-            std::vector<unsigned char> decoded(Size());
-            if (Decode(decoded.data(), Size(), bytes.data(), bytes.size()) != Size())
+            CodecScratch scratch(Size());
+            auto decoded = scratch.data();
+            if (Decode(decoded, Size(), bytes.data(), bytes.size()) != Size())
                 throw std::runtime_error("Corrupt keyframe snapshot");
             Fields(std::as_const(decoded), cloud);
             return;

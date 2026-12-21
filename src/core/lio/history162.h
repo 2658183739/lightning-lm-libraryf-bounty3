@@ -126,7 +126,17 @@ struct HistoryMatch {
 struct MapWitness {
     double imu_gap = -1., since = -1., search_after = -1., last_safe = -1.;
     int wins = 0, good = 0, weak = 0;
+    bool probation = false;
     SE3 correction;
+
+    // A displaced solution must survive two later scans against the frozen
+    // history. Neither the proposal nor unverified local updates can vote.
+    void Quarantine(double stamp) {
+        if (!Active()) since = stamp;
+        probation = true;
+        search_after = stamp + .8;
+        good = wins = 0;
+    }
     // A single local optimum in repetitive geometry is not enough. A hypothesis
     // must win separately on the seed and held-out points, then twice more
     // on new scans, with one unchanged world-frame correction.
@@ -159,6 +169,7 @@ struct MapWitness {
     bool Ready(double stamp, double support, bool permitted) {
         good = permitted && support >= .53 ? good+1 : 0;
         if (good < 2) return false;
+        probation=false;
         since=-1.;
         last_safe=stamp;
         good=weak=wins=0;
