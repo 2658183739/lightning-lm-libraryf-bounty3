@@ -2245,7 +2245,7 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
             fit.Add(n[0], n[1], n[2], corr_pts_[i][3]);
         }
         double u, v;
-        if (fit.Estimate(u, v)) {
+        if (home.z() > .98 && fit.Estimate(home.x()/home.z(), home.y()/home.z(), u, v)) {
             up = Vec3d(u, v, 1.).normalized();
             walls = true;
             trust = .8;
@@ -2269,11 +2269,12 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     const double speed = axis.norm();
     if (speed > .05) axis /= speed;
     else axis.setZero();
-    err *= std::min(e, .0010) / e;
+    err *= walls ? std::min(.045, .0015 / e) : std::min(1., .0010 / e);
     // A tilt about the transverse axis couples directly to vertical drift.
     // Scale with speed, with a weaker isotropic prior at rest.
-    const Mat3d basis = .25 * (Mat3d::Identity() - home * home.transpose()) +
-                        .75 * axis * axis.transpose() * std::min(speed, 1.);
+    const double transverse = walls ? .35 : .75;
+    const Mat3d basis = (1. - transverse) * (Mat3d::Identity() - home * home.transpose()) +
+                        transverse * axis * axis.transpose() * std::min(speed, 1.);
     const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
     const int n = effect_feat_num_;
     obs.h_x_.conservativeResize(n + 3, 12);

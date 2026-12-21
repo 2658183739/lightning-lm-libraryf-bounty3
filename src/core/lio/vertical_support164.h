@@ -27,18 +27,33 @@ struct WallVertical {
             return u * u + v * v < .09 * .09;
         }
     } split[2];
+    double flat_x = 0., flat_y = 0., flat_z = 0.;
+    int flat_count = 0;
 
     void Add(double x, double y, double z, double residual) {
-        if (!(std::abs(residual) <= .05 && std::abs(z) < .18)) return;
+        if (!(std::abs(residual) <= .05)) return;
+        if (std::abs(z) > .977) {
+            flat_x += z > 0. ? x : -x;
+            flat_y += z > 0. ? y : -y;
+            flat_z += std::abs(z);
+            ++flat_count;
+        }
+        if (!(std::abs(z) < .18)) return;
         split[(split[0].count + split[1].count) & 1].Add(x, y, z);
     }
-    bool Estimate(double& u, double& v) const {
+    bool Estimate(double home_x, double home_y, double& u, double& v) const {
         double a, b, c, d;
         if (!split[0].Solve(a, b) || !split[1].Solve(c, d) ||
             std::hypot(a - c, b - d) > .05) return false;
         u = .5 * (a + c);
         v = .5 * (b + d);
-        return true;
+        // Horizontal surfaces can veto a wall-derived tilt. They never
+        // supply a target height or set the direction of the correction.
+        if (flat_count < 80) return false;
+        const double x = u - home_x, y = v - home_y;
+        const double p = flat_x / flat_z - home_x, q = flat_y / flat_z - home_y;
+        const double ew = std::hypot(x, y), ef = std::hypot(p, q);
+        return ew > .01 && ef > .025 && x * p + y * q > .65 * ew * ef;
     }
 };
 
