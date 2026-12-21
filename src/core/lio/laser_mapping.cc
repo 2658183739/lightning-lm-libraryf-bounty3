@@ -20,6 +20,7 @@
 #include "core/lightning_math.hpp"
 #include "laser_mapping.h"
 #include "place165.h"
+#include "trust166.h"
 #include "structure_grid.h"
 #include "core/background_budget.h"
 #include "compact_pcd.h"
@@ -1248,6 +1249,74 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         cur_pts >= 600 && all_keyframes_.size() >= 4 && !witness_.Active() && ReacquireTranslation(previous, span));
     const bool anchored = field && !near_field_ && !dual && !reseeded && cur_pts >= 300 &&
         all_keyframes_.size() >= 4 && ReacquireView(previous);
+    if ((long_joint_gap || short_outage) && !near_field_ && cur_pts>=600 &&
+        !anchored && all_keyframes_.size()>=4) {
+        const auto tic = std::chrono::steady_clock::now();
+        auto seed = kf_.GetX();
+        trust166::Surface grid;
+        int used=0;
+        for (auto it=all_keyframes_.rbegin();it!=all_keyframes_.rend() && used<8;++it) {
+            const auto &view=*it;
+            const auto &past=view->GetState();
+            if (past.timestamp_>previous.timestamp_+.001) continue;
+            auto cloud=view->GetCloud();
+            if (!cloud || cloud->empty()) continue;
+            const SE3 base=view->GetLIOPose()*SE3(past.offset_R_lidar_,past.offset_t_lidar_);
+            const Mat3f rot=base.so3().matrix().cast<float>();
+            const Vec3f tr=(base.translation()-previous.pos_).cast<float>();
+            if (tr.norm()>18.f) continue;
+            for (size_t i=0;i<cloud->size();i+=(cloud->size()+5999)/6000)
+                grid.Add(rot*cloud->points[i].getVector3fMap()+tr,used);
+            ++used;
+        }
+        const int planes=grid.Seal();
+        trust166::Points query;
+        const Mat3f ext=seed.offset_R_lidar_.matrix().cast<float>();
+        const Vec3f t=seed.offset_t_lidar_.cast<float>();
+        for (int i=0;i<cur_pts;i+=(cur_pts+1799)/1800) {
+            Vec3f p=ext*scan_down_body_->points[i].getVector3fMap()+t;
+            if (p.squaredNorm()>=2.f && p.squaredNorm()<425.f) query.push_back(p);
+        }
+        const trust166::Pose prior{(seed.pos_-previous.pos_).cast<float>(),seed.rot_.matrix().cast<float>()};
+        Vec3f chord=(previous.vel_*span).cast<float>();
+        for (auto it=motion_.rbegin(); it!=motion_.rend(); ++it) {
+            const double dt=previous.timestamp_-it->timestamp_;
+            if (dt<1.4) continue;
+            if (dt<4.) chord=((previous.pos_-it->pos_)*(span/dt)).cast<float>();
+            break;
+        }
+        const Mat3f last=previous.rot_.matrix().cast<float>();
+        const Vec3f axis=last.col(0);
+        trust166::Fit live{prior,grid.Score(query,prior,0),grid.Score(query,prior,1)},best=live;
+        auto test_pose=[&](const trust166::Pose &p) {
+            auto fit=grid.Refine(query,p);
+            if (fit.train>best.train) best=fit;
+        };
+        test_pose(prior);
+        test_pose({chord,last});
+        test_pose({prior.t,last});
+        for (float step : {-.9f,-.45f,.45f,.9f}) test_pose({prior.t+axis*step,prior.r});
+        for (float speed : {.45f,1.f,1.55f,2.f}) test_pose({axis*(speed*float(span)),last});
+        const auto delta=best.pose.t-prior.t;
+        const Vec3d tilt=(Sophus::SO3d(Eigen::Quaterniond(best.pose.r.cast<double>()).normalized())*
+                          seed.rot_.inverse()).log();
+        const Vec3f step=best.pose.t;
+        const bool pass=!dual && !reseeded && span>=1. && used>=3 && planes>=80 && query.size()>=300 &&
+            std::min(best.train,best.held)>.12f && std::min(best.train-live.train,best.held-live.held)>.075f &&
+            std::max(live.train,live.held)<.115f && tilt.norm()<.19 && delta.norm()>.38f && delta.norm()<1.15*span &&
+            step.norm()<2.6*span && step.dot(axis)>.20*span && (step-chord).norm()<.85*span;
+        if (pass) {
+            seed.pos_=previous.pos_+step.cast<double>();
+            seed.rot_=Sophus::SO3d(Eigen::Quaterniond(best.pose.r.cast<double>()).normalized());
+            seed.vel_=step.cast<double>()/span;
+            kf_.ChangeX(seed);
+        }
+        LOG(INFO)<<"TrustFit "<<std::setprecision(16)<<lidar_end_time_<<" "<<std::setprecision(4)<<span<<" "
+            <<used<<" "<<planes<<" "<<query.size()<<" "<<live.train<<" "<<live.held<<" "<<best.train<<" "
+            <<best.held<<" "<<delta.transpose()<<" "<<tilt.transpose()<<" "<<prior.t.transpose()<<" "
+            <<chord.transpose()<<" "<<best.pose.t.transpose()<<" "<<dual<<" "<<witness_.Active()<<" "
+            <<reseeded<<" "<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tic).count()<<" "<<pass;
+    }
     scan_down_world_->resize(cur_pts);
     nearest_points_.resize(cur_pts);
 
