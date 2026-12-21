@@ -2012,6 +2012,25 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
         if (fit>score) { score=fit; best=i; }
     }
     if (best<0) return false;
+    // On revisits, two near-identical views of the same place can trade
+    // rank. Re-score the *original* proposal on this scan. Do not transfer
+    // votes or use the better score of a different keyframe.
+    const int pending=witness_.candidate;
+    if (pending>=0 && best!=pending && lidar_end_time_>witness_.candidate_time &&
+        lidar_end_time_-witness_.candidate_time<=.25) {
+        for (const auto &item: matches) {
+            if (item.first!=pending || !(item.second>.42 && score-item.second<.05)) continue;
+            const SE3 delta=all_keyframes_[pending]->GetLIOPose().inverse()*all_keyframes_[best]->GetLIOPose();
+            if (delta.translation().norm()<.15 && delta.so3().log().norm()<.035) {
+                LOG(INFO) << "View retained " << std::setprecision(16) << lidar_end_time_
+                          << " index " << pending << " fit " << item.second
+                          << " alternate " << best << " fit " << score;
+                best=pending;
+                score=item.second;
+            }
+            break;
+        }
+    }
     const SE3 pose=all_keyframes_[best]->GetLIOPose();
     for (const auto &item: matches) {
         const SE3 diff=pose.inverse()*all_keyframes_[item.first]->GetLIOPose();
