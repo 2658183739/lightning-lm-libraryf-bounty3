@@ -335,6 +335,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         coast_rate_time_ = -1.;
         coast_yaw_rate_ = 0.;
         witness_ = {};
+        motion_.clear();
         recovery_ = {};
         sustained_coast_ = false;
         LOG(INFO) << "first scan pts: " << scan_undistort_->size();
@@ -613,8 +614,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     const double trigger = lidar_end_time_ < lidar_recovery_until_ ? .6 : .8;
     if (!p_imu_->Coasted() && span > trigger && span <= 5. && options_.is_in_slam_mode_ &&
         adaptive_input_ && skip_lidar_num_ >= 2 && cur_pts >= 300) {
-        for (auto it = all_keyframes_.rbegin(); it != all_keyframes_.rend(); ++it) {
-            const auto &ref = (*it)->GetState();
+        for (auto it = motion_.rbegin(); it != motion_.rend(); ++it) {
+            const auto &ref = *it;
             const double baseline = previous.timestamp_ - ref.timestamp_;
             if (baseline < .8) continue;
             if (baseline > 4.) break;
@@ -639,8 +640,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     coast_streak_ = regular_coast ? std::min(32, coast_streak_ + 1) : 0;
     if (coast_streak_ >= 3 && options_.is_in_slam_mode_ &&
         adaptive_input_ && skip_lidar_num_ >= 2 && cur_pts >= 300) {
-        for (auto it = all_keyframes_.rbegin(); it != all_keyframes_.rend(); ++it) {
-            const auto &ref = (*it)->GetState();
+        for (auto it = motion_.rbegin(); it != motion_.rend(); ++it) {
+            const auto &ref = *it;
             const double dt = previous.timestamp_ - ref.timestamp_;
             if (dt < .35) continue;
             const double turn = (ref.rot_.inverse() * previous.rot_).log().norm();
@@ -664,8 +665,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     bool severe_joint_gap = false;
     if (health == InputHealth::JointGap && span > .45 && span <= 5. &&
         options_.is_in_slam_mode_ && adaptive_input_ && skip_lidar_num_ >= 2) {
-        for (auto it = all_keyframes_.rbegin(); it != all_keyframes_.rend(); ++it) {
-            const auto &ref = (*it)->GetState();
+        for (auto it = motion_.rbegin(); it != motion_.rend(); ++it) {
+            const auto &ref = *it;
             const double baseline = previous.timestamp_ - ref.timestamp_;
             if (baseline < .8) continue;
             // Consecutive long gaps can push the last usable chord past
@@ -710,10 +711,10 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                         span >= .14 && span <= .25;
     if ((coast_streak_ >= 2 || bridge) && lidar_end_time_ >= sparse_returns_until_ &&
         options_.is_in_slam_mode_ && adaptive_input_ && skip_lidar_num_ >= 2) {
-        for (auto it = all_keyframes_.rbegin(); it != all_keyframes_.rend(); ++it) {
-            const double dt = lidar_end_time_ - (*it)->GetState().timestamp_;
+        for (auto it = motion_.rbegin(); it != motion_.rend(); ++it) {
+            const double dt = lidar_end_time_ - it->timestamp_;
             if (dt < 15.) continue;
-            const double coast = p_imu_->TotalCoastSeconds() - (*it)->imu_coast_seconds_;
+            const double coast = p_imu_->TotalCoastSeconds() - it->coast;
             const double threshold = sustained_coast_ ? .10 : .60;
             inertial_outage = dt <= 20. && coast > threshold * dt;
             break;
@@ -1070,11 +1071,11 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     robust_coast_ = false;
     if (field && p_imu_->Coasted() && lidar_end_time_ >= lidar_recovery_until_ &&
         lidar_end_time_ - last_lidar_gap_ >= 15.) {
-        for (auto it = all_keyframes_.rbegin(); it != all_keyframes_.rend(); ++it) {
-            const double start = (*it)->GetState().timestamp_;
+        for (auto it = motion_.rbegin(); it != motion_.rend(); ++it) {
+            const double start = it->timestamp_;
             const double dt = lidar_end_time_ - start;
             if (dt < 15.) continue;
-            const double coast = p_imu_->TotalCoastSeconds() - (*it)->imu_coast_seconds_;
+            const double coast = p_imu_->TotalCoastSeconds() - it->coast;
             // A continuous outage needs earlier intervention. Intermittent
             // loss alone must exceed the heading search entry threshold.
             const double threshold = p_imu_->RecoveringLongCoast(lidar_end_time_) ? .50 : .60;
@@ -1289,6 +1290,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         }
     }
 
+    if (options_.is_in_slam_mode_ && adaptive_input_ && skip_lidar_num_ >= 2)
+        UpdateMotion(history_jump);
     UpdateIMUPrediction();
 
     if (ui_) {
@@ -1818,6 +1821,38 @@ double LaserMapping::SupportScore(const std::vector<Vec3f> &rays, const Vec3f &o
         sum += std::max(0.f, 1.f - d / radius_sq);
     }
     return sum;
+}
+
+// Quarantining a scan must not lengthen the velocity chords used during
+// the next outage. Keep a bounded trace in the current odometry frame.
+// Sampling is independent of the durable graph after the startup chords.
+void LaserMapping::UpdateMotion(bool jumped) {
+    if (jumped) {
+        motion_.clear();  // never differentiate across the change of frame
+        motion_.emplace_back(state_point_, p_imu_->TotalCoastSeconds());
+        return;
+    }
+    if (recovery_.samples || !last_kf_) return;
+    if (motion_.empty() || (all_keyframes_.size() <= 4 && motion_.back().timestamp_ <= last_kf_->GetState().timestamp_)) {
+        motion_.clear();
+        const auto begin = all_keyframes_.size() > 224 ? all_keyframes_.size() - 224 : 0;
+        for (size_t i = begin; i < all_keyframes_.size(); ++i) {
+            const auto &k = all_keyframes_[i];
+            motion_.emplace_back(k->GetState(), k->imu_coast_seconds_);
+        }
+        return;
+    }
+    const auto &ref = motion_.back();
+    const double travel = (ref.pos_ - state_point_.pos_).norm();
+    const double angle = (ref.rot_.inverse() * state_point_.rot_).log().norm();
+    const double elapsed = state_point_.timestamp_ - ref.timestamp_;
+    const bool weak = (startup_.sparse >= 2 || startup_.walls >= 2) && !near_field_;
+    if (travel > options_.kf_dis_th_ || angle > options_.kf_angle_th_ ||
+        (weak && sampling::TurningChord(travel, angle)) ||
+        (near_field_ && elapsed >= .49 && (travel > .05 || angle > .04))) {
+        motion_.emplace_back(state_point_, p_imu_->TotalCoastSeconds());
+        if (motion_.size() > 224) motion_.pop_front();
+    }
 }
 
 // Hold durable writes while testing a frozen submap. The rolling map

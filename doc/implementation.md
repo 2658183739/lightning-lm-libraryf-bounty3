@@ -711,3 +711,7 @@ routes, especially on ramps, multilevel structures and simultaneous outages.
 - After a dropout or sustained mismatch, verify registration against a frozen set of recent keyframes. A large alternative must win on held-out points and across three scans before changing the pose and rotating velocity. This is a bounded local recovery search. It cannot identify an arbitrary global location or certify that repeated structures are unique.
 - Separate rolling voxel support from durable keyframe updates. Quarantine weak alignments and keep the frozen reference independent of live updates. This may delay recovery when the vehicle leaves the reference view.
 - Build a map in a private sibling directory and publish it by rename after validating required outputs. Use a new destination for every save. Existing nonempty maps and symlink destinations are refused. Exception paths remove the private staging tree. A process kill or power loss can leave an unpublished staging directory. This provides no power-loss durability guarantee.
+
+### v1.62.0-rc2 local candidate
+
+- Maintain up to 224 recent motion anchors per mapper for gap prediction and IMU coverage estimates. Each contains a timestamp, orientation, translation and cumulative IMU coast duration. Suppressing graph writes no longer silently changes the prediction baseline for the next gap. Clear the anchor buffer on reset and reseed after a confirmed historical correction. These transient estimates have no point clouds and never enter a map file.

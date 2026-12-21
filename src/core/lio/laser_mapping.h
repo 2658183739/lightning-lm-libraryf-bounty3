@@ -3,6 +3,7 @@
 
 #include <pcl/filters/voxel_grid.h>
 #include <condition_variable>
+#include <deque>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <thread>
 
@@ -277,6 +278,17 @@ class LaserMapping {
     NavState state_point_;  // ekf current state
     GravityOdometry gravity_pose_;
     MapWitness witness_;
+    // Transient odometry only. No scan, keyframe pointer or graph ownership.
+    struct MotionAnchor {
+        double timestamp_;
+        SO3 rot_;
+        Vec3d pos_;
+        double coast;
+        MotionAnchor(const NavState &s, double duration)
+            : timestamp_(s.timestamp_), rot_(s.rot_), pos_(s.pos_), coast(duration) {}
+    };
+    std::deque<MotionAnchor> motion_;
+    void UpdateMotion(bool jumped);
     NavState predicted_tilt_;
 
     Vec3d pos_lidar_;  // lidar position after eskf update
