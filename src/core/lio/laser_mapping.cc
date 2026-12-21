@@ -421,9 +421,10 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     // times. A rigid end-pose search alone leaves the scan bent on turns.
     // Use only rays inside the integration interval, hold out alternate
     // rays and require a margin over the actual IMU prediction on both.
+    const bool recent_loss = lidar_end_time_ < sparse_returns_until_ || lidar_end_time_ < lidar_recovery_until_;
+    const bool blind_return = recent_loss && silence >= .15 && measures_.imu_.empty();
     if (field && health == InputHealth::InertialGap && silence >= .06 && silence <= .25 &&
-        coast_streak_ >= 1 && lidar_end_time_ >= sparse_returns_until_ &&
-        lidar_end_time_ >= lidar_recovery_until_ && scan_undistort_->size() >= 600 &&
+        coast_streak_ >= 1 && (!recent_loss || blind_return) && scan_undistort_->size() >= 600 &&
         measures_.imu_.size() < 5 && bridge_yaw == 0.) {
         const auto seed = kf_.GetX();
         const Mat3f R = (seed.rot_ * seed.offset_R_lidar_).matrix().cast<float>();
@@ -497,7 +498,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 }
             }
         };
-        find_turn(false);
+        find_turn(blind_return);
         // Recheck only during fast rotation when the sparse search missed a turn.
         if (bridge_yaw == 0. && coast_streak_ >= 4 && measures_.imu_.empty() && silence < .14 &&
             coast_rate_time_ == previous.timestamp_ && std::abs(coast_yaw_rate_) > .35)
@@ -1017,11 +1018,18 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 std::abs((rotation(best.angle) * previous.rot_ * seed.rot_.inverse()).log().z());
             // Only override a short-gap prior when the proposed turn is
             // kinematically plausible and both ray sets favour the new pose.
+            // A coasting prediction can point in the opposite direction on
+            // a short blind bend. Require agreement between surviving gyro
+            // samples and both ray sets before relaxing the minimum lift.
+            const double prior_yaw = (seed.rot_ * previous.rot_.inverse()).log().z();
+            const bool counter_turn = gyro_turn && measures_.imu_.size() >= 12 &&
+                prior_yaw * yaw_hint < 0. && std::abs(best.angle.z() - yaw_hint) < .10 &&
+                std::min(best.score, check) > .11 * rays.size();
             const bool verified_short = !short_outage ||
                 (base < .16 * rays.size() && std::abs(best.angle.z()) > .35 &&
                  std::abs(best.angle.z()) <= 2. * span && yaw_disagreement > (gyro_turn ? .12 : .2) &&
                  (best.pos - previous.pos_).norm() <= 3. * span &&
-                 std::min(best.score-base, check-held) > .04 * rays.size() &&
+                 std::min(best.score-base, check-held) > (counter_turn ? .025 : .04) * rays.size() &&
                  (best.angle.z() * yaw_hint > .08 || std::min(best.score, check) > .18 * rays.size()));
             const Vec3d tangent = previous.rot_ * Vec3d::UnitX();
             const bool reversal = long_joint_gap && previous.vel_.dot(tangent) > .5 && chord.dot(tangent) > .4 * span &&
