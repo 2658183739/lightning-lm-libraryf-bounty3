@@ -3,6 +3,7 @@
 #include <malloc.h>
 #endif
 #include <pcl/common/transforms.h>
+#include "vertical_support164.h"
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <atomic>
@@ -2229,11 +2230,29 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     const double stable = measures_.lidar_end_time_ - std::max(last_lidar_gap_, witness_.imu_gap);
     const auto& ref = predicted_tilt_;
     const double dt = ref.timestamp_ - gravity_pose_.stamp;
-    if (!tilt_evidence_.allow || stable < .15 || dt < 0. || dt >= .6) return;
+    if (!tilt_evidence_.allow || dt < 0. || dt >= .6) return;
     const Vec3d home = -all_keyframes_.front()->GetState().grav_.vec_.normalized();
-    const Vec3d up = gravity_pose_.up;
+    Vec3d up = gravity_pose_.up;
     double trust = 1.;
-    if (stable < 160.) {
+    bool walls = false;
+    // During extended IMU outages the propagated gravity can follow the
+    // tilted submap. Use independent geometry only after a change of heading.
+    if (!recovery_.samples && dt <= .4 &&
+        p_imu_->TotalCoastSeconds() > .18 * (ref.timestamp_ - first_lidar_time_)) {
+        WallVertical fit;
+        for (int i = 0; i < effect_feat_num_; ++i) {
+            const auto& n = corr_norm_[i];
+            fit.Add(n[0], n[1], n[2], corr_pts_[i][3]);
+        }
+        double u, v;
+        if (fit.Estimate(u, v)) {
+            up = Vec3d(u, v, 1.).normalized();
+            walls = true;
+            trust = .8;
+        }
+    }
+    if (!walls && stable < .15) return;
+    if (!walls && stable < 160.) {
         if (!gravity_pose_.refreshed || dt > .35 || ref.ba_.norm() > .8) return;
         const Vec3d sensed = ref.rot_ * ref.ba_ - ref.grav_.vec_;
         if (!(sensed.norm() > 8. && sensed.norm() < 12.)) return;
