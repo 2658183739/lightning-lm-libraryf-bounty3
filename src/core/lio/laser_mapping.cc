@@ -1006,6 +1006,12 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 (best.pos-seed.pos_).norm() < 2.5 &&
                 (best.pos-previous.pos_).norm() > .25 * span &&
                 std::min(best.score-base,check-held) > .10*rays.size() && std::min(best.score,check) > .22*rays.size();
+            const bool regular = !sparse && (confirmed || std::abs(best.angle.z()) > .35 ||
+                                 translation || (uncertain && best.score > original.score));
+            if (!regular && restart.score > best.score) {
+                best = restart;
+                check = test(best, 1, .0625f);
+            }
             const double yaw_disagreement =
                 std::abs((rotation(best.angle) * previous.rot_ * seed.rot_.inverse()).log().z());
             // Only override a short-gap prior when the proposed turn is
@@ -1033,20 +1039,20 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                              << " yaw innovation " << yaw_disagreement << " imu hint " << yaw_hint
                              << " scan_end " << std::setprecision(15) << lidar_end_time_;
             }
-            const bool regular = !sparse && (confirmed || std::abs(best.angle.z()) > .35 ||
-                                 translation || (uncertain && best.score > original.score));
-            if (!regular && restart.score > best.score) {
-                best = restart;
-                check = test(best, 1, .0625f);
-            }
             bool verified = false;
             const bool slow_start = std::abs(v0) < .35 && chord.norm() < .4 * span && span < 2.;
+            // Reject an implausible change in velocity even when the return
+            // resembles another surface in both the local and historical map.
+            const Vec3d innovation = best.pos - seed.pos_;
             if (can_verify && !regular && !reversal && std::abs(best.angle.z()) < .25 &&
-                (best.pos-seed.pos_).norm() > (slow_start ? .55 : .95) &&
+                innovation.norm() > (slow_start ? .55 : .95) &&
+                innovation.norm() < 1.2 * span && std::abs(innovation.z()) < .45 * span + .15 &&
                 (best.pos-previous.pos_).norm() < 2.8 * span) {
                 const SE3 trial(rotation(best.angle) * previous.rot_, best.pos);
                 const auto fit = CompareHistory(seed, trial, lidar_end_time_, 0., trial);
-                verified = fit.enough && fit.gain > (slow_start ? .065 : .04) && fit.score > .25 &&
+                const bool strong_start = slow_start && fit.score > .44 && fit.live > .40 &&
+                                          std::min(best.score, check) > .27 * rays.size();
+                verified = fit.enough && fit.gain > (strong_start ? .015 : .04) && fit.score > .25 &&
                            std::min(best.score-base,check-held) > (slow_start ? .045 : .08)*rays.size() &&
                            std::min(best.score,check) > .20*rays.size();
                 LOG(INFO) << "GapFit " << std::setprecision(15) << lidar_end_time_ << " " << rays.size()
@@ -1064,7 +1070,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 // A large inertial innovation and a supported interior yaw
                 // solution make a single wide search ambiguous. Track the
                 // local solution first and validate the other on new scans.
-                if (severe_joint_gap && interior_heading && !confirmed) {
+                if (!verified && severe_joint_gap && interior_heading && !confirmed) {
                     alternate = seed;
                     dual = true;
                 } else {
@@ -2226,9 +2232,8 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
         const Vec3d sensed = ref.rot_ * ref.ba_ - ref.grav_.vec_;
         if (!(sensed.norm() > 8. && sensed.norm() < 12.)) return;
         const double disagreement = (sensed.normalized() - up).norm();
-        if (!(disagreement < .015)) return;
-        trust = std::clamp(stable / .8, 0., 1.) * (1. - disagreement / .015);
-        LOG(INFO) << "GTrust " << std::setprecision(16) << ref.timestamp_ << " " << stable << " " << trust;
+        if (!(disagreement < .035)) return;
+        trust = std::clamp(stable / .6, 0., 1.) * (1. - disagreement / .035);
     }
     Vec3d err = up.cross(home);
     const double conf = std::clamp((effect_feat_num_ / double(scan_down_body_->size()) - .25) / .35, 0., 1.);
