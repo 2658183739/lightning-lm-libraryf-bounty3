@@ -1045,14 +1045,20 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             // resembles another surface in both the local and historical map.
             const Vec3d innovation = best.pos - seed.pos_;
             if (can_verify && !regular && !reversal && std::abs(best.angle.z()) < .25 &&
-                innovation.norm() > (slow_start ? .55 : .95) &&
+                innovation.norm() > (slow_start ? .55 : (span <= 2. ? .65 : .95)) &&
                 innovation.norm() < 1.2 * span && std::abs(innovation.z()) < .45 * span + .15 &&
+                (best.pos-previous.pos_).norm() > .20 * span &&
                 (best.pos-previous.pos_).norm() < 2.8 * span) {
                 const SE3 trial(rotation(best.angle) * previous.rot_, best.pos);
                 const auto fit = CompareHistory(seed, trial, lidar_end_time_, 0., trial);
                 const bool strong_start = slow_start && fit.score > .44 && fit.live > .40 &&
                                           std::min(best.score, check) > .27 * rays.size();
-                verified = fit.enough && fit.gain > (strong_start ? .015 : .04) && fit.score > .25 &&
+                // A stationary scan or an already well supported prediction
+                // should not be replaced by a pose on a similar surface.
+                const bool supported = span >= 3. && std::min(base, held) > .18 * rays.size();
+                const double min_gain = supported ? .2 : strong_start ? .015 :
+                                         (!slow_start && innovation.norm() <= .95 ? .10 : .04);
+                verified = fit.enough && fit.gain > min_gain && fit.score > .25 &&
                            std::min(best.score-base,check-held) > (slow_start ? .045 : .08)*rays.size() &&
                            std::min(best.score,check) > .20*rays.size();
                 LOG(INFO) << "GapFit " << std::setprecision(15) << lidar_end_time_ << " " << rays.size()
