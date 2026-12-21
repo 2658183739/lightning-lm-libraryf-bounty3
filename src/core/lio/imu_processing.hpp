@@ -42,6 +42,7 @@ class ImuProcess {
 
     bool IsIMUInited() const { return imu_need_init_ == false; }
     void SetGapCoast(bool enabled) { gap_coast_ = enabled; }
+    bool GapCoastEnabled() const { return gap_coast_; }
     double TotalCoastSeconds() const { return coast_seconds_; }
     bool RecoveringLongCoast(double stamp) const { return stamp < long_coast_until_; }
     bool Coasted() const { return coasted_; }

@@ -172,6 +172,8 @@ class RuntimeTest(unittest.TestCase):
             env=options(mode,self.root)
             self.assertEqual(env["LF_EXPERIMENT_LATE_HISTORY"],"1")
             self.assertEqual("LF_EXPERIMENT_STARTUP_NDT" in env,mode=="localize")
+            self.assertEqual("LF_EXPERIMENT_LOCALIZATION_COAST" in env, mode == "localize")
+            self.assertEqual("LF_EXPERIMENT_GAP_COAST" in env, mode == "slam")
             self.assertEqual(env.get("MALLOC_MMAP_THRESHOLD_"), "2097152" if mode == "slam" else None)
             self.assertEqual(env["MALLOC_TRIM_THRESHOLD_"], "4194304" if mode == "slam" else "131072")
             if mode=="localize":

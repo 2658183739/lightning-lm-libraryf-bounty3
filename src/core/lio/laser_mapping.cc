@@ -154,7 +154,13 @@ bool LaserMapping::LoadParamsFromYAML(const std::string &yaml_file) {
             // A causal multi-stage gyro filter adds phase lag between sparse corrections.
             p_imu_->SetUseIMUFilter(false);
             p_imu_->SetClockDeskew(true);
-            p_imu_->SetGapCoast(options_.is_in_slam_mode_ && std::getenv("LF_EXPERIMENT_GAP_COAST"));
+            // Sparse localization must not integrate the last sample across a sensor outage.
+            // Keep legacy configurations and the full-rate front end unchanged.
+            const bool coast_mapping = options_.is_in_slam_mode_ && std::getenv("LF_EXPERIMENT_GAP_COAST");
+            const bool coast_localization = !options_.is_in_slam_mode_ && skip_lidar_num_ >= 2 &&
+                                            std::getenv("LF_EXPERIMENT_LOAD_BUDGET") &&
+                                            std::getenv("LF_EXPERIMENT_LOCALIZATION_COAST");
+            p_imu_->SetGapCoast(coast_mapping || coast_localization);
             // Sparse voxel cap retains more spatial constraints per correction.
             // Respect finer user settings and the independent local iVox resolution.
             if (filter_size_scan > .45f) filter_size_scan = .45f;
@@ -1700,12 +1706,10 @@ bool LaserMapping::SyncPackages() {
         LOG(ERROR) << "LiDAR synchronization queue overflow: check IMU input and timestamps";
     }
     // Allow two scans of reordering, then advance one real scan at a time.
-    // Do not wait for a full queue during a bounded IMU outage. Only sparse SLAM after IMU
-    // initialization supports predictions with an empty IMU group.
-    const bool pending_gap = lidar_buffer_.size() >= 3 && adaptive_input_ &&
-                          options_.is_in_slam_mode_ && skip_lidar_num_ >= 2 &&
-                          p_imu_->IsIMUInited() && !flg_first_scan_ &&
-                          std::getenv("LF_EXPERIMENT_GAP_COAST");
+    // Advance without an IMU group only if the initialized processor supports coasting.
+    // Use the same latched decision as Process(), even if the environment later changes.
+    const bool pending_gap = lidar_buffer_.size() >= 3 && adaptive_input_ && skip_lidar_num_ >= 2 &&
+                             p_imu_->IsIMUInited() && !flg_first_scan_ && p_imu_->GapCoastEnabled();
     if (lidar_buffer_.empty() || (!pending_gap && imu_buffer_.empty())) {
         return false;
     }
