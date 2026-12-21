@@ -1,0 +1,180 @@
+#pragma once
+
+#include <Eigen/Core>
+#include <Eigen/Geometry>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace lightning::place165 {
+
+using V = Eigen::Vector3f;
+using R = Eigen::Matrix3f;
+using Points = std::vector<V>;
+constexpr float bin = 6.28318530718f / 64.f;
+
+// Scan-centred polar slices. Collapse repeated returns (including dense
+// floors) to one bit per range/height/angle cell. No world position, yaw
+// hint, route information or map from another run is used in retrieval.
+struct Slices {
+    std::array<uint32_t, 64> bits{};
+    int size = 0;
+    void Add(const V &p) {
+        const float radius = p.head<2>().norm();
+        if (!(radius > 1.5f && radius < 21.f && p.z() > -3.f && p.z() < 6.f)) return;
+        const int ring = std::min(7, int((radius - 1.5f) * .5f));
+        const int band = int(p.z() > -.35f) + int(p.z() > .65f) + int(p.z() > 2.f);
+        const int sector = int(std::floor(std::atan2(p.y(), p.x()) / bin)) & 63;
+        const uint32_t mask = uint32_t(1) << (4 * ring + band);
+        size += !(bits[sector] & mask);
+        bits[sector] |= mask;
+    }
+    float Overlap(const Slices &target, int shift) const {
+        if (std::min(size, target.size) < 40) return 0;
+        int hits = 0;
+        for (int i = 0; i < 64; ++i)
+            hits += __builtin_popcount(bits[i] & target.bits[(i + shift) & 63]);
+        return 2.f * hits / (size + target.size);
+    }
+};
+
+struct Peak {
+    int id = -1;
+    float yaw = 0, rank = 0;
+    V offset = V::Zero();
+    float support = 0;
+    V tilt = V::Zero();
+    R Rotation() const {
+        return (Eigen::AngleAxisf(tilt.x(), V::UnitX()) * Eigen::AngleAxisf(tilt.y(), V::UnitY()) *
+                Eigen::AngleAxisf(yaw, V::UnitZ())).toRotationMatrix();
+    }
+};
+
+// A small, transient likelihood field. All coordinates are relative to
+// the retrieval centre. The border is wider than the splat, so no writes
+// can wrap across rows. Bounds also reject NaNs before integer conversion.
+class Field {
+    static constexpr int nx = 192, ny = 192, nz = 64;
+    static constexpr float scale = 5.f;
+    std::vector<uint8_t> grid_;
+    static int Index(const V &p) {
+        if (!(std::abs(p.x()) < 18.5f && std::abs(p.y()) < 18.5f && std::abs(p.z()) < 5.7f)) return -1;
+        return (int(nz / 2 + scale*p.z())*ny + int(ny / 2 + scale*p.y()))*nx + int(nx / 2 + scale*p.x());
+    }
+  public:
+    Field() : grid_(nx*ny*nz) {}
+    void Build(const Points &scan) {
+        std::fill(grid_.begin(), grid_.end(), 0);
+        for (const auto &p : scan) {
+            const auto i = Index(p);
+            if (i < 0) continue;
+            for (int z = -2; z <= 2; ++z)
+                for (int y = -2; y <= 2; ++y)
+                    for (int x = -2; x <= 2; ++x) {
+                        const int d = x*x + y*y + z*z;
+                        if (d > 5) continue;
+                        auto &v = grid_[i + (z*ny + y)*nx + x];
+                        v = std::max(v, uint8_t(12 - d*2 - (d != 0 ? 2 : 0)));
+                    }
+        }
+    }
+    float Score(const Points &rays, const Peak &peak) const {
+        const R rot = peak.Rotation();
+        int sum = 0;
+        for (const V &p : rays) {
+            int i = Index(rot*p + peak.offset);
+            if (i >= 0) sum += grid_[i];
+        }
+        return float(sum) / (12.f * rays.size());
+    }
+    void Align(const Points &rays, Peak &peak) const {
+        float score = Score(rays, peak);
+        auto try_pose = [&](Peak trial) {
+            const float s = Score(rays, trial);
+            if (s > score) { peak = trial; score = s; }
+        };
+        for (float step : {.4f, .2f, .1f, .05f}) {
+            for (int k = 0; k < 2; ++k) {
+                float before = score;
+                auto origin = peak;
+                for (int j : {-1, 1}) {
+                    auto alt = origin;
+                    alt.yaw += .125f * step * j;
+                    try_pose(alt);
+                    for (int axis : {0,1}) {
+                        alt = origin;
+                        alt.tilt[axis] += .10f * step * j;
+                        if (std::abs(alt.tilt[axis]) <= .12f) try_pose(alt);
+                    }
+                }
+                origin = peak;
+                for (int x = -1; x <= 1; ++x)
+                    for (int y = -1; y <= 1; ++y)
+                        for (int z = -1; z <= 1; ++z) {
+                            if (!(x || y || z)) continue;
+                            auto alt = origin;
+                            alt.offset += step * V(x,y,z);
+                            try_pose(alt);
+                        }
+                if (score == before) break;
+            }
+        }
+    }
+};
+
+// Fetch supplies levelled, body-centred samples. Only a bounded number of
+// existing clouds are touched. Keep alternate headings of the same view
+// so a rotationally symmetric corridor can veto its own best match.
+template<class Fetch>
+std::vector<Peak> Search(const Points &query, int count, Fetch fetch, const Peak *recent=nullptr) {
+    if (query.size() < 240 || count < 1) return {};
+    Points train, check, cloud;
+    Slices q;
+    const size_t count_query = std::min<size_t>(query.size(), 640);
+    for (size_t i = 0; i < count_query; ++i) {
+        const auto &p = query[i*query.size()/count_query];
+        if (!(p.squaredNorm() > 4.f && p.squaredNorm() < 324.f)) continue;
+        if (i%2) check.push_back(p);
+        else { train.push_back(p); q.Add(p); }
+    }
+    if (q.size < 40 || std::min(train.size(), check.size()) < 64) return {};
+    std::vector<Peak> peaks;
+    Peak newest;
+    const int skip = std::max(1, (count+111)/112);
+    for (int id = count-1; id >= 0; id -= id >= count-12 ? 1 : skip) {
+        cloud.clear();
+        fetch(id, 1024, cloud);
+        Slices target;
+        for (const auto &p : cloud) target.Add(p);
+        if (target.size < 40) continue;
+        std::array<float, 64> cost{};
+        for (int j=0; j<64; ++j) cost[j] = q.Overlap(target, j);
+        const int top = int(std::max_element(cost.begin(),cost.end())-cost.begin());
+        if (cost[top] < .16f) continue;
+        peaks.push_back({id, top * bin, cost[top]});
+        if (id == count-1) newest = peaks.back();
+        for (int j=-3; j<=3; ++j) cost[(top+j)&63] = 0;
+        const int alt = int(std::max_element(cost.begin(),cost.end())-cost.begin());
+        if (cost[alt] > .75f * peaks.back().rank) peaks.push_back({id, alt * bin, cost[alt]});
+    }
+    std::stable_sort(peaks.begin(), peaks.end(), [](const Peak &a, const Peak &b){return a.rank > b.rank;});
+    if (peaks.size() > 7) peaks.resize(7);
+    if (newest.id >= 0 && std::none_of(peaks.begin(), peaks.end(),
+        [&](const Peak &p){return p.id == newest.id;})) peaks.back() = newest;
+    if (recent) peaks.push_back(*recent);
+    if (peaks.empty()) return peaks;
+    Field field;
+    for (auto &peak : peaks) {
+        cloud.clear();
+        fetch(peak.id, 6144, cloud);
+        field.Build(cloud);
+        field.Align(train, peak);
+        peak.support = field.Score(check, peak);
+    }
+    std::stable_sort(peaks.begin(), peaks.end(), [](const Peak &a, const Peak &b){return a.support > b.support;});
+    return peaks;
+}
+
+}  // namespace lightning::place165

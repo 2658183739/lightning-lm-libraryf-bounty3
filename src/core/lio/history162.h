@@ -133,13 +133,13 @@ struct MapWitness {
 
     // Similar places, stale observations and replayed timestamps cannot vote.
     // Require two supported scans, one with a particularly clear winner.
-    bool ConfirmView(int view, double stamp, double fit, double rival) {
+    bool ConfirmView(int view, double stamp, double fit, double rival, double max_dt = .25) {
         if (!Active() || probation || view < 0 || !(fit > .42 && fit-rival > .10)) {
             candidate = -1;
             return false;
         }
         const double dt = stamp-candidate_time;
-        if (candidate == view && dt > 0. && dt <= .25 && std::max(fit, candidate_score) > .50) {
+        if (candidate == view && dt > 0. && dt <= max_dt && std::max(fit, candidate_score) > .50) {
             anchor = view;
             candidate = -1;
             Quarantine(stamp);

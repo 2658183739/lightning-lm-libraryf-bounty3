@@ -122,6 +122,38 @@ class IVox {
         return cap;
     }
 
+    // Scan-local, single-threaded scratch. Cache only the occupied cells,
+    // never the distance. A collision or a map mutation forces a fresh lookup.
+    class ScoreCache {
+       public:
+        explicit ScoreCache(IVox& grid) : grid_(grid), cells_(8192) {}
+        float Distance(const Eigen::Vector3f& query, float cap) {
+            static_assert(node_type == IVoxNodeType::XYZ && dim == 3);
+            const auto key = grid_.Pos2Grid(query);
+            auto& e = cells_[Hash(key) & (cells_.size() - 1)];
+            if (e.count < 0 || e.generation != grid_.generation_ || e.key != key) {
+                e.key = key;
+                e.generation = grid_.generation_;
+                e.count = 0;
+                for (const auto& delta : grid_.nearby_grids_) {
+                    const auto it = grid_.Find(key + delta);
+                    if (it != grid_.grids_cache_.end()) e.nodes[e.count++] = &it->second;
+                }
+            }
+            for (int j = 0; j < e.count; ++j) {
+                const auto& node = *e.nodes[j];
+                for (size_t i = 0; i < node.Size(); ++i) {
+                    const Eigen::Vector3f diff = node.GetPoint(i).getVector3fMap() - query;
+                    cap = std::min(cap, diff.squaredNorm());
+                }
+            }
+            return cap;
+        }
+       private:
+        IVox& grid_;
+        std::vector<Neighborhood> cells_;
+    };
+
     /// get nn in cloud
     bool GetClosestPoint(const PointVector& cloud, PointVector& closest_cloud);
 
