@@ -81,6 +81,7 @@ class Field {
         }
     }
     float Score(const Points &rays, const Peak &peak) const {
+        if (rays.empty()) return 0.f;
         const R rot = peak.Rotation();
         int sum = 0;
         for (const V &p : rays) {
@@ -95,6 +96,17 @@ class Field {
             const float s = Score(rays, trial);
             if (s > score) { peak = trial; score = s; }
         };
+        // Cross separate basins near a retrieved keyframe before climbing
+        // a local peak. Never centre this grid on the lost pose.
+        if (score < .35f && peak.offset.isZero()) {
+            const auto origin = peak;
+            for (int x=-4; x<=4; ++x)
+                for (int y=-4; y<=4; ++y) {
+                    auto trial = origin;
+                    trial.offset = .5f * V(x,y,0);
+                    try_pose(trial);
+                }
+        }
         for (float step : {.4f, .2f, .1f, .05f}) {
             for (int k = 0; k < 2; ++k) {
                 float before = score;

@@ -981,9 +981,14 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 best = linear;
             }
             bool confirmed = false;
+            const bool truncated = can_verify && span >= 1.2 && chord.norm() > .7*span &&
+                std::abs(best.angle.z()) > .18 && std::abs(best.angle.z()) < .35 &&
+                (best.pos-previous.pos_).norm() < .8*chord.norm() &&
+                std::min(base,held) < .125*rays.size() &&
+                std::min(best.score,test(best,1,.0625f)) < .23*rays.size();
             if (long_joint_gap && v0 > .15 && v0 < 2.8 &&
-                std::min(base,held) < .10 * rays.size() &&
-                std::min(best.score,test(best,1,.0625f)) < .18 * rays.size()) {
+                (truncated || (std::min(base,held) < .10 * rays.size() &&
+                std::min(best.score,test(best,1,.0625f)) < .18 * rays.size()))) {
                 Candidate peak = linear;
                 double high = -1.;
                 const Vec3d forward = previous.rot_ * Vec3d::UnitX();
@@ -2171,12 +2176,16 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
             return score;
         };
         int id = -1;
-        double fit = 0., rival = 0., evidence = 0.;
+        double fit = 0., rival = 0., evidence = 0., local = 0.;
+        auto combine = [](double view, double map) {
+            return view > .12 && map > .49 ? std::max(view, .7*map+.3*view) : view;
+        };
         SE3 pose;
         if (pending >= 0 && elapsed > 0. && elapsed <= .36) {
             id = pending;
             pose = witness_.correction * state.GetPose();
             fit = check(id, pose);
+            local = local_check(pose);
         } else {
             witness_.candidate = -1;
             if (witness_.candidate_time >= witness_.since && elapsed < .95) return false;
@@ -2216,32 +2225,82 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
                 }
             }
             auto peaks = place165::Search(rays, count, fetch, seed.id < 0 ? nullptr : &seed);
+            // Verify a likely place in the denser local map as well. Only
+            // use the training split for this search. Keep the original
+            // hypotheses in contention, including the runner-up location.
+            if (!peaks.empty() && peaks.front().support < .4f) {
+                auto high = std::max_element(peaks.begin(), peaks.end(),
+                    [](const auto &a,const auto &b){return a.rank < b.rank;});
+                auto probe = *high;
+                const Mat3f R = probe.Rotation();
+                const Vec3f base = view_at(probe.id)->GetLIOPose().translation().cast<float>();
+                place165::Points train;
+                for (int i=0; i<640 && i<int(rays.size()); i+=2) {
+                    const auto &q = rays[i*rays.size()/std::min<size_t>(640,rays.size())];
+                    if (q.squaredNorm()>4.f && q.squaredNorm()<324.f) train.push_back(R*q+base);
+                }
+                IVoxType::ScoreCache lookup(*ivox_);
+                double best = 0.;
+                auto test = [&](const Vec3f &p) {
+                    double sum=0.;
+                    for (const auto& q : train) sum+=std::max(0.f,1.f-lookup.Distance(q+p,.16f)/.16f);
+                    if (sum>best) { best=sum; probe.offset=p; }
+                };
+                for (int i=-5;i<=5;++i)
+                    for (int j=-5;j<=5;++j) test(.4f*Vec3f(i,j,0));
+                for (float step : {.2f,.1f,.05f}) {
+                    const auto centre = probe.offset;
+                    for (int i=-1;i<=1;++i)
+                        for (int j=-1;j<=1;++j)
+                            for (int k=-1;k<=1;++k) test(centre+step*Vec3f(i,j,k));
+                }
+                if ((probe.offset-high->offset).norm()>.05f) {
+                    place165::Points cloud, check_rays;
+                    fetch(probe.id, 6144, cloud);
+                    place165::Field field;
+                    field.Build(cloud);
+                    for (int i=1; i<640 && i<int(rays.size()); i+=2) {
+                        const auto &q = rays[i*rays.size()/std::min<size_t>(640,rays.size())];
+                        if (q.squaredNorm()>4.f && q.squaredNorm()<324.f) check_rays.push_back(q);
+                    }
+                    probe.support = field.Score(check_rays, probe);
+                    peaks.insert(std::upper_bound(peaks.begin(), peaks.end(), probe,
+                        [](const auto &a, const auto &b){return a.support > b.support;}),probe);
+                }
+            }
             auto world = [&](const place165::Peak &p) {
                 return SE3(Sophus::SO3d(Eigen::Quaterniond(p.Rotation().cast<double>()).normalized()) * state.rot_,
                            view_at(p.id)->GetLIOPose().translation() + p.offset.cast<double>());
             };
             if (!peaks.empty()) {
-                const auto &best = peaks.front();
-                id = best.id;
-                evidence = best.support;
-                pose = world(best);
-                fit = check(id, pose);
-                for (size_t k=1; k<peaks.size(); ++k) {
-                    const auto &other = peaks[k];
-                    if (other.support < best.support - .18f) break;
-                    const SE3 trial = world(other);
-                    const SE3 delta = pose.inverse() * trial;
-                    if (delta.translation().norm() < .55 && delta.so3().log().norm() < .10) continue;
-                    rival = std::max(rival, check(other.id,trial));
-                    if (other.support > best.support - .035f) rival = 1.;
+                std::vector<std::pair<SE3,double>> scores;
+                for (const auto &peak : peaks) {
+                    if (peak.support < .20 || peak.support < peaks.front().support - .18f) break;
+                    const SE3 trial = world(peak);
+                    const double v = check(peak.id, trial);
+                    const double m = v > .12 ? local_check(trial) : 0.;
+                    const double score = combine(v, m);
+                    scores.emplace_back(trial, score);
+                    if (score > combine(fit,local) && peak.support >= .22) {
+                        pose=trial; id=peak.id; evidence=peak.support; fit=v; local=m;
+                    }
                 }
-                const SE3 delta = state.GetPose().inverse() * pose;
-                if (evidence < .22 || (delta.translation().norm() < 2.6 && delta.so3().log().norm() < .2))
-                    id = -1;
+                if (id >= 0) {
+                    for (const auto &other : scores) {
+                        const SE3 delta = pose.inverse() * other.first;
+                        if (delta.translation().norm() >= .55 || delta.so3().log().norm() >= .10)
+                            rival = std::max(rival, other.second);
+                    }
+                    const SE3 delta = state.GetPose().inverse() * pose;
+                    if (delta.translation().norm() < 2.6 && delta.so3().log().norm() < .2) id = -1;
+                }
             }
         }
-        const double local = id>=0 ? local_check(pose) : 0.;
-        const double joint = fit > .12 && local > .49 ? std::max(fit, .7*local+.3*fit) : fit;
+        // A departing scan can see little of the original keyframe. It may
+        // confirm an existing hypothesis only with strong map agreement.
+        const bool departing = id >= 0 && pending == id && elapsed > 0. && elapsed <= .36 &&
+            witness_.candidate_score > .55 && local > .65 && fit > .055;
+        const double joint = departing ? std::max(fit,.7*local+.3*fit) : combine(fit,local);
         const bool accepted = witness_.ConfirmView(id,lidar_end_time_,joint,rival,.36);
         if (witness_.candidate >= 0) witness_.correction = pose * state.GetPose().inverse();
         LOG(INFO) << "GapPlace " << std::setprecision(16) << lidar_end_time_ << " " << id << " "
@@ -2472,6 +2531,9 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     const double transverse = .75 - .4 * walls;
     const Mat3d basis = (1. - transverse) * (Mat3d::Identity() - home * home.transpose()) +
                         transverse * axis * axis.transpose() * std::min(speed, 1.);
+    // Soften the tilt command near gravity noise without weakening the
+    // normal matrix or amplifying uncertain measurements after an outage.
+    if (!walls && stable >= 160.) err *= e / std::hypot(e,.003);
     const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
     const int n = effect_feat_num_;
     obs.h_x_.conservativeResize(n + 3, 12);
