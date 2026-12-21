@@ -291,6 +291,7 @@ class LaserMapping {
     NavState state_point_;  // ekf current state
     GravityOdometry gravity_pose_;
     MapWitness witness_;
+    int pending_view_origin_ = -1;
     TiltEvidence tilt_evidence_;
     ExportHealth export_health_;
     // Transient odometry only. No scan, keyframe pointer or graph ownership.

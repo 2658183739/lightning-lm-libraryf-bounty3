@@ -341,6 +341,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         coast_rate_time_ = -1.;
         coast_yaw_rate_ = 0.;
         witness_ = {};
+        pending_view_origin_ = -1;
         tilt_evidence_ = {};
         export_health_ = {};
         motion_.clear();
@@ -1479,6 +1480,8 @@ void LaserMapping::MakeKF() {
                                          walls_.active);
     kf->lidar_gap_seconds_ = lidar_gap_seconds_;
     kf->imu_coast_seconds_ = p_imu_->TotalCoastSeconds();
+    kf->view_origin_ = pending_view_origin_;
+    pending_view_origin_ = -1;
 
     if (last_kf_) {
         // LOG(INFO) << "last kf lio: " << last_kf_->GetLIOPose().translation().transpose()
@@ -2137,8 +2140,10 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
         UL lock(mtx_buffer_);
         while (!delayed_scans_.empty() && delayed_scans_.front().end <= lidar_end_time_)
             delayed_scans_.pop_front();
+        const int origin = witness_.anchor;
         if (witness_.Ready(lidar_end_time_, match_fraction, !witness_.wins && !corrected &&
                             effect_feat_num_>=100 && (witness_.probation ? independent && held>0. : independent || silence<.6))) {
+            if (origin>=0) pending_view_origin_=origin;
             LOG(INFO) << "History resume after " << held;
         }
     }

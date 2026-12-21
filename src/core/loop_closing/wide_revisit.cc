@@ -286,8 +286,78 @@ static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose)
         output.emplace_back(SO3::exp(angle[i])*(raw_pose ? frames[i]->GetLIOPose() : frames[i]->GetOptPose()).so3(), pos[i]+u[i]*residual);
     return true;
 }
+// A confirmed view reset breaks the odometry chain.  Never integrate the
+// jump or smear endpoint drift across it.  A repeated traversal can reuse
+// a previous deformation only from its verified anchor, and only while the
+// *whole* raw 6-DoF path matches that continuous section in order.  Apply
+// the correction field, not the reference poses: retain local differences.
+static bool Transport(const Frames &frames, size_t first, size_t end, size_t anchor,
+                      const std::vector<SE3> &saved, std::vector<SE3> &part) {
+    size_t stop=anchor+1;
+    while (stop<first && frames[stop]->view_origin_<0) ++stop;
+    if (stop-anchor<2 || end-first<2) return false;
+    size_t cursor=anchor;
+    double last=0.;
+    for (size_t i=first;i<end;++i) {
+        const SE3 here=frames[i]->GetLIOPose();
+        double best=1., along=0.;
+        size_t edge=cursor;
+        // Bounded forward search, with no skipping across crossings or
+        // floors. Interpolate between neighboring keyframes, including turns.
+        for (size_t j=cursor; j+1<stop && j<cursor+6; ++j) {
+            const SE3 r=frames[j]->GetLIOPose(), t=frames[j+1]->GetLIOPose();
+            const Vec3d dp=t.translation()-r.translation(), dx=here.translation()-r.translation();
+            const Vec3d dr=(r.so3().inverse()*t.so3()).log(), dw=(r.so3().inverse()*here.so3()).log();
+            const double u=std::clamp((dp.dot(dx)+dr.dot(dw))/std::max(1e-9,dp.squaredNorm()+dr.squaredNorm()),
+                                      j==cursor ? last : 0., 1.);
+            const double cost=(dx-u*dp).squaredNorm()/.36 + (dw-u*dr).squaredNorm()/.0225;
+            if (cost<best) {best=cost; edge=j; along=u;}
+        }
+        if (best>=1.) return false;
+        cursor=edge;
+        last=along;
+        const SE3 a=saved[edge]*frames[edge]->GetLIOPose().inverse();
+        const SE3 b=saved[edge+1]*frames[edge+1]->GetLIOPose().inverse();
+        const SO3 rot=a.so3()*SO3::exp(along*(a.so3().inverse()*b.so3()).log());
+        part.emplace_back(rot*here.so3(),(1.-along)*(a*here.translation())+along*(b*here.translation()));
+    }
+    return true;
+}
+
+static bool SegmentRevisits(const Frames &frames, std::vector<SE3> &output) {
+    output.reserve(frames.size());
+    for (size_t first=0, end; first<frames.size(); first=end) {
+        end=first+1;
+        while (end<frames.size() && frames[end]->view_origin_<0) ++end;
+        const int anchor=frames[first]->view_origin_;
+        std::vector<SE3> part;
+        const bool valid=anchor>=0 && size_t(anchor)<first;
+        const bool transported=valid && Transport(frames,first,end,anchor,output,part);
+        bool fitted=false;
+        if (!transported) {
+            part.clear(); // never keep a partial correspondence
+            const Frames block(frames.begin()+first,frames.begin()+end);
+            const double coast=block.back()->imu_coast_seconds_-block.front()->imu_coast_seconds_;
+            const double gaps=block.back()->lidar_gap_seconds_-block.front()->lidar_gap_seconds_;
+            const double dt=block.back()->GetState().timestamp_-block.front()->GetState().timestamp_;
+            fitted=coast>5. && dt>0. && gaps>=0. && gaps<.15*dt && TryWide(block,part,true);
+            if (!fitted) for (const auto &f:block) part.push_back(f->GetLIOPose());
+            if (valid) {
+                const SE3 correction=output[anchor]*frames[anchor]->GetLIOPose().inverse();
+                for (auto &pose:part) pose=correction*pose;
+            }
+        }
+        LOG(INFO)<<"Revisit segment "<<first<<" "<<end<<" anchor "<<anchor
+                 <<" transported "<<transported<<" independent_fit "<<fitted;
+        output.insert(output.end(),part.begin(),part.end());
+    }
+    return true;
+}
+
 bool WideRevisit(const Frames &frames,std::vector<SE3> &output) {
     if (frames.size()<40) return false;
+    if (std::any_of(frames.begin(),frames.end(),[](const auto &f){return f->view_origin_>=0;}))
+        return SegmentRevisits(frames,output);
     const double coast=frames.back()->imu_coast_seconds_-frames.front()->imu_coast_seconds_;
     const double elapsed=frames.back()->GetState().timestamp_-frames.front()->GetState().timestamp_;
     const double gaps=frames.back()->lidar_gap_seconds_-frames.front()->lidar_gap_seconds_;
