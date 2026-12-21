@@ -422,9 +422,12 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     // Use only rays inside the integration interval, hold out alternate
     // rays and require a margin over the actual IMU prediction on both.
     const bool recent_loss = lidar_end_time_ < sparse_returns_until_ || lidar_end_time_ < lidar_recovery_until_;
-    const bool blind_return = recent_loss && silence >= .15 && measures_.imu_.empty();
+    // A preceding joint gap resets the normal-cadence coast streak. A
+    // zero-rotation fallback supplies no directional evidence in this case.
+    const bool blind_return = recent_loss && silence >= .15 && measures_.imu_.empty() &&
+        (kf_.GetX().rot_ * previous.rot_.inverse()).log().norm() < 1.e-5;
     if (field && health == InputHealth::InertialGap && silence >= .06 && silence <= .25 &&
-        coast_streak_ >= 1 && (!recent_loss || blind_return) && scan_undistort_->size() >= 600 &&
+        ((coast_streak_ >= 1 && !recent_loss) || blind_return) && scan_undistort_->size() >= 600 &&
         measures_.imu_.size() < 5 && bridge_yaw == 0.) {
         const auto seed = kf_.GetX();
         const Mat3f R = (seed.rot_ * seed.offset_R_lidar_).matrix().cast<float>();
