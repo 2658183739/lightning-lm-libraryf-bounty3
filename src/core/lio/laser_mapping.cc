@@ -2234,7 +2234,7 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     const Vec3d home = -all_keyframes_.front()->GetState().grav_.vec_.normalized();
     Vec3d up = gravity_pose_.up;
     double trust = 1.;
-    bool walls = false;
+    double walls = 0.;
     // During extended IMU outages the propagated gravity can follow the
     // tilted submap. Use independent geometry only after a change of heading.
     if (!recovery_.samples && dt <= .4 &&
@@ -2245,9 +2245,9 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
             fit.Add(n[0], n[1], n[2], corr_pts_[i][3]);
         }
         double u, v;
-        if (home.z() > .98 && fit.Estimate(home.x()/home.z(), home.y()/home.z(), u, v)) {
+        if (home.z() > .98) walls = fit.Estimate(home.x()/home.z(), home.y()/home.z(), u, v);
+        if (walls > 0.) {
             up = Vec3d(u, v, 1.).normalized();
-            walls = true;
             trust = .8;
         }
     }
@@ -2269,10 +2269,10 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     const double speed = axis.norm();
     if (speed > .05) axis /= speed;
     else axis.setZero();
-    err *= walls ? std::min(.045, .0015 / e) : std::min(1., .0010 / e);
+    err *= walls > 0. ? walls * std::min(.10, .0015 / e) : std::min(1., .0010 / e);
     // A tilt about the transverse axis couples directly to vertical drift.
     // Scale with speed, with a weaker isotropic prior at rest.
-    const double transverse = walls ? .35 : .75;
+    const double transverse = .75 - .4 * walls;
     const Mat3d basis = (1. - transverse) * (Mat3d::Identity() - home * home.transpose()) +
                         transverse * axis * axis.transpose() * std::min(speed, 1.);
     const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
