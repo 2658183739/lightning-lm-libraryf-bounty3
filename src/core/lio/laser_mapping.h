@@ -144,6 +144,8 @@ class LaserMapping {
     };
     HistoryEvidence CompareHistory(const NavState &state, const SE3 &center, double cutoff,
                                    double radius, const SE3 &fallback);
+    double ViewSupport(const Keyframe::Ptr &view, const SE3 &relative) const;
+    bool ReacquireView(const NavState &previous);
     bool ReacquireTranslation(const NavState &previous, double span);
     bool CheckHistory(double silence, double match_fraction, bool &history_jump);
     void AddGravityResidual(NavState &s, ESKF::CustomObservationModel &obs);

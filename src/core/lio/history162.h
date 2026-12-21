@@ -127,6 +127,28 @@ struct MapWitness {
     double imu_gap = -1., since = -1., search_after = -1., last_safe = -1.;
     int wins = 0, good = 0, weak = 0;
     bool probation = false;
+    int candidate = -1, anchor = -1;
+    double candidate_time = -1., candidate_score = 0.;
+
+    // Similar places, stale observations and replayed timestamps cannot vote.
+    // Require two supported scans, one with a particularly clear winner.
+    bool ConfirmView(int view, double stamp, double fit, double rival) {
+        if (!Active() || probation || view < 0 || !(fit > .42 && fit-rival > .10)) {
+            candidate = -1;
+            return false;
+        }
+        const double dt = stamp-candidate_time;
+        if (candidate == view && dt > 0. && dt <= .25 && std::max(fit, candidate_score) > .50) {
+            anchor = view;
+            candidate = -1;
+            Quarantine(stamp);
+            return true;
+        }
+        candidate = view;
+        candidate_time = stamp;
+        candidate_score = fit;
+        return false;
+    }
     SE3 correction;
 
     // A displaced solution must survive two later scans against the frozen
@@ -156,6 +178,7 @@ struct MapWitness {
         weak = support < .43 ? std::min(3,weak+1) : 0;
         if (!Active() && (support < .30 || weak >= 2 ||
             (dt >= .6 && support < std::max(.76,prior-.14)))) {
+            candidate=anchor=-1;
             since=stamp;
             good=wins=0;
             search_after=stamp;
@@ -169,6 +192,7 @@ struct MapWitness {
     bool Ready(double stamp, double support, bool permitted) {
         good = permitted && support >= .53 ? good+1 : 0;
         if (good < 2) return false;
+        candidate=anchor=-1;
         probation=false;
         since=-1.;
         last_safe=stamp;
