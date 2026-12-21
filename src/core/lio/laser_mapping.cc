@@ -1233,8 +1233,20 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     const double match_fraction = double(effect_feat_num_) / std::max(1, int(cur_pts));
     bool history_jump = anchored;
     if (reseeded) witness_.Quarantine(lidar_end_time_);
+    // A stale local map can still provide a high inlier fraction after a
+    // joint interruption. A large change from the propagated state calls
+    // for an independent check before any new point is inserted.
+    const bool dislocated = field && !near_field_ && !dual && !witness_.Active() &&
+        all_keyframes_.size() >= 4 && p_imu_->Coasted() &&
+        silence >= .35 && silence < 1. &&
+        ((state_point_.pos_-predicted_tilt_.pos_).norm() > .12 ||
+         (state_point_.rot_.inverse()*predicted_tilt_.rot_).log().norm() > .04);
+    if (dislocated) {
+        LOG(INFO) << "Gap innovation " << std::setprecision(16) << lidar_end_time_
+                  << " coverage " << match_fraction;
+    }
     const bool protect = field && !near_field_ && all_keyframes_.size() >= 4 &&
-        witness_.Begin(lidar_end_time_, silence, match_fraction, coverage) &&
+        witness_.Begin(lidar_end_time_, silence, match_fraction, coverage, dislocated) &&
         CheckHistory(silence, match_fraction, history_jump);
     if (field) {
         if (history_jump) tilt_evidence_ = {};
@@ -2091,7 +2103,8 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
         }
     }
     const double held = lidar_end_time_ - witness_.since;
-    if (independent && !witness_.probation && !witness_.wins && !corrected && held == 0.) {
+    if (independent && !witness_.probation && !witness_.wins && !corrected && held == 0. &&
+        lidar_end_time_ >= witness_.release_after) {
         witness_.since=-1.;
         witness_.weak=0;
         LOG(INFO) << "History verified live";

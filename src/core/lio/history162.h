@@ -128,6 +128,7 @@ struct MapWitness {
     int wins = 0, good = 0, weak = 0;
     bool probation = false;
     int candidate = -1, anchor = -1;
+    double release_after = -1., last_check = -1.;
     double candidate_time = -1., candidate_score = 0.;
 
     // Similar places, stale observations and replayed timestamps cannot vote.
@@ -156,6 +157,7 @@ struct MapWitness {
     void Quarantine(double stamp) {
         if (!Active()) since = stamp;
         probation = true;
+        last_check = stamp;
         search_after = stamp + .8;
         good = wins = 0;
     }
@@ -174,12 +176,16 @@ struct MapWitness {
         return true;
     }
     bool Active() const {return since >= 0.;}
-    bool Begin(double stamp, double dt, double support, double prior) {
+    bool Begin(double stamp, double dt, double support, double prior, bool dislocated = false) {
         weak = support < .43 ? std::min(3,weak+1) : 0;
-        if (!Active() && (support < .30 || weak >= 2 ||
+        if (!Active() && (dislocated || support < .30 || weak >= 2 ||
             (dt >= .6 && support < std::max(.76,prior-.14)))) {
             candidate=anchor=-1;
             since=stamp;
+            // Let the IMU refill after coasting. A transient strong local
+            // match must not immediately dismiss a possible place change.
+            release_after=dislocated ? stamp+.24 : stamp;
+            last_check=-1.;
             good=wins=0;
             search_after=stamp;
         }
@@ -190,7 +196,10 @@ struct MapWitness {
         return Active();
     }
     bool Ready(double stamp, double support, bool permitted) {
-        good = permitted && support >= .53 ? good+1 : 0;
+        if (!(stamp > last_check)) return false;
+        last_check = stamp;
+        const bool pending = candidate >= 0 && stamp-candidate_time <= .25;
+        good = permitted && !pending && stamp>=release_after && support >= .53 ? good+1 : 0;
         if (good < 2) return false;
         candidate=anchor=-1;
         probation=false;
