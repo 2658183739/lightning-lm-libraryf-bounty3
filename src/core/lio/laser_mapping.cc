@@ -750,6 +750,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         span >= .28 && span <= .65 && measures_.imu_.size() < 80. * span &&
         std::abs((kf_.GetX().rot_ * previous.rot_.inverse()).log().z()) > .10);
     bool interior_heading = false;
+    double boundary_yaw = 0.;
     if ((!timed_turn || sparse_turn) && (sparse_turn || inertial_outage || (health == InputHealth::JointGap && span <= 5.)) && options_.is_in_slam_mode_ &&
         adaptive_input_ && skip_lidar_num_ >= 2 && cur_pts >= 300) {
         auto seed = kf_.GetX();
@@ -816,6 +817,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 seed.rot_ = Sophus::SO3d::exp(Vec3d(0.,0.,yaw)) * seed.rot_;
                 kf_.ChangeX(seed);
                 interior_heading = std::abs(yaw) < radius * .035;
+                if (!interior_heading) boundary_yaw = yaw;
                 LOG(INFO) << "Recovered heading " << yaw << " score " << base << " -> " << best;
             }
         }
@@ -844,6 +846,21 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         if (std::isfinite(signed_sum) && std::abs(signed_sum) > .7 * abs_sum) {
             yaw_hint = span * signed_sum / measures_.imu_.size();
         }
+    }
+    // A maximum at the local search boundary has no opposing flank. When
+    // even the *direction* contradicts the coherent surviving rates, undo
+    // that unverified update before it can bias the wider search or the KF.
+    // The rates can be sparse in time. Use them to request a second search,
+    // never as a direct yaw measurement.
+    const bool boundary_conflict = short_outage && measures_.imu_.size() >= 12 &&
+        std::abs(yaw_hint) > .18 && boundary_yaw * yaw_hint < 0. &&
+        (kf_.GetX().rot_ * previous.rot_.inverse()).log().z() * yaw_hint < 0.;
+    if (boundary_conflict) {
+        auto restored = kf_.GetX();
+        restored.rot_ = Sophus::SO3d::exp(Vec3d(0., 0., -boundary_yaw)) * restored.rot_;
+        kf_.ChangeX(restored);
+        LOG(INFO) << "GapHeadingConflict " << std::setprecision(16) << lidar_end_time_
+                  << " " << boundary_yaw << " " << yaw_hint << " " << measures_.imu_.size();
     }
     if ((long_joint_gap || short_outage) && cur_pts >= 600) {
         auto seed = kf_.GetX();
@@ -933,7 +950,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             const auto original = best;
             const bool turn = std::abs(best.angle.z()) > .25;
             const bool weak_seed = base < .14 * rays.size() && best.score > base + 10.;
-            const bool gyro_turn = short_outage && std::abs(yaw_hint) > .35 && base < .16 * rays.size();
+            const bool gyro_turn = short_outage && (std::abs(yaw_hint) > .35 || boundary_conflict) &&
+                                   base < .16 * rays.size();
             const bool uncertain = gyro_turn || (turn && weak_seed && !(severe_joint_gap && interior_heading));
             if (uncertain) {
                 // A stopped or backwards seed cannot explain a bend at walking speed.
