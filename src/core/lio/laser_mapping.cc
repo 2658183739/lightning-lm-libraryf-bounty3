@@ -828,6 +828,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         (health == InputHealth::JointGap || health == InputHealth::InertialGap);
     bool dual = false;
     bool chord_reseeded = false;
+    bool braking = false;
     NavState alternate;
     double yaw_hint = 0.;
     if ((long_joint_gap || short_outage) && measures_.imu_.size() >= 6) {
@@ -1098,6 +1099,15 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                            (!coupled || fit.live > .20 || fit.score > .40) &&
                            std::min(best.score-base,check-held) > (slow_start ? .045 : .08)*rays.size() &&
                            std::min(best.score,check) > .20*rays.size();
+                // A long coast can overrun a decelerating platform. Require
+                // two independent ray sets, history gain and a forward chord.
+                const Vec3d travel=best.pos-previous.pos_, prior=seed.pos_-previous.pos_;
+                const double fraction=travel.dot(prior)/std::max(1.e-6,prior.squaredNorm());
+                braking = !verified && span>=2. && prior.norm()>1.4*span && fraction>.45 && fraction<.84 &&
+                    (travel-fraction*prior).norm()<.20*span && std::abs(best.angle.z())<.15 &&
+                    std::max(base,held)<.10*rays.size() && std::min(best.score,check)>.17*rays.size() &&
+                    std::min(best.score-base,check-held)>.095*rays.size() &&
+                    fit.enough && fit.gain>.03 && fit.score>.14 && fit.score>2.*fit.live;
                 LOG(INFO) << "GapFit " << std::setprecision(15) << lidar_end_time_ << " " << rays.size()
                           << " " << base << " " << held << " " << best.score << " " << check
                           << " delta " << (best.pos-seed.pos_).transpose() << " history " << fit.live
@@ -1141,7 +1151,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                     break;
                 }
             }
-            if (!ambiguous_turn && !reversal && verified_short && (verified || regular) && best.score > base + 10 && check > held + 8 &&
+            if (!ambiguous_turn && !reversal && verified_short && (verified || regular || braking) && best.score > base + 10 && check > held + 8 &&
                 std::min(best.score, check) > .08 * rays.size()) {
                 seed.pos_ = best.pos;
                 seed.rot_ = rotation(best.angle) * previous.rot_;
@@ -1151,7 +1161,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 // A large inertial innovation and a supported interior yaw
                 // solution make a single wide search ambiguous. Track the
                 // local solution first and validate the other on new scans.
-                if (!verified && severe_joint_gap && interior_heading && !confirmed) {
+                if (!verified && !braking && severe_joint_gap && interior_heading && !confirmed) {
                     alternate = seed;
                     dual = true;
                 } else {
@@ -1303,7 +1313,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         const Vec3d tilt=(Sophus::SO3d(Eigen::Quaterniond(best.pose.r.cast<double>()).normalized())*
                           seed.rot_.inverse()).log();
         const Vec3f step=best.pose.t;
-        const bool coupled=std::max(live.train,live.held)<.115f &&
+        const bool coupled=std::max(live.train,live.held)<.10f &&
             (std::abs(delta.z())>.27 || tilt.norm()>.055 || (step-chord).norm()<.5*span);
         const bool along=delta.dot(axis)>.5f && step.dot(axis)>span && std::abs(tilt.z())<.07 &&
             std::min(best.train,best.held)>.21f;
@@ -1311,7 +1321,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         const float old=grid.Score(query,prior,1,true);
         const bool overshoot=prior.t.norm()>3.*span && step.norm()<2.45*span && best.held>.13f &&
             std::abs(tilt.z())<.07 && (step-chord).norm()<span;
-        const bool pass=(coupled || along || overshoot) && used>=3 && planes>=80 && query.size()>=300 &&
+        const bool pass=(coupled || along || overshoot) && std::abs(delta.z()) < .5*span && used>=3 && planes>=80 && query.size()>=300 &&
             seen>.04f && seen>old && std::min(best.train,best.held)>.12f &&
             std::min(best.train-live.train,best.held-live.held)>(overshoot?.045f:.075f) &&
             tilt.norm()<.19 && delta.norm()>.38f && delta.norm()<(overshoot?2.:1.15)*span &&
