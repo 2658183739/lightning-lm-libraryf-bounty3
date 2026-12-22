@@ -122,36 +122,68 @@ class IVox {
         return cap;
     }
 
-    // Scan-local, single-threaded scratch. Cache only the occupied cells,
-    // never the distance. A collision or a map mutation forces a fresh lookup.
+    // Scan-local, single-threaded scratch. Pack returns from the exact same
+    // stencil in traversal order. Neighbouring trials can then score each
+    // ray without chasing up to 27 pointers. Never cache a distance.
     class ScoreCache {
        public:
-        explicit ScoreCache(IVox& grid) : grid_(grid), cells_(8192) {}
+        explicit ScoreCache(IVox& grid) : grid_(grid), cells_(32768), generation_(grid.generation_) {
+            points_.reserve(limit);
+        }
         float Distance(const Eigen::Vector3f& query, float cap) {
             static_assert(node_type == IVoxNodeType::XYZ && dim == 3);
+            if (grid_.generation_ != generation_) {
+                generation_ = grid_.generation_;
+                points_.clear();
+                ++epoch_;
+            }
             const auto key = grid_.Pos2Grid(query);
             auto& e = cells_[Hash(key) & (cells_.size() - 1)];
-            if (e.count < 0 || e.generation != grid_.generation_ || e.key != key) {
-                e.key = key;
-                e.generation = grid_.generation_;
-                e.count = 0;
+            if (e.epoch != epoch_ || e.key != key) {
+                Neighborhood nb;
+                nb.count = 0;
+                size_t count = 0;
                 for (const auto& delta : grid_.nearby_grids_) {
                     const auto it = grid_.Find(key + delta);
-                    if (it != grid_.grids_cache_.end()) e.nodes[e.count++] = &it->second;
+                    if (it == grid_.grids_cache_.end()) continue;
+                    nb.nodes[nb.count++] = &it->second;
+                    count += it->second.Size();
                 }
-            }
-            for (int j = 0; j < e.count; ++j) {
-                const auto& node = *e.nodes[j];
-                for (size_t i = 0; i < node.Size(); ++i) {
-                    const Eigen::Vector3f diff = node.GetPoint(i).getVector3fMap() - query;
-                    cap = std::min(cap, diff.squaredNorm());
+                if (count > limit) {
+                    for (int j = 0; j < nb.count; ++j)
+                        for (size_t i = 0; i < nb.nodes[j]->Size(); ++i)
+                            cap = std::min(cap,(nb.nodes[j]->GetPoint(i).getVector3fMap()-query).squaredNorm());
+                    return cap;
                 }
+                if (points_.size()+count > limit) {
+                    points_.clear();
+                    ++epoch_;
+                }
+                e.key = key;
+                e.epoch = epoch_;
+                e.first = points_.size();
+                for (int j = 0; j < nb.count; ++j) {
+                    const auto& node = *nb.nodes[j];
+                    for (size_t i = 0; i < node.Size(); ++i)
+                        points_.emplace_back(node.GetPoint(i).getVector3fMap());
+                }
+                e.end = points_.size();
             }
+            for (unsigned j = e.first; j < e.end; ++j)
+                cap = std::min(cap,(points_[j]-query).squaredNorm());
             return cap;
         }
        private:
+        static constexpr size_t limit = 131072;
+        struct Entry {
+            uint64_t epoch = 0;
+            KeyType key;
+            unsigned first, end;
+        };
         IVox& grid_;
-        std::vector<Neighborhood> cells_;
+        std::vector<Entry> cells_;
+        std::vector<Eigen::Vector3f> points_;
+        uint64_t generation_, epoch_ = 1;
     };
 
     void RecentSamples(const Eigen::Vector3f& origin, std::vector<Eigen::Vector3f>& out) const {

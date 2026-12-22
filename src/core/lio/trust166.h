@@ -85,7 +85,7 @@ class Surface {
         }
         return planes;
     }
-    float Score(const Points &rays, const Pose &p, size_t split) const {
+    float Score(const Points &rays, const Pose &p, size_t split, bool shared_only=false) const {
         float sum=0;
         for (size_t i=split;i<rays.size();i+=2) {
             const V x = p.r*rays[i]+p.t;
@@ -94,6 +94,7 @@ class Surface {
             const V e = x-a->c;
             const float d = a->normal.dot(e);
             const float w = (a->sources & (a->sources-1)) ? 1.f : .5f;
+            if (shared_only && w<1.f) continue;
             sum += w*std::max(0.f,1.f-6.f*std::abs(d)-1.6f*e.squaredNorm());
         }
         return sum / std::max<size_t>(1,(rays.size()+1-split)/2);

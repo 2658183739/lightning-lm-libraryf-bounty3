@@ -1249,7 +1249,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         cur_pts >= 600 && all_keyframes_.size() >= 4 && !witness_.Active() && ReacquireTranslation(previous, span));
     const bool anchored = field && !near_field_ && !dual && !reseeded && cur_pts >= 300 &&
         all_keyframes_.size() >= 4 && ReacquireView(previous);
-    if (long_joint_gap && !near_field_ && cur_pts>=600 &&
+    if ((long_joint_gap || (short_outage && (kf_.GetX().pos_-previous.pos_).norm()>2.5*span)) && !near_field_ && cur_pts>=600 &&
         !reseeded && !anchored && all_keyframes_.size()>=4) {
         const auto tic = std::chrono::steady_clock::now();
         auto seed = kf_.GetX();
@@ -1259,6 +1259,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             const auto &view=*it;
             const auto &past=view->GetState();
             if (past.timestamp_>previous.timestamp_+.001) continue;
+            if (witness_.Active() && past.timestamp_>=witness_.since) continue;
             auto cloud=view->GetCloud();
             if (!cloud || cloud->empty()) continue;
             const SE3 base=view->GetLIOPose()*SE3(past.offset_R_lidar_,past.offset_t_lidar_);
@@ -1290,7 +1291,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         trust166::Fit live{prior,grid.Score(query,prior,0),grid.Score(query,prior,1)},best=live;
         auto test_pose=[&](const trust166::Pose &p) {
             auto fit=grid.Refine(query,p);
-            if (fit.pose.t.dot(chord)<.56f*chord.squaredNorm() || fit.pose.t.norm()>2.6*span) return;
+            if (fit.pose.t.dot(chord)<(span>=2. ? .36f : .56f)*chord.squaredNorm() || fit.pose.t.norm()>2.6*span) return;
             if (fit.train>best.train) best=fit;
         };
         test_pose(prior);
@@ -1306,10 +1307,15 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             (std::abs(delta.z())>.27 || tilt.norm()>.055 || (step-chord).norm()<.5*span);
         const bool along=delta.dot(axis)>.5f && step.dot(axis)>span && std::abs(tilt.z())<.07 &&
             std::min(best.train,best.held)>.21f;
-        const bool pass=(coupled || along) && used>=3 && planes>=80 && query.size()>=300 &&
-            std::min(best.train,best.held)>.12f && std::min(best.train-live.train,best.held-live.held)>.075f &&
-            tilt.norm()<.19 && delta.norm()>.38f && delta.norm()<1.15*span &&
-            step.norm()<2.6*span && step.dot(axis)>.20*span && (step-chord).norm()<.85*span;
+        const float seen=grid.Score(query,best.pose,1,true);
+        const float old=grid.Score(query,prior,1,true);
+        const bool overshoot=prior.t.norm()>3.*span && step.norm()<2.45*span && best.held>.13f &&
+            std::abs(tilt.z())<.07 && (step-chord).norm()<span;
+        const bool pass=(coupled || along || overshoot) && used>=3 && planes>=80 && query.size()>=300 &&
+            seen>.04f && seen>old && std::min(best.train,best.held)>.12f &&
+            std::min(best.train-live.train,best.held-live.held)>(overshoot?.045f:.075f) &&
+            tilt.norm()<.19 && delta.norm()>.38f && delta.norm()<(overshoot?2.:1.15)*span &&
+            step.norm()<2.6*span && step.dot(axis)>.20*span && (step-chord).norm()<(overshoot?1.:.85)*span;
         if (pass) {
             dual=false;
             recovery_={};
@@ -1322,7 +1328,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             <<used<<" "<<planes<<" "<<query.size()<<" "<<live.train<<" "<<live.held<<" "<<best.train<<" "
             <<best.held<<" "<<delta.transpose()<<" "<<tilt.transpose()<<" "<<prior.t.transpose()<<" "
             <<chord.transpose()<<" "<<best.pose.t.transpose()<<" "<<dual<<" "<<witness_.Active()<<" "
-            <<reseeded<<" "<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tic).count()<<" "<<pass;
+            <<reseeded<<" "<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tic).count()<<" "<<pass<<" "<<seen<<" "<<old;
     }
     scan_down_world_->resize(cur_pts);
     nearest_points_.resize(cur_pts);
@@ -2676,7 +2682,7 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
                         transverse * axis * axis.transpose() * std::min(speed, 1.);
     // Soften the tilt command near gravity noise without weakening the
     // normal matrix or amplifying uncertain measurements after an outage.
-    if (!walls && stable >= 160.) err *= e / std::hypot(e,.0015);
+    if (!walls && stable >= 160.) err *= e / std::hypot(e,.003);
     const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
     const int n = effect_feat_num_;
     obs.h_x_.conservativeResize(n + 3, 12);
