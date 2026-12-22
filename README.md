@@ -1,5 +1,13 @@
 # Lightning-LM · LibraryF 赛道三
 
+## v1.66.0-exp8 · 独立历史子图实验分支
+
+**仅供离线复核。** 固定丢包样本的短时恢复有改善，但改变丢包时刻后，急转弯出现最大 89.31 m 的轨迹偏差。请保留主分支作为原提交版本，实机评估前先复核该反例。
+
+[对照结果、失败样本和复核脚本](submission/libraryf/v166/README.md) · [本轮算法代码](src/core/lio/trust166.h)
+
+以下为此前提交的说明，原版数据不代表本实验分支的成绩。
+
 ## v1.60.0-rc1 · M20 实机协测申请
 
 [复现步骤与数据校验](submission/libraryf/v160/README.md) · [完整复测报告](submission/libraryf/v160/REPORT.md) · [赛道三要求](https://developer.deeprobotics.cn/community/t/3-15-000-libraryf/338)
