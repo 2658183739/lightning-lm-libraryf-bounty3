@@ -1349,9 +1349,11 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             const float repeated=seen-grid.Score(query,settled,1,true);
             // A large simultaneous tilt and height innovation calls for a
             // matched velocity prior even when IEKF arrived at a similar pose.
-            const bool vertical=tilt.head<2>().norm()>.055 && std::abs(delta.z())>.30;
+            const bool vertical=!witness_.Active() && tilt.head<2>().norm()>.055 &&
+                std::abs(delta.z())>.30;
             pass=(distance>.32 && gain>.025f && repeated>.020f) ||
-                 (vertical && gain>-.01f && repeated>-.01f);
+                 (vertical && gain>-.01f && repeated>-.01f) ||
+                 (along && distance>.24 && gain>.012f && repeated>.008f);
             LOG(INFO)<<"TrustCheck "<<std::setprecision(16)<<lidar_end_time_<<" "<<std::setprecision(4)
                      <<distance<<" "<<gain<<" "<<repeated<<" "<<pass;
         }
