@@ -1314,7 +1314,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                           seed.rot_.inverse()).log();
         const Vec3f step=best.pose.t;
         const bool coupled=std::max(live.train,live.held)<.10f &&
-            (std::abs(delta.z())>.27 || tilt.norm()>.055);
+            (std::abs(delta.z())>.27 || tilt.norm()>.055 ||
+             (delta.norm()>.75 && std::min(best.train,best.held)>.25f));
         const bool along=std::max(live.train,live.held)<.22f && delta.dot(axis)>.5f && step.dot(axis)>span && std::abs(tilt.z())<.07 &&
             std::min(best.train,best.held)>.21f;
         const float seen=grid.Score(query,best.pose,1,true);
@@ -1346,7 +1347,11 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             const double distance=(best.pose.t-settled.t).norm();
             const float gain=best.held-grid.Score(query,settled,1);
             const float repeated=seen-grid.Score(query,settled,1,true);
-            pass=distance>.30 && gain>.035f && repeated>.025f;
+            // A large simultaneous tilt and height innovation calls for a
+            // matched velocity prior even when IEKF arrived at a similar pose.
+            const bool vertical=tilt.head<2>().norm()>.055 && std::abs(delta.z())>.30;
+            pass=(distance>.32 && gain>.025f && repeated>.020f) ||
+                 (vertical && gain>-.01f && repeated>-.01f);
             LOG(INFO)<<"TrustCheck "<<std::setprecision(16)<<lidar_end_time_<<" "<<std::setprecision(4)
                      <<distance<<" "<<gain<<" "<<repeated<<" "<<pass;
         }
@@ -2716,7 +2721,11 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
                         transverse * axis * axis.transpose() * std::min(speed, 1.);
     // Soften the tilt command near gravity noise without weakening the
     // normal matrix or amplifying uncertain measurements after an outage.
-    if (!walls && stable >= 160.) err *= e / std::hypot(e,.003);
+    if (!walls && stable >= 160.) {
+        err *= e / std::hypot(e,.003);
+        // Only amplify a fresh accepted observation under sustained continuity.
+        if (gravity_pose_.refreshed) err *= 1.25;
+    }
     const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
     const int n = effect_feat_num_;
     obs.h_x_.conservativeResize(n + 3, 12);
