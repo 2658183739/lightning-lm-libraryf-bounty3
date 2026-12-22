@@ -1327,6 +1327,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             std::min(best.train-live.train,best.held-live.held)>(overshoot?.045f:.075f) &&
             tilt.norm()<.19 && delta.norm()>.38f && delta.norm()<(overshoot?2.:1.15)*span &&
             step.norm()<2.6*span && step.dot(axis)>.20*span && (step-chord).norm()<(overshoot?1.:.85)*span;
+        double velocity_gain=1.;
         // Compare with the converged fast path. A poor propagation
         // can already be repaired by the IEKF.
         if (pass) {
@@ -1349,11 +1350,18 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             const float repeated=seen-grid.Score(query,settled,1,true);
             // A large simultaneous tilt and height innovation calls for a
             // matched velocity prior even when IEKF arrived at a similar pose.
-            const bool vertical=!witness_.Active() && tilt.head<2>().norm()>.055 &&
+            const bool vertical=!witness_.Active() && span>=1.25 && delta.norm()>.5 &&
+                tilt.head<2>().norm()>.055 &&
                 std::abs(delta.z())>.30;
             pass=(distance>.32 && gain>.025f && repeated>.020f) ||
                  (vertical && gain>-.01f && repeated>-.01f) ||
                  (along && distance>.24 && gain>.012f && repeated>.008f);
+            // Ignore sub-voxel changes during quarantine. Weak support
+            // along the travel direction is ambiguous at cruising speed.
+            if (witness_.Active() && distance<.5 && !overshoot) pass=false;
+            if (!witness_.Active() && !vertical && repeated<.020f && chord.norm()>=span) pass=false;
+            // An uncertain chord measures average, not terminal velocity.
+            if (witness_.Active() && along && repeated<.012f) velocity_gain=.5;
             LOG(INFO)<<"TrustCheck "<<std::setprecision(16)<<lidar_end_time_<<" "<<std::setprecision(4)
                      <<distance<<" "<<gain<<" "<<repeated<<" "<<pass;
         }
@@ -1362,7 +1370,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             recovery_={};
             seed.pos_=previous.pos_+step.cast<double>();
             seed.rot_=Sophus::SO3d(Eigen::Quaterniond(best.pose.r.cast<double>()).normalized());
-            seed.vel_=step.cast<double>()/span;
+            if (velocity_gain==1.) seed.vel_=step.cast<double>()/span;
+            else seed.vel_+=velocity_gain*(step.cast<double>()/span-seed.vel_);
             kf_.ChangeX(seed);
         }
         LOG(INFO)<<"TrustFit "<<std::setprecision(16)<<lidar_end_time_<<" "<<std::setprecision(4)<<span<<" "
