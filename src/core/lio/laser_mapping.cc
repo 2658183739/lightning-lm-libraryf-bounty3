@@ -1314,18 +1314,42 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                           seed.rot_.inverse()).log();
         const Vec3f step=best.pose.t;
         const bool coupled=std::max(live.train,live.held)<.10f &&
-            (std::abs(delta.z())>.27 || tilt.norm()>.055 || (step-chord).norm()<.5*span);
-        const bool along=delta.dot(axis)>.5f && step.dot(axis)>span && std::abs(tilt.z())<.07 &&
+            (std::abs(delta.z())>.27 || tilt.norm()>.055);
+        const bool along=std::max(live.train,live.held)<.22f && delta.dot(axis)>.5f && step.dot(axis)>span && std::abs(tilt.z())<.07 &&
             std::min(best.train,best.held)>.21f;
         const float seen=grid.Score(query,best.pose,1,true);
         const float old=grid.Score(query,prior,1,true);
         const bool overshoot=prior.t.norm()>3.*span && step.norm()<2.45*span && best.held>.13f &&
             std::abs(tilt.z())<.07 && (step-chord).norm()<span;
-        const bool pass=(coupled || along || overshoot) && std::abs(delta.z()) < .5*span && used>=3 && planes>=80 && query.size()>=300 &&
+        bool pass=(coupled || along || overshoot) && std::abs(delta.z()) < .5*span && used>=3 && planes>=80 && query.size()>=300 &&
             seen>.04f && seen>old && std::min(best.train,best.held)>.12f &&
             std::min(best.train-live.train,best.held-live.held)>(overshoot?.045f:.075f) &&
             tilt.norm()<.19 && delta.norm()>.38f && delta.norm()<(overshoot?2.:1.15)*span &&
             step.norm()<2.6*span && step.dot(axis)>.20*span && (step-chord).norm()<(overshoot?1.:.85)*span;
+        // Compare with the converged fast path. A poor propagation
+        // can already be repaired by the IEKF.
+        if (pass) {
+            scan_down_world_->resize(cur_pts);
+            nearest_points_.resize(cur_pts);
+            residuals_.resize(cur_pts, 0);
+            point_selected_surf_.resize(cur_pts, 1);
+            plane_coef_.resize(cur_pts, Vec4f::Zero());
+            neighborhoods_.resize(cur_pts);
+            plane_valid_.assign(cur_pts, 0);
+            predicted_tilt_=seed;
+            auto probe=kf_;
+            probe.Update(ESKF::ObsType::LIDAR,1e-3);
+            neighborhoods_.clear();
+            auto local=probe.GetX();
+            if (!dual && effect_feat_num_ < .12*cur_pts) local=seed;
+            const trust166::Pose settled{(local.pos_-previous.pos_).cast<float>(),local.rot_.matrix().cast<float>()};
+            const double distance=(best.pose.t-settled.t).norm();
+            const float gain=best.held-grid.Score(query,settled,1);
+            const float repeated=seen-grid.Score(query,settled,1,true);
+            pass=distance>.30 && gain>.035f && repeated>.025f;
+            LOG(INFO)<<"TrustCheck "<<std::setprecision(16)<<lidar_end_time_<<" "<<std::setprecision(4)
+                     <<distance<<" "<<gain<<" "<<repeated<<" "<<pass;
+        }
         if (pass) {
             dual=false;
             recovery_={};
