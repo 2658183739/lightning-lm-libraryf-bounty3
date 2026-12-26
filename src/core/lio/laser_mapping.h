@@ -93,7 +93,7 @@ class LaserMapping {
     /// 获取激光的状态
     NavState GetState() const { return state_point_; }
     bool CanExport() const {
-        return export_health_.CanSave(witness_.Active() || recovery_.samples != 0);
+        return export_health_.CanSave(witness_.Active() || recovery_.samples != 0 || RelockPending());
     }
     const GravityOdometry& GravityPose() const { return gravity_pose_; }
 
@@ -291,6 +291,14 @@ class LaserMapping {
     NavState state_point_;  // ekf current state
     GravityOdometry gravity_pose_;
     MapWitness witness_;
+    // Lifespan is one mapping session. Candidates never own map points.
+    struct RelockState;
+    std::shared_ptr<RelockState> relock_;
+    bool ProbeRelock(const NavState &previous, double span, double coverage);
+    bool GuardRelock(double span, double support, bool &jumped);
+    bool RelockPending() const;
+    void RememberFix(double support);
+
     int pending_view_origin_ = -1;
     TiltEvidence tilt_evidence_;
     ExportHealth export_health_;

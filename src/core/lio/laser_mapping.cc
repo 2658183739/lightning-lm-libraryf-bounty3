@@ -344,6 +344,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         coast_rate_time_ = -1.;
         coast_yaw_rate_ = 0.;
         witness_ = {};
+        relock_.reset();
         pending_view_origin_ = -1;
         tilt_evidence_ = {};
         export_health_ = {};
@@ -653,11 +654,13 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             break;
         }
     }
+    const bool bridged = field && !near_field_ && all_keyframes_.size() >= 4 &&
+        ProbeRelock(previous, span, coverage);
     // Integrate body-frame travel through a long LiDAR-only turn. An
     // accelerometer tilt error otherwise integrates twice over the outage.
     // Require uninterrupted angular-rate coverage and consistent measured
     // pre-gap velocity. Keep inertial attitude, biases and covariance intact.
-    if (span > 5. && span < 8. && options_.is_in_slam_mode_ &&
+    if (span > 5. && span < 8. && !bridged && options_.is_in_slam_mode_ &&
         adaptive_input_ && skip_lidar_num_ >= 2 && cur_pts >= 300) {
         for (auto it = motion_.rbegin(); it != motion_.rend(); ++it) {
             const double baseline = previous.timestamp_ - it->timestamp_;
@@ -1346,12 +1349,12 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     }
     // Evaluate an independent translation prior before iterating into a
     // wrong basin. Leave all ordinary scans and short coasts on the fast path.
-    const bool reseeded = chord_reseeded || (long_joint_gap && span >= 2.0 && !near_field_ && !dual &&
+    const bool reseeded = chord_reseeded || (!RelockPending() && long_joint_gap && span >= 2.0 && !near_field_ && !dual &&
         cur_pts >= 600 && all_keyframes_.size() >= 4 && !witness_.Active() && ReacquireTranslation(previous, span));
-    const bool anchored = field && !near_field_ && !dual && !reseeded && cur_pts >= 300 &&
+    const bool anchored = field && !RelockPending() && !near_field_ && !dual && !reseeded && cur_pts >= 300 &&
         all_keyframes_.size() >= 4 && ReacquireView(previous);
     if ((long_joint_gap || (short_outage && (kf_.GetX().pos_-previous.pos_).norm()>2.5*span)) && !near_field_ && cur_pts>=600 &&
-        !reseeded && !anchored && all_keyframes_.size()>=4) {
+        !reseeded && !anchored && !RelockPending() && all_keyframes_.size()>=4) {
         const auto tic = std::chrono::steady_clock::now();
         auto seed = kf_.GetX();
         trust166::Surface grid;
@@ -1625,8 +1628,9 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                   << " coverage " << match_fraction;
     }
     const bool protect = field && !near_field_ && all_keyframes_.size() >= 4 &&
-        witness_.Begin(lidar_end_time_, silence, match_fraction, coverage, dislocated) &&
-        CheckHistory(silence, match_fraction, history_jump);
+        (RelockPending() ? GuardRelock(silence, match_fraction, history_jump) :
+         (witness_.Begin(lidar_end_time_, silence, match_fraction, coverage, dislocated) &&
+          CheckHistory(silence, match_fraction, history_jump)));
     if (field) {
         if (history_jump) tilt_evidence_ = {};
         else if ((span > .45 || p_imu_->Coasted()) && tilt_evidence_.started && !tilt_evidence_.evaluated)
@@ -1649,10 +1653,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     const bool anchor_created = adaptive_input_ && !last_kf_;
     if (anchor_created) MakeKF();
     if (adaptive_input_ && !protect && !recovery_.samples) CheckDelayedScans(previous);
-    // update local map
-    // Only materially different hypotheses require quarantining returns.
-    if (!recovery_.samples && (!protect || (!witness_.probation && witness_.candidate < 0 && effect_feat_num_ >= 100 &&
-                                            match_fraction >= .26 && !history_jump))) {
+    // A quarantined scan cannot become evidence for the next vote.
+    if (!recovery_.samples && !protect) {
         Timer::Evaluate([&, this]() { MapIncremental(); }, "    Incremental Mapping");
     }
 
@@ -1714,7 +1716,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     }
 
     if (options_.is_in_slam_mode_ && adaptive_input_ && skip_lidar_num_ >= 2)
-        UpdateMotion(history_jump);
+        if (!RelockPending()) UpdateMotion(history_jump);
+    if (field) RememberFix(match_fraction);
     UpdateIMUPrediction();
 
     if (ui_) {

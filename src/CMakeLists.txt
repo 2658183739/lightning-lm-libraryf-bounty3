@@ -11,6 +11,7 @@ add_library(${PROJECT_NAME}.libs SHARED
         core/lightning_math.cc
         core/lio/eskf.cc
         core/lio/laser_mapping.cc
+        core/lio/relock.cc
         core/lio/pointcloud_preprocess.cc
         core/loop_closing/verified_revisits.cc
         core/loop_closing/wide_revisit.cc
