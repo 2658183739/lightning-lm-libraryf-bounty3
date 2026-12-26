@@ -1628,15 +1628,17 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                   << " coverage " << match_fraction;
     }
     const bool protect = field && !near_field_ && all_keyframes_.size() >= 4 &&
-        (RelockPending() ? GuardRelock(silence, match_fraction, history_jump) :
+        (GuardRelock(silence, match_fraction, history_jump) ||
          (witness_.Begin(lidar_end_time_, silence, match_fraction, coverage, dislocated) &&
           CheckHistory(silence, match_fraction, history_jump)));
     if (field) {
-        if (history_jump) tilt_evidence_ = {};
+        // A verified re-entry into the same map preserves a completed
+        // gravity observability decision. Never count a jump as motion.
+        if (history_jump && (!protect || !tilt_evidence_.evaluated)) tilt_evidence_ = {};
         else if ((span > .45 || p_imu_->Coasted()) && tilt_evidence_.started && !tilt_evidence_.evaluated)
             tilt_evidence_.last = state_point_.pos_;  // Do not count an unobserved chord as evidence.
         const bool was_valid = export_health_.valid;
-        export_health_.Check(state_point_.pos_, previous.pos_, silence, history_jump);
+        export_health_.Check(state_point_.pos_, previous.pos_, silence, history_jump || RelockPending());
         if (!state_point_.rot_.matrix().allFinite() || !state_point_.vel_.allFinite())
             export_health_.valid = false;
         if (was_valid && !export_health_.valid)
@@ -1715,8 +1717,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         }
     }
 
-    if (options_.is_in_slam_mode_ && adaptive_input_ && skip_lidar_num_ >= 2)
-        if (!RelockPending()) UpdateMotion(history_jump);
+    if (options_.is_in_slam_mode_ && adaptive_input_ && skip_lidar_num_ >= 2 && !RelockPending())
+        UpdateMotion(history_jump);
     if (field) RememberFix(match_fraction);
     UpdateIMUPrediction();
 
@@ -2846,6 +2848,13 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
         const double angle=(other.so3()*pose.so3().inverse()).log().norm();
         const int step = witness_.wins;
         const bool accepted = witness_.Vote(pose, other, fit.enough, fit.score, gain);
+        // A coasting innovation can be a correct IEKF update. Permit an
+        // early release only when a pre-gap submap independently confirms
+        // the live pose, and no competing alignment explains it better.
+        if (independent && match_fraction > .76 && fit.live > .40 && gain < .025 &&
+            witness_.since == lidar_end_time_ && !witness_.requires_history &&
+            !witness_.wins && !witness_.probation && !accepted)
+            witness_.release_after = lidar_end_time_;
         LOG(INFO) << "History vote " << std::setprecision(16) << lidar_end_time_ << " step " << step
                   << " gain " << gain << " score " << fit.score << " distance " << distance
                   << " angle " << angle << " live " << fit.live << " pass " << (accepted || witness_.wins > 0);
@@ -2953,7 +2962,10 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
             err *= 1.25 + std::clamp(1. - agree / .015, 0., 1.) * std::min(1., speed);
         }
     }
-    if (!walls && stable < 160. && (p_imu_->TotalCoastSeconds() > .3 || lidar_gap_seconds_ > .45)) {
+    // During pure IMU outages the LiDAR planes still arrive continuously,
+    // so retain their normal influence. Reduce the prior only when the
+    // geometry stream itself has also been interrupted.
+    if (!walls && stable < 160. && lidar_gap_seconds_ > .45) {
         // A short outage can be bridged by a stable gravity estimate.
         // With sustained IMU coasting the same estimate is less reliable.
         const double coast = p_imu_->TotalCoastSeconds() / std::max(1.,ref.timestamp_-first_lidar_time_);
