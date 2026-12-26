@@ -653,6 +653,40 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             break;
         }
     }
+    // Integrate body-frame travel through a long LiDAR-only turn. An
+    // accelerometer tilt error otherwise integrates twice over the outage.
+    // Require uninterrupted angular-rate coverage and consistent measured
+    // pre-gap velocity. Keep inertial attitude, biases and covariance intact.
+    if (span > 5. && span < 8. && options_.is_in_slam_mode_ &&
+        adaptive_input_ && skip_lidar_num_ >= 2 && cur_pts >= 300) {
+        for (auto it = motion_.rbegin(); it != motion_.rend(); ++it) {
+            const double baseline = previous.timestamp_ - it->timestamp_;
+            if (baseline < .8) continue;
+            if (baseline > 2.) break;
+            const Vec3d v = (previous.pos_ - it->pos_) / baseline;
+            if (!v.allFinite() || v.norm() > 3. || (v-previous.vel_).norm() > 1.2) break;
+            auto rot = previous.rot_;
+            const Vec3d body = rot.inverse() * (.65*v + .35*previous.vel_);
+            Vec3d travel = Vec3d::Zero();
+            double stamp = previous.timestamp_;
+            for (const auto &imu : measures_.imu_) {
+                const double dt = std::min(lidar_end_time_, imu->timestamp)-stamp;
+                if (dt <= 0.) continue;
+                if (dt > .08 || !imu->angular_velocity.allFinite()) break;
+                rot *= Sophus::SO3d::exp((imu->angular_velocity-previous.bg_)*dt);
+                travel += (rot*body)*dt;
+                stamp += dt;
+            }
+            if (lidar_end_time_-stamp > .08 || !travel.allFinite()) break;
+            auto prior = kf_.GetX();
+            if ((rot.inverse()*prior.rot_).log().norm() > .15) break;
+            prior.pos_ = previous.pos_ + travel + (rot*body)*(lidar_end_time_-stamp);
+            prior.vel_ = rot*body;
+            kf_.ChangeX(prior);
+            LOG(INFO) << "Inertial body travel " << span << " " << travel.transpose();
+            break;
+        }
+    }
     // At normal scan cadence with missing IMU, regularize only the
     // velocity carried into the next scan. Never constrain the height
     // itself. Ignore large innovations and rapid changes of heading.
@@ -2312,6 +2346,36 @@ double LaserMapping::ViewSupport(const Keyframe::Ptr &view, const SE3 &relative)
         if (cloud->points[i].getVector3fMap().allFinite()) buffer.push_back(cloud->points[i]);
     }
     reference.AddPoints(buffer);
+    // A query near the frontier may only see the very edge of the
+    // anchor. Accumulate older views in the anchor LiDAR frame. Never
+    // extend the time range towards the lost scan or the pending buffer.
+    const size_t index = view->GetID();
+    if (relative.translation().squaredNorm() > 25. && index < all_keyframes_.size() &&
+        view == all_keyframes_[index] && witness_.Active()) {
+        const auto &state = view->GetState();
+        const SE3 anchor = view->GetLIOPose() * SE3(state.offset_R_lidar_,state.offset_t_lidar_);
+
+        for (size_t j=1; j<=4 && j<=index; ++j) {
+            const auto &other = all_keyframes_[index-j];
+            const auto &old = other->GetState();
+            if (old.timestamp_ >= state.timestamp_ || state.timestamp_-old.timestamp_ > 6.) continue;
+            const auto past = other->GetCloud();
+            if (!past || past->size() < 300) continue;
+            const SE3 tf = anchor.inverse() * other->GetLIOPose() * SE3(old.offset_R_lidar_,old.offset_t_lidar_);
+            const Mat3f r = tf.so3().matrix().cast<float>();
+            const Vec3f t = tf.translation().cast<float>();
+            buffer.clear();
+            for (size_t k=0; k<past->size(); k+=(past->size()+7999)/8000) {
+                auto point = past->points[k];
+                const Vec3f p = r*point.getVector3fMap()+t;
+                if (p.allFinite()) {
+                    point.getVector3fMap()=p;
+                    buffer.push_back(point);
+                }
+            }
+            reference.AddPoints(buffer);
+        }
+    }
     std::vector<Vec3f> rays;
     rays.reserve(768);
     const size_t count = scan_down_body_->size();
@@ -2325,7 +2389,15 @@ double LaserMapping::ViewSupport(const Keyframe::Ptr &view, const SE3 &relative)
     double fit=1.;
     for (size_t split=0; split<2; ++split) {
         const double sum=SupportScore(rays,origin,rot,split,.0625f,&reference);
-        fit=std::min(fit, sum/((rays.size()+1-split)/2));
+        const double n=(rays.size()+1-split)/2;
+        double value=sum/n;
+        if (origin.squaredNorm()>25.f && witness_.Active()) {
+            // A partial view should cover the surfaces that are still visible.
+            // Keep absolute support in the product and cap the coverage gain.
+            const double visible=SupportScore(rays,origin,rot,split,.36f,&reference)/n;
+            value/=std::sqrt(std::clamp(visible,.25,1.));
+        }
+        fit=std::min(fit,value);
     }
     return fit;
 }
@@ -2384,6 +2456,7 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
             pose = witness_.correction * state.GetPose();
             fit = check(id, pose);
             local = local_check(pose);
+            if (fit < .16 && local < .58) fit = 0.;
         } else {
             witness_.candidate = -1;
             if (witness_.candidate_time >= witness_.since && elapsed < .95) return false;
@@ -2430,6 +2503,36 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
                 place165::RefineNeighbourhood(rays, archived, fetch, centre, peaks);
                 place165::SearchSubmaps(rays, archived, fetch, centre, peaks);
             }
+            auto refine_map = [&](const place165::Points &train, const Vec3f &base,
+                                  place165::Peak &peak, int turns) {
+                IVoxType::ScoreCache lookup(*ivox_);
+                double best = 0.;
+                auto test = [&](place165::Peak p) {
+                    const Mat3f rot = p.Rotation();
+                    double score = 0.;
+                    for (size_t i=0;i<train.size();i+=2)
+                        score += .16f-lookup.Distance(rot*train[i]+base+p.offset,.16f);
+                    if (score>best) { best=score; peak=p; }
+                };
+                test(peak);
+                for (float step : {.2f,.1f,.05f}) {
+                    const auto centre = peak;
+                    for (int i=-1;i<=1;++i)
+                        for (int j=-1;j<=1;++j)
+                            for (int k=-1;k<=1;++k) {
+                                auto trial = centre;
+                                trial.offset += step*Vec3f(i,j,k);
+                                test(trial);
+                            }
+                    const auto fixed = peak;
+                    for (int i=-turns; i<=turns; ++i) {
+                        if (!i) continue;
+                        auto trial = fixed;
+                        trial.yaw += i*step*.125f;
+                        test(trial);
+                    }
+                }
+            };
             // Weak polar overlap at a corner can put all of the headings in
             // the wrong basin. Use a bounded snapshot of committed cells,
             // independent of the live pose, for one additional proposal.
@@ -2449,32 +2552,7 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
                     field.Align(train,wide);
                     // Remove quantisation bias before the held-out test.
                     // Only train on half of the rays, against actual points.
-                    IVoxType::ScoreCache lookup(*ivox_);
-                    double best = 0.;
-                    auto test = [&](place165::Peak p) {
-                        const Mat3f rot = p.Rotation();
-                        double score = 0.;
-                        for (size_t i=0;i<train.size();i+=2)
-                            score += .16f-lookup.Distance(rot*train[i]+base+p.offset,.16f);
-                        if (score>best) { best=score; wide=p; }
-                    };
-                    test(wide);
-                    for (float step : {.2f,.1f,.05f}) {
-                        const auto centre = wide;
-                        for (int i=-1;i<=1;++i)
-                            for (int j=-1;j<=1;++j)
-                                for (int k=-1;k<=1;++k) {
-                                    auto trial = centre;
-                                    trial.offset += step*Vec3f(i,j,k);
-                                    test(trial);
-                                }
-                        const auto fixed = wide;
-                        for (int i : {-1,1}) {
-                            auto trial = fixed;
-                            trial.yaw += i*step*.125f;
-                            test(trial);
-                        }
-                    }
+                    refine_map(train,base,wide,1);
                     cloud.clear();
                     fetch(wide.id,6144,cloud);
                     field.Build(cloud);
@@ -2530,12 +2608,33 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
                 return SE3(Sophus::SO3d(Eigen::Quaterniond(p.Rotation().cast<double>()).normalized()) * state.rot_,
                            view_at(p.id)->GetLIOPose().translation() + p.offset.cast<double>());
             };
-            if (!peaks.empty()) {
+            if (!peaks.empty() || (seed.id < 0 && archived >= 4)) {
+                // A repeated facade can pass multiple local refinements. Check
+                // weak matches against the last observable, committed motion,
+                // never the failed pose. Strong archive matches may still relocalize
+                // after transport. Do not extrapolate a stale speed indefinitely.
+                int end = -1;
+                if (seed.id < 0 && archived >= 4) {
+                    place165::Points sample_points;
+                    for (int i = archived - 1; i >= std::max(2, archived-24); --i) {
+                        fetch(i,64,sample_points);
+                        if (!sample_points.empty()) { end = i; break; }
+                    }
+                }
+                auto at = [&](int i) { return view_at(i)->GetState().timestamp_; };
+                const double dt = end >= 0 ? lidar_end_time_-at(end) : 0.;
+                auto reachable = [&](const SE3 &trial, double support) {
+                    if (end < 0 || dt <= 0. || dt >= 25. || support >= .50) return true;
+                    const auto &anchor = view_at(end);
+                    const double speed = std::max(3.5, 1.5 * anchor->GetState().vel_.norm() + 1.);
+                    return (trial.translation()-anchor->GetLIOPose().translation()).norm() <= 2. + speed*dt;
+                };
                 std::vector<std::pair<SE3,double>> scores;
                 for (const auto &peak : peaks) {
                     if (peak.support < .20 || peak.support < peaks.front().support - .18f) break;
                     const SE3 trial = world(peak);
                     const double v = check(peak.id, trial);
+                    if (!reachable(trial,v)) continue;
                     const double m = v > .12 ? local_check(trial) : 0.;
                     const double score = combine(v, m);
                     scores.emplace_back(trial, score);
@@ -2543,6 +2642,56 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
                         pose=trial; id=peak.id; evidence=peak.support; fit=v; local=m;
                     }
                 }
+                // When the query has moved past the archive, predict just the
+                // centres of at most two bounded sweeps from past motion.
+                // Do not trust the current translation or yaw. A new hypothesis
+                // must still compete with remote places and pass temporal checks.
+                auto try_frontier = [&]() {
+                    if (end < 0 || (!peaks.empty() && peaks.front().support >= .46f)) return;
+                    const double span = at(end)-at(end-2);
+                    if (!(dt > .8 && dt < 10. && span > .1 && span < 7.)) return;
+                    const auto &last = view_at(end)->GetLIOPose();
+                    const Vec3f base = last.translation().cast<float>();
+                    Vec3f shift = ((last.translation()-view_at(end-2)->GetLIOPose().translation())
+                                   * (dt/span)).cast<float>();
+                    if (shift.norm()>10.f) shift *= .86f;
+                    if (!shift.allFinite() || shift.norm() >= 19.f) return;
+                    place165::Points cloud, train, hold;
+                    place165::Split(rays,train,hold);
+                    if (train.size() < 64 || hold.size() < 64) return;
+                    auto consider = [&](const Vec3f& offset) {
+                        cloud.clear();
+                        ivox_->RecentSamples(base+offset,cloud);
+                        place165::Field field;
+                        field.Build(cloud);
+                        auto p = field.Sweep(train,end);
+                        if (p.id < 0) return;
+                        field.Align(train,p);
+                        p.offset += offset;
+                        refine_map(train,base,p,2);
+                        auto probe = p;
+                        probe.offset -= offset;
+                        const double h = field.Score(hold,probe);
+                        const SE3 trial = world(p);
+                        const double v = check(end,trial);
+                        if (!reachable(trial,v)) return;
+                        const double m = local_check(trial);
+                        const double joint = combine(v,m);
+                        scores.emplace_back(trial,joint);
+                        if (h > .35 && joint > combine(fit,local)) {
+                            pose=trial; id=end; evidence=h; fit=v; local=m;
+                        }
+                    };
+                    consider(shift);
+                    if (evidence < .45 && shift.norm() > 2.f && shift.norm() < 9.f) {
+                        const Vec3f fast = view_at(end)->GetState().vel_.cast<float>() * float(dt);
+                        if ((fast-shift).norm() > 1.5f && fast.norm() < 15.f)
+                            consider(fast);
+                        else
+                            consider(1.6f * shift);
+                    }
+                };
+                try_frontier();
                 if (id >= 0) {
                     for (const auto &other : scores) {
                         const SE3 delta = pose.inverse() * other.first;
@@ -2680,7 +2829,7 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
         const SE3 live=state_point_.GetPose()*SE3(state_point_.offset_R_lidar_,state_point_.offset_t_lidar_);
         const double support=ViewSupport(view,target.inverse()*live);
         independent=support>.32 || (support>.10 && match_fraction>.62);
-        LOG(INFO) << "View verify " << std::setprecision(16) << lidar_end_time_ << " fit " << support;
+        LOG(INFO) << "View verify " << std::setprecision(16) << lidar_end_time_ << " fit " << support << " match " << match_fraction;
     } else if (propose || witness_.wins || witness_.probation || witness_.requires_history) {
         const SE3 pose = state_point_.GetPose();
         const auto fit = CompareHistory(state_point_, pose, witness_.since,
@@ -2800,6 +2949,18 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
             const double agree = (sensed.normalized() - up).norm();
             err *= 1.25 + std::clamp(1. - agree / .015, 0., 1.) * std::min(1., speed);
         }
+    }
+    if (!walls && stable < 160. && (p_imu_->TotalCoastSeconds() > .3 || lidar_gap_seconds_ > .45)) {
+        // A short outage can be bridged by a stable gravity estimate.
+        // With sustained IMU coasting the same estimate is less reliable.
+        const double coast = p_imu_->TotalCoastSeconds() / std::max(1.,ref.timestamp_-first_lidar_time_);
+        const double strength = std::clamp((coast-.12)/.10,0.,1.);
+        // When the independent gravity integration has diverged, avoid
+        // continuing to attenuate the tilt observation.
+        const Vec3d travel = ref.pos_ - all_keyframes_.front()->GetState().pos_;
+        const double lag = travel.dot(home) - gravity_pose_.position.z();
+        const double drift = std::clamp((std::abs(lag) - 2.65)/.75,0.,1.);
+        err *= 1. + (1.2 - 1.8*strength*(1.-drift)) * std::min(1.,speed);
     }
     const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
     const int n = effect_feat_num_;
