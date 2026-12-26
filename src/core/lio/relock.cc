@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <iomanip>
 #include <vector>
 
@@ -223,14 +225,47 @@ View refine(const View &v, const SearchField &field, const Cloud &rays, bool fin
         }
         if (offsets.size() < total / 3) continue;
         for (int z = -extent; z <= extent; z += step)
-            for (int y = -extent; y <= extent; y += step)
-                for (int x = -extent; x <= extent; x += step) {
-                    const int shift = SearchField::index({x, y, z});
-                    int sum = 0;
-                    for (const int offset : offsets) sum += field.density[offset + shift];
-                    const float fit = .25f * sum / total;
-                    if (fit > best.fit) best = {v.cell + Cell(x, y, z), yaw, fit};
+            for (int y = -extent; y <= extent; y += step) {
+                const int shift = SearchField::index({-extent, y, z});
+                int sums[5]{};
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                // Each of the four lanes accumulates at most 4 * 1099. The
+                // fifth sample ends exactly at +extent, including border cells.
+                uint64_t lanes = 0;
+                int last = 0;
+                if (fine) {
+                    for (const int offset : offsets) {
+                        const auto *p = field.density.data() + (offset + shift);
+                        uint32_t w;
+                        std::memcpy(&w, p, sizeof w);
+                        lanes += (w & 0xff00ffu) | (uint64_t(w & 0xff00ff00u) << 24);
+                        last += p[4];
+                    }
+                    sums[1] = uint16_t(lanes >> 32);
+                    sums[2] = uint16_t(lanes >> 16);
+                } else {
+                    for (const int offset : offsets) {
+                        const auto *p = field.density.data() + (offset + shift);
+                        uint64_t w;
+                        std::memcpy(&w, p, sizeof w);
+                        lanes += w & 0x00ff00ff00ff00ffULL;
+                        last += p[8];
+                    }
+                    sums[1] = uint16_t(lanes >> 16);
+                    sums[2] = uint16_t(lanes >> 32);
                 }
+                sums[0] = uint16_t(lanes);
+                sums[3] = uint16_t(lanes >> 48);
+                sums[4] = last;
+#else
+                for (const int offset : offsets)
+                    for (int i = 0; i < 5; ++i) sums[i] += field.density[offset + shift + i * step];
+#endif
+                for (int i = 0; i < 5; ++i) {
+                    const float fit = .25f * sums[i] / total;
+                    if (fit > best.fit) best = {v.cell + Cell(i * step - extent, y, z), yaw, fit};
+                }
+            }
     }
     return best;
 }
@@ -292,9 +327,7 @@ struct Bounds {
         // fresh local conflict cannot turn into a several-aisle move just
         // because validation takes a few seconds. Bound the reachable
         // set from the last independent velocity, not the disputed poses.
-        const float speed = retry && !coast && age < 8.f
-                                ? std::clamp(velocity.norm() + 1.05f, 1.85f, 3.7f)
-                                : 3.7f;
+        const float speed = retry && !coast && age < 8.f ? std::clamp(velocity.norm() + 1.05f, 1.85f, 3.7f) : 3.7f;
         return d <= .59f + speed * age + slack && angle < .15f + 2.2f * age + .12f * slack;
     }
 };
@@ -544,6 +577,12 @@ bool supportPlane(const Cloud &points, const Vec3f &origin, Eigen::Matrix3f &bas
 // A volume belongs to one anchor. Neighbouring keyframes add coverage, but
 // the support ratio is always normalized by the same live returns.
 struct AtlasPeak {
+    static constexpr float min_overlap = .50f, min_visibility = .48f;
+    static constexpr float sight_weight = .115f, separation = .18f;
+    // Even perfect visibility cannot promote a peak below this bound
+    // to a winner or to a veto of any admissible winner (allow for roundoff).
+    static constexpr float rival_floor =
+        (min_overlap + sight_weight * min_visibility) * (1.f - separation) - sight_weight - .0001f;
     Vec3f position;
     float yaw, overlap, visible, quality;
     int id;
@@ -585,9 +624,10 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
             p.fit = structure(p, field, rays) + .2f * p.fit;
         }
         for (const auto &p : distinct(selected, 6, 4.f, 6.f)) {
+            if (p.fit < AtlasPeak::rival_floor) continue;
             const Vec3f delta = p.cell.cast<float>() / SearchField::scale;
             const float see = sight.score(points, delta, rad * p.yaw);
-            out.push_back({c + delta, p.yaw * rad, p.fit, see, p.fit + .115f * see, j});
+            out.push_back({c + delta, p.yaw * rad, p.fit, see, p.fit + AtlasPeak::sight_weight * see, j});
         }
     }
     std::sort(out.begin(), out.end(), [](const auto &a, const auto &b) { return a.quality > b.quality; });
@@ -717,7 +757,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
     r.seeded = false;
     r.patch.reset();
     r.reference.reset();
-    r.survey = discontinuity || retry || span > 7.5 || measures_.imu_.size() < span * 40.;
+    r.survey = discontinuity || retry || span > 6.6 || measures_.imu_.size() < span * 40.;
     r.attempt = lidar_end_time_;
     r.votes = 0;
     recovery_ = {};
@@ -729,6 +769,20 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         r.forecast = prior.pos_;
         r.integrated_velocity = prior.vel_;
         r.integrated = span;
+        // A long turn with continuous IMU can accumulate enough roll/pitch
+        // error to reverse the velocity projected into the new heading.
+        // Use this only as a tilt seed. A scan still needs a place match
+        // and confirmation. Do not infer a turn across missing IMU.
+        if (span > 6.6 && r.travel.norm() > .6) {
+            const Vec3d advected = prior.rot_ * (r.reliable_attitude.inverse() * r.travel);
+            const Vec3d dv = prior.vel_ - advected;
+            const double heading = (prior.rot_ * r.reliable_attitude.inverse()).log().z();
+            if (prior.vel_.dot(advected) < -.707 * prior.vel_.norm() * advected.norm() && std::abs(heading) > .785 &&
+                dv.norm() < 5. && std::abs(dv.z()) < .35) {
+                const Vec3d tilt = (1.75 / (9.81 * span)) * Vec3d(dv.y(), -dv.x(), 0.);
+                prior.rot_ = SO3::exp(tilt) * prior.rot_;
+            }
+        }
     }
     const bool steep = r.missing_motion && (r.travel.head<2>().norm() > .45 || lidar_end_time_ - r.good < 10.) &&
                        lidar_end_time_ - r.good > 6.6 && prior.rot_.matrix()(2, 2) < std::cos(.119);
@@ -743,6 +797,45 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
     const Vec3f t = (prior.rot_ * prior.offset_t_lidar_).cast<float>();
     for (const auto &pt : *scan_down_body_) rays.push_back(R * pt.getVector3fMap() + t);
     std::vector<Vec3f> recent;
+    if (!r.survey) {
+        const auto bridge = [&]() -> bool {
+            // Retain the angular solution, remove the quadratic position component
+            // consistent with a nearly constant acceleration error over the gap.
+            const Vec3d advected = prior.rot_ * (previous.rot_.inverse() * previous.vel_);
+            const Vec3d seed = prior.pos_ - .5 * span * (prior.vel_ - advected);
+            if (!seed.allFinite() || (seed - previous.pos_).norm() > 4. * span + 1.) return false;
+            ivox_->RecentSamples(seed.cast<float>(), recent);
+            if (recent.size() < 900) return false;
+            float margin = 0.f;
+            const auto best = SearchField(recent).translate(rays, margin);
+            r.fit = best.fit;
+            r.rival = best.fit - margin;
+            const Vec3d fix = seed + best.cell.cast<double>() / SearchField::scale;
+            const Vec3d dv = (2. / span) * (fix - prior.pos_);
+            r.seeded = best.fit > .245f && margin > .012f && (fix - previous.pos_).norm() <= 3.5 * span + .8 &&
+                       (prior.vel_ + dv).norm() < 4.5;
+            // With little rotation a weak longitudinal maximum can be a parallel wall.
+            // Keep the inertial bridge for resolved peaks or a well observed corner.
+            if (span > 5.65 && !r.incomplete &&
+                (!r.seeded || (margin < .04f && std::abs((prior.rot_ * previous.rot_.inverse()).log().z()) < .55))) {
+                r.seeded = false;
+                return false;
+            }
+            if (r.seeded) {
+                prior.pos_ = fix;
+                prior.vel_ += dv;
+                kf_.ChangeX(prior);
+            }
+            LOG(INFO) << "GapBridge " << std::setprecision(16) << lidar_end_time_ << " " << span << " " << best.fit
+                      << " " << margin << " " << r.seeded << " " << fix.transpose() << " "
+                      << std::chrono::duration<double, std::milli>(Clock::now() - tic).count();
+            return r.seeded;
+        };
+        if (bridge()) return true;
+        if (span <= 5.65 || r.incomplete) return false;
+        r.survey = true;
+        recent.clear();
+    }
     if (r.survey) {
         ivox_->RecentSamples(Vec3f::Zero(), recent);
         Bounds limits;
@@ -759,11 +852,11 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         // search radius. Never extend it to the age of a stale checkpoint
         // when several consecutive scans already verify nearby motion.
         const bool refreshed = retry && !r.outage && !discontinuity && r.adjacent_fits >= 3 &&
-                            (r.position - r.reliable).norm() < .60 + 3.8 * (r.output - r.good) &&
-                            r.output > r.good && adjacent > .04 && adjacent < .46 && std::abs(adjacent - span) < .02;
+                               (r.position - r.reliable).norm() < .60 + 3.8 * (r.output - r.good) &&
+                               r.output > r.good && adjacent > .04 && adjacent < .46 && std::abs(adjacent - span) < .02;
         r.adjacent_fits = 0;
-        if (((!retry && discontinuity) || refreshed) && !r.outage && r.output > r.good && adjacent > .04 && adjacent < .46 &&
-            std::abs(adjacent - span) < .02) {
+        if (((!retry && discontinuity) || refreshed) && !r.outage && r.output > r.good && adjacent > .04 &&
+            adjacent < .46 && std::abs(adjacent - span) < .02) {
             limits.last = r.position.cast<float>();
             limits.age = adjacent;
             limits.turn = (r.orientation * prior.rot_.inverse()).log().z();
@@ -848,7 +941,8 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
                 // Test distinctiveness relative to the complete hypothesis, not
                 // just an absolute score. Repeated ramp bays can each match
                 // almost every high return and still be mutually ambiguous.
-                if (q.overlap > .50f && q.visible > .48f && gap > .18f * q.quality) {
+                if (q.overlap > AtlasPeak::min_overlap && q.visible > AtlasPeak::min_visibility &&
+                    gap > AtlasPeak::separation * q.quality) {
                     // Rebuild a read-only witness at higher resolution.
                     // Separate it from subsequent provisional observations.
                     Cloud evidence;
@@ -930,7 +1024,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         r.fit = m.fit;
         r.rival = m.rival;
         r.cost = std::chrono::duration<double, std::milli>(Clock::now() - tic).count();
-        const bool far = r.outage && limits.age > 6.6f;
+        const bool far = r.outage && (limits.age > 6.6f || (!r.incomplete && limits.age > 5.65f));
         const bool clear_view =
             limits.fallback &&
             (m.sight > .58f || ((m.position - limits.last - limits.velocity * limits.age).norm() < limits.age * .92f &&
@@ -1001,30 +1095,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
                       << " 0 " << r.cost << " 0 " << all_keyframes_.size();
         return r.seeded;
     }
-    // Retain the angular solution, remove the quadratic position component
-    // consistent with a nearly constant acceleration error over the gap.
-    const Vec3d advected = prior.rot_ * (previous.rot_.inverse() * previous.vel_);
-    const Vec3d seed = prior.pos_ - .5 * span * (prior.vel_ - advected);
-    if (!seed.allFinite() || (seed - previous.pos_).norm() > 4. * span + 1.) return false;
-    ivox_->RecentSamples(seed.cast<float>(), recent);
-    if (recent.size() < 900) return false;
-    float margin = 0.f;
-    const auto best = SearchField(recent).translate(rays, margin);
-    r.fit = best.fit;
-    r.rival = best.fit - margin;
-    const Vec3d fix = seed + best.cell.cast<double>() / SearchField::scale;
-    const Vec3d dv = (2. / span) * (fix - prior.pos_);
-    r.seeded = best.fit > .245f && margin > .012f && (fix - previous.pos_).norm() <= 3.5 * span + .8 &&
-               (prior.vel_ + dv).norm() < 4.5;
-    if (r.seeded) {
-        prior.pos_ = fix;
-        prior.vel_ += dv;
-        kf_.ChangeX(prior);
-    }
-    LOG(INFO) << "GapBridge " << std::setprecision(16) << lidar_end_time_ << " " << span << " " << best.fit << " "
-              << margin << " " << r.seeded << " " << fix.transpose() << " "
-              << std::chrono::duration<double, std::milli>(Clock::now() - tic).count();
-    return r.seeded;
+    return false;
 }
 
 // The search scan never counts as a confirmation. Both partitions of
@@ -1100,23 +1171,25 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
             // With a partially observed chord, the fit before correction
             // may be poor. Defer to the independent history check instead
             // of discarding a strongly supported, low-turn correction.
-            const bool chord = span >= .20 && turn < .04 && residual < .055 + .32 * span &&
-                               support > .74 && after > .20 && after > before + .055;
+            const bool chord = span >= .20 && turn < .04 && residual < .055 + .32 * span && support > .74 &&
+                               after > .20 && after > before + .055;
             // During a coast the final increment can be small in SE(3)
             // yet change many planes at long range. Require improvement
             // against the unmodified map and a consistent velocity chord.
-            const bool refined = support > .78 && turn < .015 && correction < .035 + .22 * span &&
-                                 residual < .045 && after > .23 && after > before + .015;
-            const bool supported = !r.hold && !abrupt && (chord || refined ||
-                (turn < .035 && residual < .11 && support > .55 && after > .23 && after > before + .038 &&
-                 (after > .26 || (turn < .025 && support > .72 && after > before + .055))));
+            const bool refined = support > .78 && turn < .015 && correction < .035 + .22 * span && residual < .045 &&
+                                 after > .23 && after > before + .015;
+            const bool supported =
+                !r.hold && !abrupt &&
+                (chord || refined ||
+                 (turn < .035 && residual < .11 && support > .55 && after > .23 && after > before + .038 &&
+                  (after > .26 || (turn < .025 && support > .72 && after > before + .055))));
             // A correlated patch can shift the fitted plane slightly as the robot turns.
             // Require actual loss of surface support before undoing an ordinary update.
             const bool consistent = !r.hold && !abrupt && !invalidated && support > .82 &&
                                     std::min(before, after) > .38 && after >= before - .025 &&
                                     correction < .10 + .75 * span && residual < .06 + .60 * span && turn < .05;
-            const bool rejected = !consistent && (
-                (!supported && (invalidated || contradicted)) || abrupt || (before > .12 && after < before - .021));
+            const bool rejected = !consistent && ((!supported && (invalidated || contradicted)) || abrupt ||
+                                                  (before > .12 && after < before - .021));
             if (rejected) {
                 // Coast for one scan only if propagation itself agrees with
                 // both geometry and recent speed. Never insert this scan.
@@ -1195,7 +1268,20 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
     if (r.survey && r.seeded && age == 0.) jumped = true;
     // Classify the blackout at reacquisition, not at the current frame.
     // Crossing the threshold later must not manufacture an uninitialized landing.
-    const bool far = r.outage && r.attempt - r.good > 6.6;
+    const bool long_gap =
+        r.outage && r.survey && r.attempt - r.good > 5.65 && (!r.incomplete || r.attempt - r.good > 6.6);
+    const bool far = long_gap || (r.outage && !r.incomplete && r.survey && lidar_end_time_ - r.good > 6.6);
+    // Deskew of the landing scan still used the pre-survey velocity.
+    // An incompatible relative update against that one scan must not
+    // reverse the recovered motion in less than a sweep.
+    if (long_gap && r.seeded && r.integrated > 0. && age > .04 && age < .32 && r.votes == 0) {
+        const Vec3d dv = state_point_.vel_ - predicted_tilt_.vel_;
+        if (dv.norm() > 1.6 && predicted_tilt_.vel_.dot(state_point_.vel_) < 0. &&
+            (r.integrated_velocity - predicted_tilt_.vel_).norm() > 2.) {
+            state_point_.vel_ = predicted_tilt_.vel_;
+            kf_.ChangeX(state_point_);
+        }
+    }
     const bool tracked = r.seeded && age > .045 && span < .46 && support > (far ? .165 : .27) &&
 
                          (state_point_.pos_ - r.position).norm() < 3.8 * span + .20 &&
@@ -1203,8 +1289,8 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
     const bool consistent = tracked && fit > (r.reference ? .36 : (far ? .115 : .24));
     // A provisional track may guide the next query, but these samples
     // cannot release a pose, insert points or substitute for place votes.
-    const bool adjacent_fit = !r.outage && !r.reference && span > .045 && span < .46 && support > .65 &&
-                              fit > .42 && (state_point_.pos_ - r.position).norm() < 3.8 * span + .20 &&
+    const bool adjacent_fit = !r.outage && !r.reference && span > .045 && span < .46 && support > .65 && fit > .42 &&
+                              (state_point_.pos_ - r.position).norm() < 3.8 * span + .20 &&
                               (state_point_.rot_.inverse() * r.orientation).log().norm() < 3.5 * span + .10;
     r.adjacent_fits = adjacent_fit ? std::min(8u, r.adjacent_fits + 1) : 0;
     // Temporary frame-to-frame constraints are NEVER queried by SupportScore:
@@ -1238,9 +1324,8 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
     // wrong ramp. Compare the hypothesized chord with motion measured
     // independently on the temporary submap. On straight crossings, re-test similar bays before a veto.
     const double gap = r.attempt - r.good;
-    const bool tied = r.outage && !r.reference && gap > 2.5 &&
-                      (r.fit - r.rival < .040 || r.integrated > 0.);
-    const bool grade = (far || tied) && !r.reference && r.travel.norm() > .45;
+    const bool tied = r.outage && !r.reference && gap > 2.5 && (r.fit - r.rival < .040 || r.integrated > 0.);
+    const bool grade = (long_gap || (tied && (r.missing_motion || gap < 5.))) && !r.reference && r.travel.norm() > .45;
     if (grade && r.seeded && (age == 0. || !r.chord_checked)) {
         if (age == 0.) {
             r.landing = state_point_.pos_;
@@ -1275,8 +1360,25 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
                     (straight < .80 && r.fit - r.rival > .06 && r.fit > .22 && fit > .07);
             // Longitudinal alias correction requires independent agreement
             // laterally as well. Curved paths cut across the endpoint chord.
-            if (di * dj > 0 && std::abs(di) > .60 && std::abs(dj) > 1 &&
-                (avg - dj * direction).norm() < std::min(2.1, .115 * gap)) {
+            // Repeated walls can also give a high local fit at the wrong
+            // range. A large along-track conflict with little transverse
+            // uncertainty must pass the independent place check even then.
+            const double lateral = (inertial - di * direction).norm();
+            const bool unsupported = std::abs(di) > .45 * gap && straight > .60 &&
+                                     ((fit < .10 && r.fit - r.rival < .06 && lateral < .18 * gap) ||
+                                      (lateral < .10 * gap && (avg - dj * direction).norm() >= .115 * gap));
+            const bool concordant =
+                fit < .245 && straight > .60 && di < -.18 * gap && dj < -.18 * gap && std::abs(di - dj) < .12 * gap;
+            const bool overshoot = di < -.20 * gap && dj < -.10 * gap && straight > .60 && lateral < .27 * gap &&
+                                   (avg - dj * direction).norm() >= .115 * gap && !concordant;
+            const bool aligned =
+                overshoot || concordant ||
+                (straight > .93 && di > .48 * gap && dj > .35 * gap && (avg - dj * direction).norm() >= .115 * gap &&
+                 (inertial - di * direction).norm() < .23 * gap);
+            const bool ambiguous =
+                fit < .19 && r.fit < .22 && r.fit - r.rival < .04 && inertial.norm() > .20 * gap && straight > .6;
+            if (ambiguous || (di * dj > 0 && std::abs(di) > .60 && std::abs(dj) > 1 &&
+                              (unsupported || aligned || (avg - dj * direction).norm() < std::min(2.1, .115 * gap)))) {
                 Cloud live, points;
                 const auto R = sensor.so3().matrix().cast<float>().eval();
                 const auto o = (sensor.translation() - state_point_.pos_).cast<float>().eval();
@@ -1294,11 +1396,15 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
                                           (inertial - di * direction).norm() < .4 && straight > .985 && dj > 1.7 &&
                                           dj > di;
                     const bool reaching = std::abs(di) > .58 * gap && direction.dot(start) > .82;
-                    const Vec3d center = parallel   ? Vec3d(avg)
-                                         : reaching ? Vec3d(.50 * (inertial + di * start))
-                                                    : Vec3d(inertial - .60 * (inertial - di * direction));
-                    for (double u = -1.25; u <= 1.26; u += .125)
-                        for (int l = -2; l <= 2; l++)
+                    const Vec3d center = ambiguous   ? Vec3d(0., 0., 0.)
+                                         : overshoot ? Vec3d(di * direction)
+                                         : aligned   ? Vec3d(dj * direction)
+                                         : parallel  ? Vec3d(avg)
+                                         : reaching  ? Vec3d(.50 * (inertial + di * start))
+                                                     : Vec3d(inertial - .60 * (inertial - di * direction));
+                    const int side_bins = ambiguous ? 6 : unsupported ? 9 : (aligned ? 6 : 2);
+                    for (double u = ambiguous ? -6. : -1.25; u <= (ambiguous ? 6. : 1.26); u += .125)
+                        for (int l = -side_bins; l <= side_bins; l++)
                             for (int z = -2; z <= 2; z++) {
                                 const Vec3f delta =
                                     (center + u * direction + .25 * l * side + .25 * z * Vec3d::UnitZ()).cast<float>();
@@ -1307,18 +1413,42 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
                                     continue;
                                 const Cell cell = SearchField::cell(delta);
                                 auto test = field.evaluate(ids, 1400, cell);
-                                test.rank =
-                                    test.fit - (reaching ? .005f : .042f) * float(u * u + .0625 * (l * l + z * z));
+                                test.rank = test.fit - (ambiguous  ? .0008f
+                                                        : reaching ? .005f
+                                                                   : .042f) *
+                                                           float(u * u + .0625 * (l * l + z * z));
                                 if (test.rank > best.rank) best = test;
                             }
                     const Vec3f shift = best.cell.cast<float>() * .25f;
                     const float original = sight.score(points, Vec3f::Zero(), 0.f);
                     const float rival = sight.score(points, shift, 0.f);
-                    if (parallel || (std::abs(di) > 2. && (avg - dj * direction).norm() < 1.6) ||
-                        (std::abs(di) > .87 && std::abs(di - dj) < 1.2 && (inertial - di * direction).norm() < .6 &&
-                         rival >= original - .025)) {
-                        if (best.fit > .16 && best.fit > .54 * old &&
-                            (rival >= original - .16 || std::abs(di) > .36 * gap || dj > 0.)) {
+                    if (ambiguous || unsupported || aligned) {
+                        LOG(INFO) << "GapCountercheck " << shift.transpose() << " " << old << " " << best.fit << " "
+                                  << original << " " << rival << " " << center.transpose();
+                    }
+                    if ((!overshoot || (best.fit >= 1.12 * old && rival >= .90f * original)) &&
+                        (ambiguous || unsupported || aligned || parallel ||
+                         (std::abs(di) > 2. && (avg - dj * direction).norm() < 1.6) ||
+                         (std::abs(di) > .87 && std::abs(di - dj) < 1.2 && (inertial - di * direction).norm() < .6 &&
+                          rival >= original - .025))) {
+                        const bool supported_shift = unsupported && best.fit > .10 && best.fit > 1.25 * old &&
+                                                     rival > .42f && rival > original + .15f;
+                        if (ambiguous) {
+                            if (best.fit < .13 || best.fit < 1.18 * old || rival < original - .10f) {
+                                r.disputed = true;
+                                r.seeded = false;
+                                r.votes = 0;
+                                r.patch.reset();
+                                return true;
+                            }
+                        }
+                        // Do not let a velocity chord move a well-observed peak
+                        // down a repetitive aisle when both scan overlap and
+                        // visibility independently prefer the original peak.
+                        const bool prefer_original = original > .45f && rival < original - .18f &&
+                                                     best.fit < .85 * old && std::abs(di) < .36 * gap;
+                        if (!prefer_original && (ambiguous || best.fit > .16 || supported_shift) &&
+                            best.fit > .54 * old && (rival >= original - .16 || std::abs(di) > .36 * gap || dj > 0.)) {
                             state_point_.pos_ += shift.cast<double>();
                             kf_.ChangeX(state_point_);
                             pos_lidar_ += shift.cast<double>();
@@ -1361,8 +1491,11 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
                     for (double u = -2.75; u <= 2.76; u += .125)
                         for (int l = -2; l <= 2; l++)
                             for (int z = -2; z <= 2; z++) {
-                                const Vec3f delta = (center + u * direction + .25 * l * side + .25 * z * Vec3d::UnitZ()).cast<float>();
-                                if (!delta.allFinite() || delta.norm() < 1.5f || delta.norm() > 10.f || std::abs(delta.z()) > 4.f) continue;
+                                const Vec3f delta =
+                                    (center + u * direction + .25 * l * side + .25 * z * Vec3d::UnitZ()).cast<float>();
+                                if (!delta.allFinite() || delta.norm() < 1.5f || delta.norm() > 10.f ||
+                                    std::abs(delta.z()) > 4.f)
+                                    continue;
                                 const Cell cell = SearchField::cell(delta);
                                 auto test = field.evaluate(ids, 1400, cell);
                                 peaks.push_back({cell, 0.f, test.fit - .002f * float(u * u + .0625 * (l * l + z * z))});
@@ -1378,13 +1511,15 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
                             best = visible;
                             candidate = shift;
                             support_at_peak = p.fit;
-                        } else second = std::max(second, visible);
+                        } else
+                            second = std::max(second, visible);
                     }
                     const float original = sight.score(points, Vec3f::Zero(), 0.f);
-                    LOG(INFO) << "GapChoice " << std::setprecision(16) << lidar_end_time_ << " " << candidate.transpose()
-                              << " " << best << " " << second << " " << support_at_peak << " " << old << " " << original;
-                    if (best > .46f && best > second + .021f && support_at_peak > .70f * old &&
-                        best > original - .1f && support_at_peak > .32f) {
+                    LOG(INFO) << "GapChoice " << std::setprecision(16) << lidar_end_time_ << " "
+                              << candidate.transpose() << " " << best << " " << second << " " << support_at_peak << " "
+                              << old << " " << original;
+                    if (best > .46f && best > second + .021f && support_at_peak > .70f * old && best > original - .1f &&
+                        support_at_peak > .32f) {
                         state_point_.pos_ += candidate.cast<double>();
                         kf_.ChangeX(state_point_);
                         pos_lidar_ += candidate.cast<double>();
