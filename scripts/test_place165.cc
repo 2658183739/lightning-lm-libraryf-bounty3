@@ -87,6 +87,19 @@ int main() {
     // Duplicate views in distinct places are unresolved, even with perfect overlap.
     const auto twins = Search(query, 2, [&](int, size_t, Points &out) { out = correct; });
     assert(twins.size() >= 2 && twins[0].id != twins[1].id);
+    // A locally plausible false lock used to release the writer after two frames.
+    MapWitness lost;
+    assert(lost.Begin(1., .2, .12, .95));
+    for (int i=1; i<=10; ++i) assert(!lost.Ready(1.+.2*i, .9, true));
+    assert(lost.Active() && lost.requires_history);
+    assert(!lost.Ready(3.2, .91, true, true));
+    assert(!lost.Ready(3.2, .91, true, true));
+    assert(!lost.Ready(3.4, .91, true, false));
+    assert(!lost.Ready(3.6, .91, true, true));
+    assert(lost.Ready(3.8, .91, true, true));
+    assert(!lost.Active() && !lost.requires_history);
+    assert(lost.Begin(4., .2, .27, .9));
+    assert(!lost.Ready(4.2, .90, true) && lost.Ready(4.4, .90, true));
     MapWitness w;
     w.since = 3.;
     for (int i=0; i<3; ++i)

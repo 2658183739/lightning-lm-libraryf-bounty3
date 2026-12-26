@@ -127,6 +127,9 @@ struct MapWitness {
     double imu_gap = -1., since = -1., search_after = -1., last_safe = -1.;
     int wins = 0, good = 0, weak = 0;
     bool probation = false;
+    // A nearly empty match can recover high local support at the wrong place.
+    // Only two fresh matches against pre-loss geometry may reopen writes.
+    bool requires_history = false;
     int candidate = -1, anchor = -1;
     double release_after = -1., last_check = -1.;
     double candidate_time = -1., candidate_score = 0.;
@@ -181,6 +184,7 @@ struct MapWitness {
         if (!Active() && (dislocated || support < .30 || weak >= 2 ||
             (dt >= .6 && support < std::max(.76,prior-.14)))) {
             candidate=anchor=-1;
+            requires_history=false;
             since=stamp;
             // Let the IMU refill after coasting. A transient strong local
             // match must not immediately dismiss a possible place change.
@@ -189,20 +193,21 @@ struct MapWitness {
             good=wins=0;
             search_after=stamp;
         }
+        if (Active() && support < .18) requires_history=true;
         if (Active() && dt >= .6 && stamp > since) {
             good=wins=0;
             search_after=stamp;
         }
         return Active();
     }
-    bool Ready(double stamp, double support, bool permitted) {
+    bool Ready(double stamp, double support, bool permitted, bool independent = false) {
         if (!(stamp > last_check)) return false;
         last_check = stamp;
         const bool pending = candidate >= 0 && stamp-candidate_time <= .25;
-        good = permitted && !pending && stamp>=release_after && support >= .53 ? good+1 : 0;
+        good = permitted && (!requires_history || independent) && !pending && stamp>=release_after && support >= .53 ? good+1 : 0;
         if (good < 2) return false;
         candidate=anchor=-1;
-        probation=false;
+        probation=requires_history=false;
         since=-1.;
         last_safe=stamp;
         good=weak=wins=0;

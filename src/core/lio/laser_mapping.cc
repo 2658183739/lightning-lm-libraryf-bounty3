@@ -428,9 +428,13 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     // zero-rotation fallback supplies no directional evidence in this case.
     const bool blind_return = recent_loss && silence >= .15 && measures_.imu_.empty() &&
         (kf_.GetX().rot_ * previous.rot_.inverse()).log().norm() < 1.e-5;
+    const bool partial_turn = field && health == InputHealth::InertialGap &&
+        silence >= .14 && silence <= .25 && measures_.imu_.size() >= 5 &&
+        measures_.imu_.size() < 130. * silence &&
+        std::abs((kf_.GetX().rot_ * previous.rot_.inverse()).log().z()) > .10;
     if (field && health == InputHealth::InertialGap && silence >= .06 && silence <= .25 &&
-        ((coast_streak_ >= 1 && !recent_loss) || blind_return) && scan_undistort_->size() >= 600 &&
-        measures_.imu_.size() < 5 && bridge_yaw == 0.) {
+        ((coast_streak_ >= 1 && !recent_loss) || blind_return || partial_turn) && scan_undistort_->size() >= 600 &&
+        (measures_.imu_.size() < 5 || partial_turn) && bridge_yaw == 0.) {
         const auto seed = kf_.GetX();
         const Mat3f R = (seed.rot_ * seed.offset_R_lidar_).matrix().cast<float>();
         const Vec3f t = (seed.rot_ * seed.offset_t_lidar_).cast<float>();
@@ -503,7 +507,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 }
             }
         };
-        find_turn(blind_return);
+        find_turn(blind_return || partial_turn);
         // Recheck only during fast rotation when the sparse search missed a turn.
         if (bridge_yaw == 0. && coast_streak_ >= 4 && measures_.imu_.empty() && silence < .14 &&
             coast_rate_time_ == previous.timestamp_ && std::abs(coast_yaw_rate_) > .35)
@@ -947,6 +951,36 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             if (!short_outage || base < .16 * rays.size()) {
                 for (int i = 0; i <= 6; ++i) explore(previous.pos_ + chord * (double(i) / 6.));
             }
+            // A blind bend can couple transverse translation and tilt. With
+            // weak support, test offsets outside the propagated chord before
+            // trusting the tilt inferred from the remaining IMU samples.
+            bool cross_check = false;
+            const Vec3d spin = (seed.rot_ * previous.rot_.inverse()).log();
+            if (long_joint_gap && span > 1.5 && base < .125 * rays.size() &&
+                spin.head<2>().norm() > .05 && std::abs(spin.z()) < .7) {
+                const auto initial = best;
+                for (double heading : {spin.z(), yaw_hint}) {
+                    Candidate pivot{seed.pos_, Vec3d(0., 0., heading), 0.};
+                    for (int x=-3; x<=3; ++x)
+                        for (int y=-3; y<=3; ++y)
+                            for (int z=-1; z<=1; ++z) {
+                                Candidate p{seed.pos_+.4*Vec3d(x,y,z), Vec3d(0.,0.,heading), 0.};
+                                p.score=test(p,0,.16f);
+                                if (p.score>pivot.score) pivot=p;
+                            }
+                    explore(pivot.pos);
+                }
+                const double check0 = test(initial,1,.0625f), check1 = test(best,1,.0625f);
+                cross_check = std::min(best.score-initial.score, check1-check0) > .02*rays.size() &&
+                    // A transverse rescue needs independent overlap and must
+                    // not explain missing horizontal travel by a height jump.
+                    std::min(best.score,check1) > .20*rays.size() &&
+                    std::abs(best.pos.z()-seed.pos_.z()) < (best.pos-seed.pos_).head<2>().norm() &&
+                    std::abs(best.angle.z()-spin.z()) < .18 && (best.pos-previous.pos_).norm() < 2.8*span;
+                if (!cross_check) best=initial;
+                LOG(INFO) << "Recovery cross " << cross_check << " " << best.angle.transpose()
+                          << " " << (best.pos-seed.pos_).transpose() << " " << check1/rays.size();
+            }
             const auto original = best;
             const bool turn = std::abs(best.angle.z()) > .25;
             const bool weak_seed = base < .14 * rays.size() && best.score > base + 10.;
@@ -1047,7 +1081,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 (best.pos-seed.pos_).norm() < 2.5 &&
                 (best.pos-previous.pos_).norm() > .25 * span &&
                 std::min(best.score-base,check-held) > .10*rays.size() && std::min(best.score,check) > .22*rays.size();
-            const bool regular = !sparse && (confirmed || std::abs(best.angle.z()) > .35 ||
+            const bool regular = !sparse && (cross_check || confirmed || std::abs(best.angle.z()) > .35 ||
                                  translation || (uncertain && best.score > original.score));
             if (!regular && restart.score > best.score) {
                 best = restart;
@@ -1064,7 +1098,12 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             const bool counter_turn = gyro_turn && measures_.imu_.size() >= 12 &&
                 prior_yaw * yaw_hint < 0. && std::abs(best.angle.z() - yaw_hint) < .10 &&
                 std::min(best.score, check) > .11 * rays.size();
-            const bool verified_short = !short_outage ||
+            const bool missed_bend = short_outage && !sparse && std::abs(prior_yaw) < .06 &&
+                std::abs(best.angle.z()) > .14 && std::abs(best.angle.z()) < .35 &&
+                std::abs(yaw_hint) < .1 && (best.pos-previous.pos_).norm() < 3.*span &&
+                std::min(best.score,check) > .16*rays.size() &&
+                std::min(best.score-base,check-held) > .075*rays.size();
+            const bool verified_short = !short_outage || missed_bend ||
                 (base < .16 * rays.size() && std::abs(best.angle.z()) > .35 &&
                  std::abs(best.angle.z()) <= 2. * span && yaw_disagreement > (gyro_turn ? .12 : .2) &&
                  (best.pos - previous.pos_).norm() <= 3. * span &&
@@ -1169,7 +1208,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                     break;
                 }
             }
-            if (!ambiguous_turn && !reversal && verified_short && (verified || regular || braking) && best.score > base + 10 && check > held + 8 &&
+            if (!ambiguous_turn && !reversal && verified_short && (verified || regular || braking || missed_bend) && best.score > base + 10 && check > held + 8 &&
                 std::min(best.score, check) > .08 * rays.size()) {
                 seed.pos_ = best.pos;
                 seed.rot_ = rotation(best.angle) * previous.rot_;
@@ -2385,9 +2424,11 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
             }
             auto peaks = place165::Search(rays, count, fetch, seed.id < 0 ? nullptr : &seed);
             if (seed.id < 0) {
-                place165::RefineNeighbourhood(rays, archived, fetch, [&](int id) -> Vec3f {
+                auto centre = [&](int id) -> Vec3f {
                     return view_at(id)->GetLIOPose().translation().cast<float>();
-                }, peaks);
+                };
+                place165::RefineNeighbourhood(rays, archived, fetch, centre, peaks);
+                place165::SearchSubmaps(rays, archived, fetch, centre, peaks);
             }
             // Weak polar overlap at a corner can put all of the headings in
             // the wrong basin. Use a bounded snapshot of committed cells,
@@ -2395,7 +2436,7 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
             // Only its keyframe support competes with the archive scores.
             if (seed.id < 0 && !peaks.empty() && peaks.front().support < .46f &&
                 std::any_of(peaks.begin(), peaks.end(), [&](const auto &p) {
-                    return p.id == count-1 && p.rank < .30f;
+                    return p.id == count-1 && (p.rank < .30f || p.support < .36f);
                 })) {
                 const Vec3f base = view_at(count-1)->GetLIOPose().translation().cast<float>();
                 place165::Points cloud, train, check_rays;
@@ -2640,7 +2681,7 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
         const double support=ViewSupport(view,target.inverse()*live);
         independent=support>.32 || (support>.10 && match_fraction>.62);
         LOG(INFO) << "View verify " << std::setprecision(16) << lidar_end_time_ << " fit " << support;
-    } else if (propose || witness_.wins || witness_.probation) {
+    } else if (propose || witness_.wins || witness_.probation || witness_.requires_history) {
         const SE3 pose = state_point_.GetPose();
         const auto fit = CompareHistory(state_point_, pose, witness_.since,
             propose ? std::clamp(silence*2.+.8,2.,3.1) : 0., witness_.wins ? witness_.correction * pose : pose);
@@ -2669,7 +2710,7 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
         }
     }
     const double held = lidar_end_time_ - witness_.since;
-    if (independent && !witness_.probation && !witness_.wins && !corrected && held == 0. &&
+    if (independent && !witness_.probation && !witness_.requires_history && !witness_.wins && !corrected && held == 0. &&
         lidar_end_time_ >= witness_.release_after) {
         witness_.since=-1.;
         witness_.weak=0;
@@ -2683,7 +2724,8 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
             delayed_scans_.pop_front();
         const int origin = witness_.anchor;
         if (witness_.Ready(lidar_end_time_, match_fraction, !witness_.wins && !corrected &&
-                            effect_feat_num_>=100 && (witness_.probation ? independent && held>0. : independent || silence<.6))) {
+                            effect_feat_num_>=100 && (witness_.probation ? independent && held>0. : independent || silence<.6),
+                            independent && held>0.)) {
             pending_scans_.clear();
             if (origin>=0) pending_view_origin_=std::min(origin,int(all_keyframes_.size())-1);
             LOG(INFO) << "History resume after " << held;
@@ -2751,9 +2793,13 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     // Soften the tilt command near gravity noise without weakening the
     // normal matrix or amplifying uncertain measurements after an outage.
     if (!walls && stable >= 160.) {
-        err *= e / std::hypot(e,.003);
+        err *= e / std::hypot(e,.001);
         // Only amplify a fresh accepted observation under sustained continuity.
-        if (gravity_pose_.refreshed) err *= 1.25;
+        if (gravity_pose_.refreshed) {
+            const Vec3d sensed = ref.rot_ * ref.ba_ - ref.grav_.vec_;
+            const double agree = (sensed.normalized() - up).norm();
+            err *= 1.25 + std::clamp(1. - agree / .015, 0., 1.) * std::min(1., speed);
+        }
     }
     const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
     const int n = effect_feat_num_;

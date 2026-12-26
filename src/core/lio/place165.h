@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace lightning::place165 {
@@ -290,6 +291,72 @@ void RefineNeighbourhood(const Points &query, int archived, Fetch fetch, Centre 
     if (probe.support < .20f) return;
     peaks.insert(std::upper_bound(peaks.begin(), peaks.end(), probe,
         [](const Peak &a, const Peak &b) { return a.support > b.support; }), probe);
+}
+
+// A single sweep can see too little of an old place, particularly after
+// a turn. Build a small temporary target around at most three distinct
+// archived centres. Do not look up or score by the current world position.
+// A multi-frame proposal must still match a real, individual keyframe.
+template<class Fetch, class Centre>
+void SearchSubmaps(const Points &query, int archived, Fetch fetch, Centre centre,
+                   std::vector<Peak> &peaks) {
+    if (archived < 4 || peaks.empty() || peaks.front().support >= .30f) return;
+    Points train, check;
+    Split(query, train, check);
+    if (std::min(train.size(), check.size()) < 64) return;
+    std::vector<int> anchors;
+    auto add = [&](int id) {
+        if (id < 0 || id >= archived || anchors.size() == 3) return;
+        const V base = centre(id);
+        if (!base.allFinite()) return;
+        for (int x : anchors) if ((centre(x)-base).squaredNorm() < 9.f) return;
+        anchors.push_back(id);
+    };
+    // Include the oldest retained view so decimation cannot remove a
+    // loop across the history boundary. Other centres follow retrieval.
+    add(0);
+    for (const auto &p : peaks) add(p.id);
+    Field field;
+    for (const int id : anchors) {
+        const V base = centre(id);
+        Points target;
+        std::vector<std::pair<int,Points>> members;
+        for (int delta : {0,-1,1,-2,2,-3,3}) {
+            const int j=id+delta;
+            if (j<0 || j>=archived) continue;
+            const V shift = centre(j)-base;
+            if (!shift.allFinite() || shift.squaredNorm()>16.f) continue;
+            Points cloud;
+            fetch(j,4096,cloud);
+            if (cloud.size()<240) continue;
+            for (const auto &x : cloud) target.push_back(x+shift);
+            members.emplace_back(j,std::move(cloud));
+        }
+        if (members.size()<2) continue;
+        field.Build(target);
+        Peak proposal=field.Sweep(train,id);
+        if (proposal.id < 0) continue;
+        field.Align(train,proposal);
+        if (field.Score(train,proposal)<.28f) continue;
+        float best=0.f;
+        Peak chosen;
+        for (auto &item : members) {
+            field.Build(item.second);
+            Peak trial=proposal;
+            trial.id=item.first;
+            trial.offset+=base-centre(trial.id);
+            const float score=field.Score(train,trial);
+            if (score>best) { best=score; chosen=trial; }
+        }
+        if (best<.18f) continue;
+        Points cloud;
+        fetch(chosen.id,6144,cloud);
+        field.Build(cloud);
+        chosen.support=field.Score(check,chosen);
+        if (chosen.support < .20f) continue;
+        peaks.insert(std::upper_bound(peaks.begin(),peaks.end(),chosen,
+            [](const Peak &a,const Peak &b){return a.support>b.support;}),chosen);
+    }
 }
 
 }  // namespace lightning::place165

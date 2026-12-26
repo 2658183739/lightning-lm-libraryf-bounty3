@@ -1,5 +1,7 @@
 # v1.67.0-exp1 · 边界航向冲突修正 与复测记录（2026-12-22）
 
+> 数据集更正：以下 57 组固定测试和 5 组平移丢包测试使用 M20 Pro 室外闭环录包 `field_0.db3`（约 357 秒）。LibraryF 是赛道名称，图书馆录包 `libraryf_0.db3` 未用于这两组统计。
+
 基线：v1.66.0-exp8（afb17d0，源码 sha256 53b9156d…）
 候选：在 afb17d0 上 +19/−1 行，只改 `src/core/lio/laser_mapping.cc`，源码 sha256 `4f43fedcc22fed47af08a3b63a6b946186ed267c91bcbdb11c06842058471e5c`；补丁 `outputs/v167/exp9-boundary-conflict.patch`。
 

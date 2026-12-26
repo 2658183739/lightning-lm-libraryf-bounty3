@@ -1,6 +1,8 @@
 # LibraryF v1.67.0-exp1 · 边界航向冲突修正
 
-本次只发布离线实验分支。基线为 v1.66.0-exp8（tag `1951e44`，分支指针 `afb17d0`），只改 `src/core/lio/laser_mapping.cc`（+19/−1 行；源码 sha256 `4f43fedcc22fed47af08a3b63a6b946186ed267c91bcbdb11c06842058471e5c`）。构建与原始数据入口见[前版复现说明](../v160/README.md)。**x86-64 离线结果；M20、ARM64 与未见路线仍待验证。**
+> 数据集更正：以下 57 组固定测试和 5 组平移丢包测试使用 M20 Pro 室外闭环录包 `field_0.db3`（约 357 秒）。LibraryF 是赛道名称，图书馆录包 `libraryf_0.db3` 未用于这两组统计。
+
+本次只发布离线实验分支。基线为 v1.66.0-exp8（tag `1951e44`，分支指针 `afb17d0`），只改 `src/core/lio/laser_mapping.cc`（+19/−1 行；源码 sha256 `4f43fedcc22fed47af08a3b63a6b946186ed267c91bcbdb11c06842058471e5c`）。构建与原始数据入口见[前版复现说明](../v160/README.md)。**x86-64 离线结果；M20 实机、ARM64 与未见路线仍待验证。**
 
 ## 修的是哪一次失效
 
