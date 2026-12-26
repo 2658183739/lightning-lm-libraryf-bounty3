@@ -428,11 +428,6 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     // Use only rays inside the integration interval, hold out alternate
     // rays and require a margin over the actual IMU prediction on both.
     const bool recent_loss = lidar_end_time_ < sparse_returns_until_ || lidar_end_time_ < lidar_recovery_until_;
-    // A preceding joint gap resets the normal-cadence coast streak. A
-    // zero-rotation fallback supplies no directional evidence in this case.
-    const bool clustered_turn = field && lidar_end_time_ < sparse_returns_until_ && QuarantinedLayer() &&
-                                measures_.imu_.size() < 5 &&
-                                std::abs((kf_.GetX().rot_ * previous.rot_.inverse()).log().z()) < .15 * silence;
     const bool blind_return = recent_loss && silence >= .15 && measures_.imu_.empty() &&
         (kf_.GetX().rot_ * previous.rot_.inverse()).log().norm() < 1.e-5;
     const bool partial_turn = field && health == InputHealth::InertialGap &&
@@ -440,7 +435,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         measures_.imu_.size() < 130. * silence &&
         std::abs((kf_.GetX().rot_ * previous.rot_.inverse()).log().z()) > .10;
     if (field && health == InputHealth::InertialGap && silence >= .06 && silence <= .25 &&
-        ((coast_streak_ >= 1 && !recent_loss) || blind_return || partial_turn || clustered_turn) &&
+        ((coast_streak_ >= 1 && !recent_loss) || blind_return || partial_turn) &&
         scan_undistort_->size() >= 600 && (measures_.imu_.size() < 5 || partial_turn) && bridge_yaw == 0.) {
         const auto seed = kf_.GetX();
         const Mat3f R = (seed.rot_ * seed.offset_R_lidar_).matrix().cast<float>();
@@ -475,8 +470,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                         const auto& ray = rays[k];
                         PointType pt{};
                         pt.getVector3fMap() = Eigen::AngleAxisf(angle * ray.u, Vec3f::UnitZ()) * ray.x + origin;
-                        float d = ivox_->CappedSquaredDistance(pt, .25f);
-                        if (clustered_turn) d = QuarantinedLayer()->CappedSquaredDistance(pt, d);
+                        const float d = ivox_->CappedSquaredDistance(pt, .25f);
                         sum += std::max(0.f, 1.f - d / .25f);
                     }
                     return sum;
@@ -510,13 +504,13 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                     }
                     const double held = score(0., 1);
                     if (score(yaw, 1) > held + (diverse ? std::max(9., .18*held) : 2.)) {
-                        bridge_yaw = clustered_turn && !diverse ? .75 * yaw : yaw;
+                        bridge_yaw = yaw;
                         LOG(INFO) << "Time-resolved turn " << yaw << " support " << base << " -> " << best;
                     }
                 }
             }
         };
-        find_turn((blind_return || partial_turn) && !clustered_turn);
+        find_turn(blind_return || partial_turn);
         // Recheck only during fast rotation when the sparse search missed a turn.
         if (bridge_yaw == 0. && coast_streak_ >= 4 && measures_.imu_.empty() && silence < .14 &&
             coast_rate_time_ == previous.timestamp_ && std::abs(coast_yaw_rate_) > .35)
@@ -937,9 +931,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             auto rotation = [](const Vec3d &a) {
                 return Sophus::SO3d::exp(Vec3d(a.x(), a.y(), 0.)) * Sophus::SO3d::exp(Vec3d(0., 0., a.z()));
             };
-            IVoxType::ScoreCache cache(*ivox_);
-            std::unique_ptr<IVoxType::ScoreCache> recent;
-            if (QuarantinedLayer()) recent = std::make_unique<IVoxType::ScoreCache>(*QuarantinedLayer());
+            auto* overlay = QuarantinedLayer();
+            IVoxType::ScoreCache cache(overlay ? *overlay : *ivox_, overlay ? ivox_.get() : nullptr);
             auto test = [&](const Candidate &c, size_t split, float r) {
                 const Mat3f rot = rotation(c.angle).matrix().cast<float>();
                 const Vec3f origin = c.pos.cast<float>();
@@ -947,7 +940,6 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 for (size_t k = split; k < rays.size(); k += 2) {
                     const Vec3f query = rot * rays[k] + origin;
                     float d = cache.Distance(query, r);
-                    if (recent) d = recent->Distance(query, d);
                     sum += std::max(0.f, 1.f - d / r);
                 }
                 return sum;
@@ -1116,16 +1108,9 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 const double lift = std::min(best.score-base,validation-held);
                 const bool gyro_support = measures_.imu_.size() >= 12 && std::abs(yaw_hint) > .25 &&
                     best.angle.z() * yaw_hint > .05 && std::abs(best.angle.z()-yaw_hint) < .16;
-                // With a large held-out gain, a forward arc near the measured
-                // speed can disambiguate a coasting turn even when few beams
-                // see the frozen map. Keep the independent motion test tight.
-                const Vec3d arc_body = previous.rot_.inverse() * (best.pos - previous.pos_);
-                const bool supported_arc = long_joint_gap && span >= 1.5 && v0 > .5 && lift > .080 * rays.size() &&
-                                           std::abs(best.angle.z()) < .45 && std::abs(arc_body.x() / span - v0) < .5 &&
-                                           std::abs(arc_body.y()) < .35 * span && std::abs(arc_body.z()) < .20 * span;
                 confirmed =
                     high >= 0. &&
-                    std::min(best.score, validation) > (gyro_support || supported_arc ? .13 : .18) * rays.size() &&
+                    std::min(best.score, validation) > (gyro_support ? .13 : .18) * rays.size() &&
                     lift > .032 * rays.size() &&
                     ((best.pos - seed.pos_).norm() > .5 ||
                      std::abs((rotation(best.angle) * previous.rot_ * seed.rot_.inverse()).log().z()) > .08);
@@ -1708,10 +1693,10 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                              witness_.candidate < 0 && !history_jump && effect_feat_num_ >= 100 &&
                              match_fraction >= .26;
     // Keep point-to-plane associations across close successive coasts.
-    // Discard provisional voxels once fresh scans have rebuilt support.
+    // A pose correction invalidates the local frame. Otherwise keep
+    // the bounded overlay only inside the existing recovery window.
     const bool carry_overlay = QuarantinedLayer() && !history_jump && !RelockPending() &&
-                               (protect || (lidar_end_time_ < lidar_recovery_until_ &&
-                                            lidar_end_time_ - std::max(last_lidar_gap_, witness_.imu_gap) < 5.));
+                               (protect || lidar_end_time_ < lidar_recovery_until_);
     auto *scratch = QuarantinedLayer(provisional || carry_overlay);
     if (trusted_output) {
         Timer::Evaluate([&, this]() { MapIncremental(); }, "    Incremental Mapping");
@@ -2277,8 +2262,8 @@ void LaserMapping::MapIncremental(IVoxType *scratch) {
     Timer::Evaluate(
         [&, this]() {
             if (!scratch && QuarantinedLayer()) {
-                QuarantinedLayer()->AddPoints(points_to_add, ivox_.get());
-                QuarantinedLayer()->AddPoints(point_no_need_downsample, ivox_.get());
+                QuarantinedLayer()->FollowTrusted(points_to_add);
+                QuarantinedLayer()->FollowTrusted(point_no_need_downsample);
             }
             auto *const grid = scratch ? scratch : ivox_.get();
             auto *const parent = scratch ? ivox_.get() : nullptr;
@@ -2301,8 +2286,8 @@ double LaserMapping::SupportScore(const std::vector<Vec3f> &rays, const Vec3f &o
     for (size_t k = split; k < rays.size(); k += 2) {
         PointType pt{};
         pt.getVector3fMap() = rotation * rays[k] + origin;
-        float d = (fixed ? fixed : ivox_.get())->CappedSquaredDistance(pt, radius_sq);
-        if (fixed && fixed == QuarantinedLayer()) d = ivox_->CappedSquaredDistance(pt, d);
+        const float d = (fixed ? fixed : ivox_.get())->CappedSquaredDistance(
+            pt, radius_sq, fixed && fixed == QuarantinedLayer() ? ivox_.get() : nullptr);
         sum += std::max(0.f, 1.f - d / radius_sq);
     }
     return sum;
@@ -2905,12 +2890,6 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
         const double angle=(other.so3()*pose.so3().inverse()).log().norm();
         const int step = witness_.wins;
         const bool accepted = witness_.Vote(pose, other, fit.enough, fit.score, gain);
-        // A coasting innovation can be a correct IEKF update. Permit an
-        // early release only when a pre-gap submap independently confirms
-        // the live pose, and no competing alignment explains it better.
-        if (independent && match_fraction > .76 && fit.live > .40 && gain < .025 && witness_.since == lidar_end_time_ &&
-            !witness_.requires_history && !witness_.wins && !witness_.probation && !accepted)
-            witness_.release_after = lidar_end_time_;
         LOG(INFO) << "History vote " << std::setprecision(16) << lidar_end_time_ << " step " << step
                   << " gain " << gain << " score " << fit.score << " distance " << distance
                   << " angle " << angle << " live " << fit.live << " pass " << (accepted || witness_.wins > 0);

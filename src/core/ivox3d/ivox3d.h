@@ -79,6 +79,17 @@ class IVox {
      * @param points_to_add
      */
     void AddPoints(const PointVector& points_to_add, IVox* frozen = nullptr);
+
+    // Merge verified observations only into cells already shadowing the
+    // parent. All other cells fall through, so normal driving cannot evict
+    // provisional geometry simply by allocating duplicates of trusted cells.
+    void FollowTrusted(const PointVector& points) {
+        ++generation_;
+        for (const auto& pt : points) {
+            auto it = Find(Pos2Grid(math::ToEigen<float, dim>(pt)));
+            if (it != grids_cache_.end()) it->second.InsertPoint(pt);
+        }
+    }
     IVox(const IVox&) = delete;
     IVox& operator=(const IVox&) = delete;
 
@@ -110,14 +121,24 @@ class IVox {
 
     // Recovery scoring uses only min(distance^2, cap), never the identity
     // of a nearest point. Visit the same cells without sorting or storing hits.
-    float CappedSquaredDistance(const PointType& pt, float cap) {
+    // A copied cell already includes the surviving parent returns. Combining
+    // distances from both layers would resurrect evicted (stale) returns.
+    NodeType* FindCell(const KeyType& key, IVox* parent = nullptr) {
+        const auto it = Find(key);
+        if (it != grids_cache_.end()) return &it->second;
+        if (!parent) return nullptr;
+        const auto back = parent->Find(key);
+        return back == parent->grids_cache_.end() ? nullptr : &back->second;
+    }
+
+    float CappedSquaredDistance(const PointType& pt, float cap, IVox* parent = nullptr) {
         static_assert(node_type == IVoxNodeType::XYZ && dim == 3);
         const auto key = Pos2Grid(math::ToEigen<float, dim>(pt));
         const Eigen::Vector3f query = pt.getVector3fMap();
         for (const auto& delta : nearby_grids_) {
-            const auto iter = Find(key + delta);
-            if (iter == grids_cache_.end()) continue;
-            const auto& node = iter->second;
+            auto* cell = FindCell(key + delta, parent);
+            if (!cell) continue;
+            const auto& node = *cell;
             for (size_t i = 0; i < node.Size(); ++i) {
                 const Eigen::Vector3f diff = node.GetPoint(i).getVector3fMap() - query;
                 cap = std::min(cap, diff.squaredNorm());
@@ -131,12 +152,15 @@ class IVox {
     // ray without chasing up to 27 pointers. Never cache a distance.
     class ScoreCache {
        public:
-        explicit ScoreCache(IVox& grid) : grid_(grid), cells_(32768), generation_(grid.generation_) {
+        explicit ScoreCache(IVox& grid, IVox* parent = nullptr)
+            : grid_(grid), parent_(parent), cells_(32768), generation_(grid.generation_),
+              parent_generation_(parent ? parent->generation_ : 0) {
             points_.reserve(limit);
         }
         float Distance(const Eigen::Vector3f& query, float cap) {
             static_assert(node_type == IVoxNodeType::XYZ && dim == 3);
-            if (grid_.generation_ != generation_) {
+            if (grid_.generation_ != generation_ || (parent_ && parent_->generation_ != parent_generation_)) {
+                if (parent_) parent_generation_ = parent_->generation_;
                 generation_ = grid_.generation_;
                 points_.clear();
                 ++epoch_;
@@ -148,10 +172,10 @@ class IVox {
                 nb.count = 0;
                 size_t count = 0;
                 for (const auto& delta : grid_.nearby_grids_) {
-                    const auto it = grid_.Find(key + delta);
-                    if (it == grid_.grids_cache_.end()) continue;
-                    nb.nodes[nb.count++] = &it->second;
-                    count += it->second.Size();
+                    auto* cell = grid_.FindCell(key + delta, parent_);
+                    if (!cell) continue;
+                    nb.nodes[nb.count++] = cell;
+                    count += cell->Size();
                 }
                 if (count > limit) {
                     for (int j = 0; j < nb.count; ++j)
@@ -185,9 +209,10 @@ class IVox {
             unsigned first, end;
         };
         IVox& grid_;
+        IVox* parent_;
         std::vector<Entry> cells_;
         std::vector<Eigen::Vector3f> points_;
-        uint64_t generation_, epoch_ = 1;
+        uint64_t generation_, parent_generation_, epoch_ = 1;
     };
 
     void RecentSamples(const Eigen::Vector3f& origin, std::vector<Eigen::Vector3f>& out) const {
