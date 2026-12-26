@@ -24,21 +24,24 @@ struct SearchField {
     static constexpr float scale = 4.f;
     std::vector<uint8_t> density;
 
-    static int index(const Cell &d) { return (d.z()*n + d.y())*n + d.x(); }
-    static Cell cell(const Vec3f &p) { return (p.array()*scale + .5f).floor().cast<int>(); }
+    static int index(const Cell &d) { return (d.z() * n + d.y()) * n + d.x(); }
+    static Cell cell(const Vec3f &p) { return (p.array() * scale + .5f).floor().cast<int>(); }
 
-    explicit SearchField(const std::vector<Vec3f> &points) : density(n*n*depth) {
+    explicit SearchField(const std::vector<Vec3f> &points) : density(n * n * depth) {
         for (const auto &p : points) {
             if (!p.allFinite() || p.cwiseAbs().maxCoeff() > 32.f) continue;
             const auto d = cell(p);
-            if (std::abs(d.x()) >= n/2-2 || std::abs(d.y()) >= n/2-2 || std::abs(d.z()) >= depth/2-2) continue;
-            uint8_t *v = density.data() + density.size()/2 + n*n/2 + n/2 + index(d);
+            if (std::abs(d.x()) >= n / 2 - 2 || std::abs(d.y()) >= n / 2 - 2 || std::abs(d.z()) >= depth / 2 - 2)
+                continue;
+            uint8_t *v = density.data() + density.size() / 2 + n * n / 2 + n / 2 + index(d);
             if (*v == 4) continue;
-            for (int z=-2; z<=2; ++z) for (int y=-2; y<=2; ++y) for (int x=-2; x<=2; ++x) {
-                const int shell = std::max({std::abs(x), std::abs(y), std::abs(z)});
-                auto &w = v[(z*n+y)*n+x];
-                w = std::max(w, uint8_t(4 >> shell));
-            }
+            for (int z = -2; z <= 2; ++z)
+                for (int y = -2; y <= 2; ++y)
+                    for (int x = -2; x <= 2; ++x) {
+                        const int shell = std::max({std::abs(x), std::abs(y), std::abs(z)});
+                        auto &w = v[(z * n + y) * n + x];
+                        w = std::max(w, uint8_t(4 >> shell));
+                    }
         }
     }
 
@@ -49,8 +52,9 @@ struct SearchField {
         for (const Vec3f &p : rays) {
             if (!p.allFinite() || p.squaredNorm() < 4.f || p.squaredNorm() > 625.f) continue;
             const auto q = cell(p);
-            if (std::abs(q.x()) >= n/2-xy || std::abs(q.y()) >= n/2-xy || std::abs(q.z()) >= depth/2-z) continue;
-            offsets.push_back(index(q) + (depth/2*n + n/2)*n + n/2);
+            if (std::abs(q.x()) >= n / 2 - xy || std::abs(q.y()) >= n / 2 - xy || std::abs(q.z()) >= depth / 2 - z)
+                continue;
+            offsets.push_back(index(q) + (depth / 2 * n + n / 2) * n + n / 2);
         }
         return offsets;
     }
@@ -61,43 +65,45 @@ struct SearchField {
         const auto *data = density.data();
         const int shift = index(d);
         int score = 0;
-        for (int j=0; j<count; j+=step) score += data[offsets[j]+shift];
-        const float fit = .25f * score / ((count+step-1)/step);
+        for (int j = 0; j < count; j += step) score += data[offsets[j] + shift];
+        const float fit = .25f * score / ((count + step - 1) / step);
         // Weak, bounded preference for physically plausible motion among repeated bays.
-        return {d, fit, fit - .0024f * std::min(36.f, d.squaredNorm()/(scale*scale))};
+        return {d, fit, fit - .0024f * std::min(36.f, d.squaredNorm() / (scale * scale))};
     }
 
     Peak translate(const std::vector<Vec3f> &rays, float &margin) const {
         auto offsets = raster(rays, 26, 8);
         if (offsets.size() < 180) return {};
         std::vector<Peak> coarse;
-        coarse.reserve(23*23*7);
-        for (int z=-6; z<=6; z+=2) for (int y=-22; y<=22; y+=2) for (int x=-22; x<=22; x+=2)
-            coarse.push_back(evaluate(offsets, 350, {x,y,z}));
-        std::partial_sort(coarse.begin(), coarse.begin()+250, coarse.end(),
+        coarse.reserve(23 * 23 * 7);
+        for (int z = -6; z <= 6; z += 2)
+            for (int y = -22; y <= 22; y += 2)
+                for (int x = -22; x <= 22; x += 2) coarse.push_back(evaluate(offsets, 350, {x, y, z}));
+        std::partial_sort(coarse.begin(), coarse.begin() + 250, coarse.end(),
                           [](const Peak &a, const Peak &b) { return a.fit > b.fit; });
         std::vector<Cell> selected;
         std::vector<Peak> refined;
         Peak best;
-        for (size_t i=0; i<250 && selected.size()<12; ++i) {
+        for (size_t i = 0; i < 250 && selected.size() < 12; ++i) {
             const auto &d = coarse[i].cell;
-            if (std::any_of(selected.begin(), selected.end(), [&](const Cell &p) {
-                return (p-d).squaredNorm() < 15;
-            })) continue;
+            if (std::any_of(selected.begin(), selected.end(),
+                            [&](const Cell &p) { return (p - d).squaredNorm() < 15; }))
+                continue;
             selected.push_back(d);
-            for (int z=-2; z<=2; ++z) for (int y=-2; y<=2; ++y) for (int x=-2; x<=2; ++x) {
-                const auto q = evaluate(offsets, 800, d + Cell(x,y,z));
-                if (q.rank > best.rank) best = q;
-                refined.push_back(q);
-            }
+            for (int z = -2; z <= 2; ++z)
+                for (int y = -2; y <= 2; ++y)
+                    for (int x = -2; x <= 2; ++x) {
+                        const auto q = evaluate(offsets, 800, d + Cell(x, y, z));
+                        if (q.rank > best.rank) best = q;
+                        refined.push_back(q);
+                    }
         }
         margin = best.rank;
-        for (const auto &q : refined) if ((q.cell-best.cell).squaredNorm()>16)
-            margin = std::min(margin, best.rank-q.rank);
+        for (const auto &q : refined)
+            if ((q.cell - best.cell).squaredNorm() > 16) margin = std::min(margin, best.rank - q.rank);
         return best;
     }
 };
-
 
 // A position-free search over retained geometry. Rotation about gravity is
 // unknown. Never substitute the filter pose for a geometric observation.
@@ -109,11 +115,11 @@ using Cloud = std::vector<Vec3f>;
 
 float medianAxis(const Cloud &points, int axis, size_t count) {
     std::vector<float> v;
-    for (size_t i=0; i<std::min(points.size(),count); ++i)
+    for (size_t i = 0; i < std::min(points.size(), count); ++i)
         if (points[i].allFinite()) v.push_back(points[i][axis]);
     if (v.empty()) return 0.f;
-    std::nth_element(v.begin(), v.begin()+v.size()/2, v.end());
-    return v[v.size()/2];
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
 }
 
 struct Match {
@@ -122,72 +128,75 @@ struct Match {
 };
 
 bool sameView(const View &a, const View &b, float radius, float angle) {
-    return (a.cell-b.cell).squaredNorm() <= radius*radius &&
-           std::fabs(std::remainder(a.yaw-b.yaw,360.f)) <= angle;
+    return (a.cell - b.cell).squaredNorm() <= radius * radius &&
+           std::fabs(std::remainder(a.yaw - b.yaw, 360.f)) <= angle;
 }
 
-Vec3f spin(const Vec3f &p, float c, float s) {
-    return {c*p.x()-s*p.y(), s*p.x()+c*p.y(), p.z()};
-}
+Vec3f spin(const Vec3f &p, float c, float s) { return {c * p.x() - s * p.y(), s * p.x() + c * p.y(), p.z()}; }
 
 constexpr float rad = .01745329252f;
 struct Survey {
-    static constexpr int n = 96, depth = 32, dx = 18, dz = 5;
+    static constexpr int n = 96, depth = 32;
     std::vector<uint8_t> field;
-    static int idx(int x, int y, int z) { return (z*n+y)*n+x; }
+    static int idx(int x, int y, int z) { return (z * n + y) * n + x; }
 
-    explicit Survey(const Cloud &points) : field(n*n*depth) {
+    explicit Survey(const Cloud &points) : field(n * n * depth) {
         for (const Vec3f &p : points) {
             if (!p.allFinite() || p.cwiseAbs().maxCoeff() > 48.f) continue;
-            const auto d = (p.array()+.5f).floor().cast<int>().eval();
-            if (std::abs(d.x())>=n/2-1 || std::abs(d.y())>=n/2-1 || std::abs(d.z())>=depth/2-1) continue;
-            auto *v = field.data()+idx(n/2+d.x(),n/2+d.y(),depth/2+d.z());
+            const auto d = (p.array() + .5f).floor().cast<int>().eval();
+            if (std::abs(d.x()) >= n / 2 - 1 || std::abs(d.y()) >= n / 2 - 1 || std::abs(d.z()) >= depth / 2 - 1)
+                continue;
+            auto *v = field.data() + idx(n / 2 + d.x(), n / 2 + d.y(), depth / 2 + d.z());
             if (*v == 4) continue;
-            for (int z=-1; z<=1; ++z) for (int y=-1; y<=1; ++y) for (int x=-1; x<=1; ++x) {
-                auto &w = v[idx(x,y,z)];
-                w = std::max(w, uint8_t(4-std::min(3,x*x+y*y+z*z+1)));
-            }
+            for (int z = -1; z <= 1; ++z)
+                for (int y = -1; y <= 1; ++y)
+                    for (int x = -1; x <= 1; ++x) {
+                        auto &w = v[idx(x, y, z)];
+                        w = std::max(w, uint8_t(4 - std::min(3, x * x + y * y + z * z + 1)));
+                    }
             *v = 4;
         }
     }
 
+    template <int dx = 18, int dz = 5>
     void sweep(const Cloud &rays, float yaw, std::vector<View> &out) const {
-        const float c = std::cos(rad*yaw), s = std::sin(rad*yaw);
+        const float c = std::cos(rad * yaw), s = std::sin(rad * yaw);
         std::vector<int> pix;
-        for (size_t j=0; j<rays.size(); j+=std::max<size_t>(1,rays.size()/105)) {
-            const auto q = (spin(rays[j],c,s).array()+.5f).floor().cast<int>().eval();
-            if (std::abs(q.z()) < depth/2-dz)
-                pix.push_back(idx(n/2+q.x(),n/2+q.y(),depth/2+q.z()));
+        for (size_t j = 0; j < rays.size(); j += std::max<size_t>(1, rays.size() / 105)) {
+            const auto q = (spin(rays[j], c, s).array() + .5f).floor().cast<int>().eval();
+            if (std::abs(q.z()) < depth / 2 - dz)
+                pix.push_back(idx(n / 2 + q.x(), n / 2 + q.y(), depth / 2 + q.z()));
         }
-        if (pix.size()<60) return;
-        constexpr int width = 2*dx+1;
-        for (int z=-dz; z<=dz; ++z) for (int y=-dx; y<=dx; ++y) {
-            uint16_t row[width] = {};
-            const auto *base = field.data();
-            const int shift = idx(-dx,y,z);
-            for (int p : pix) {
-                const auto *v = base+(p+shift);
-                for (int x=0; x<width; ++x) row[x] += v[x];
+        if (pix.size() < 60) return;
+        constexpr int width = 2 * dx + 1;
+        for (int z = -dz; z <= dz; ++z)
+            for (int y = -dx; y <= dx; ++y) {
+                uint16_t row[width] = {};
+                const auto *base = field.data();
+                const int shift = idx(-dx, y, z);
+                for (int p : pix) {
+                    const auto *v = base + (p + shift);
+                    for (int x = 0; x < width; ++x) row[x] += v[x];
+                }
+                // Suppress adjacent samples along x before ranking.
+                for (int x = 0; x < width; ++x) {
+                    if ((x && row[x - 1] >= row[x]) || (x + 1 < width && row[x + 1] > row[x])) continue;
+                    const float fit = .25f * row[x] / pix.size();
+                    if (fit > .125f) out.push_back({Cell(x - dx, y, z) * 4, yaw, fit});
+                }
             }
-            // Suppress adjacent samples along x before ranking.
-            for (int x=0; x<width; ++x) {
-                if ((x && row[x-1]>=row[x]) || (x+1<width && row[x+1]>row[x])) continue;
-                const float fit = .25f * row[x] / pix.size();
-                if (fit>.125f) out.push_back({Cell(x-dx,y,z)*4, yaw, fit});
-            }
-        }
     }
 };
 
 // Keep spatially different explanations, including repeated corridors.
 std::vector<View> distinct(std::vector<View> &peaks, int count, float radius, float angle) {
-    const size_t n = std::min(peaks.size(),size_t(count*60));
-    std::partial_sort(peaks.begin(),peaks.begin()+n,peaks.end(),
-                      [](const View &a, const View &b) { return a.fit>b.fit; });
+    const size_t n = std::min(peaks.size(), size_t(count * 60));
+    std::partial_sort(peaks.begin(), peaks.begin() + n, peaks.end(),
+                      [](const View &a, const View &b) { return a.fit > b.fit; });
     std::vector<View> out;
-    for (size_t i=0; i<n && int(out.size())<count; ++i) {
+    for (size_t i = 0; i < n && int(out.size()) < count; ++i) {
         const auto &p = peaks[i];
-        if (std::none_of(out.begin(),out.end(),[&](const View &q) { return sameView(q,p,radius,angle); }))
+        if (std::none_of(out.begin(), out.end(), [&](const View &q) { return sameView(q, p, radius, angle); }))
             out.push_back(p);
     }
     return out;
@@ -195,32 +204,34 @@ std::vector<View> distinct(std::vector<View> &peaks, int count, float radius, fl
 
 View refine(const View &v, const SearchField &field, const Cloud &rays, bool fine) {
     View best;
-    const int step = fine ? 1 : 2, extent = step*2;
-    const size_t stride = std::max<size_t>(1,rays.size()/(fine ? 550 : 150));
+    const int step = fine ? 1 : 2, extent = step * 2;
+    const size_t stride = std::max<size_t>(1, rays.size() / (fine ? 550 : 150));
     const float spacing = fine ? .75f : 2.f;
     std::vector<int> offsets;
-    const size_t total = (rays.size()+stride-1)/stride;
+    const size_t total = (rays.size() + stride - 1) / stride;
     offsets.reserve(total);
-    for (int k=-2; k<=2; ++k) {
-        const float yaw = v.yaw+k*spacing;
-        const float c = std::cos(rad*yaw), s = std::sin(rad*yaw);
+    for (int k = -2; k <= 2; ++k) {
+        const float yaw = v.yaw + k * spacing;
+        const float c = std::cos(rad * yaw), s = std::sin(rad * yaw);
         offsets.clear();
-        for (size_t j=0; j<rays.size(); j+=stride) {
-            const Cell p = SearchField::cell(spin(rays[j],c,s))+v.cell;
-            if (std::abs(p.x())>=SearchField::n/2-extent || std::abs(p.y())>=SearchField::n/2-extent ||
-                std::abs(p.z())>=SearchField::depth/2-extent) continue;
-            offsets.push_back(SearchField::index(p)+int(field.density.size()/2)+
-                              (SearchField::n+1)*SearchField::n/2);
+        for (size_t j = 0; j < rays.size(); j += stride) {
+            const Cell p = SearchField::cell(spin(rays[j], c, s)) + v.cell;
+            if (std::abs(p.x()) >= SearchField::n / 2 - extent || std::abs(p.y()) >= SearchField::n / 2 - extent ||
+                std::abs(p.z()) >= SearchField::depth / 2 - extent)
+                continue;
+            offsets.push_back(SearchField::index(p) + int(field.density.size() / 2) +
+                              (SearchField::n + 1) * SearchField::n / 2);
         }
-        if (offsets.size()<total/3) continue;
-        for (int z=-extent; z<=extent; z+=step) for (int y=-extent; y<=extent; y+=step)
-            for (int x=-extent; x<=extent; x+=step) {
-                const int shift = SearchField::index({x,y,z});
-                int sum = 0;
-                for (const int offset : offsets) sum += field.density[offset+shift];
-                const float fit = .25f*sum/total;
-                if (fit > best.fit) best = {v.cell+Cell(x,y,z),yaw,fit};
-            }
+        if (offsets.size() < total / 3) continue;
+        for (int z = -extent; z <= extent; z += step)
+            for (int y = -extent; y <= extent; y += step)
+                for (int x = -extent; x <= extent; x += step) {
+                    const int shift = SearchField::index({x, y, z});
+                    int sum = 0;
+                    for (const int offset : offsets) sum += field.density[offset + shift];
+                    const float fit = .25f * sum / total;
+                    if (fit > best.fit) best = {v.cell + Cell(x, y, z), yaw, fit};
+                }
     }
     return best;
 }
@@ -229,166 +240,232 @@ struct Bounds {
     Vec3f last = Vec3f::Zero();
     float age = 1.e6f;
     float turn = 0.f;
+    Vec3f forward = Vec3f::UnitX();
     Vec3f velocity = Vec3f::Zero();
     bool coast = false, validate = false, retry = false, fallback = false;
     float heading_uncertainty = 0.f;
-    float cost(const View &v,const Vec3f &center) const {
-        if (!coast || age<=.01f || age>25.f) return 0.f;
-        const Vec3f delta = v.cell.cast<float>()/SearchField::scale+center-last;
-        const float heading = std::abs(std::remainder(v.yaw*rad-turn,360.f*rad));
-        if (age<6.6f && heading_uncertainty==0.f) { const float drift=(delta-velocity*age).norm()/(.48f+age*.43f);const float error=heading/(.12f+.15f*age); return .059f*std::log1p(.65f*drift*drift)+(.006f+.022f*std::min(1.f,velocity.head<2>().norm()))*std::log1p(error*error);}
-        const float denom = .48f + age*(velocity.head<2>().norm()>.6f ? .30f : .65f);
-        const float drift = (delta-velocity*age).norm()/denom;
-        if (heading_uncertainty>0.f) {
-            const float correction=std::abs(std::remainder(v.yaw*rad,360.f*rad));
-            return .14f*std::log1p(.55f*drift*drift) +
-                .08f*std::log1p(std::pow(correction/heading_uncertainty,2.f));
+    float cost(const View &v, const Vec3f &center) const {
+        if (!coast || age <= .01f || age > 25.f) return 0.f;
+        const Vec3f delta = v.cell.cast<float>() / SearchField::scale + center - last;
+        const float heading = std::abs(std::remainder(v.yaw * rad - turn, 360.f * rad));
+        if (age < 6.6f && heading_uncertainty == 0.f) {
+            const float drift = (delta - velocity * age).norm() / (.48f + age * .43f);
+            const float error = heading / (.12f + .15f * age);
+            return .059f * std::log1p(.65f * drift * drift) +
+                   (.006f + .022f * std::min(1.f, velocity.head<2>().norm())) * std::log1p(error * error);
         }
-        const float a=std::remainder(v.yaw*rad-turn,360.f*rad);
-        const float speed=velocity.head<2>().norm();
-        if(speed<.45f) return .046f*std::log1p(.48f*drift*drift)+.015f*std::log1p(heading*heading);
-        const float u = heading<.05f ? 1.f : std::sin(a)/a;
-        const float w = heading<.05f ? .5f*a : (1.f-std::cos(a))/a;
-        const float x = delta.head<2>().dot(velocity.head<2>())/speed;
-        const float y = (-delta.x()*velocity.y()+delta.y()*velocity.x())/speed;
-        const float along = .68f+age*.39f;
-        const float across = .70f+age*(.15f+.145f*heading);
-        const float h = .64f+age*.17f;
-        const float dx=(x-age*speed*u)/along,dy=(y-age*speed*w)/across;
-        return (.107f*std::log1p(.72f*(dx*dx+dy*dy)) + .016f*heading +
-               .046f*std::log1p(delta.z()*delta.z()/(h*h)));
+        const float denom = .48f + age * (velocity.head<2>().norm() > .6f ? .30f : .65f);
+        const float drift = (delta - velocity * age).norm() / denom;
+        if (heading_uncertainty > 0.f) {
+            const float correction = std::abs(std::remainder(v.yaw * rad, 360.f * rad));
+            return .14f * std::log1p(.55f * drift * drift) +
+                   .08f * std::log1p(std::pow(correction / heading_uncertainty, 2.f));
+        }
+        const float a = std::remainder(v.yaw * rad - turn, 360.f * rad);
+        const float speed = velocity.head<2>().norm();
+        if (speed < .45f && validate && age > 10.f) {
+            const float behind = std::max(0.f, -forward.dot(delta));
+            const float normal = delta.z() - forward.z() * forward.dot(delta);
+            return .022f * std::log1p(.48f * drift * drift) + .011f * heading +
+                   .12f * std::log1p(.28f * behind * behind) + .065f * std::log1p(.64f * normal * normal);
+        }
+        if (speed < .45f) return .046f * std::log1p(.48f * drift * drift) + .015f * std::log1p(heading * heading);
+        const float u = heading < .05f ? 1.f : std::sin(a) / a;
+        const float w = heading < .05f ? .5f * a : (1.f - std::cos(a)) / a;
+        const float x = delta.head<2>().dot(velocity.head<2>()) / speed;
+        const float y = (-delta.x() * velocity.y() + delta.y() * velocity.x()) / speed;
+        const float along = .68f + age * .39f;
+        const float across = .70f + age * (.15f + .145f * heading);
+        const float h = .64f + age * .17f;
+        const float dx = (x - age * speed * u) / along, dy = (y - age * speed * w) / across;
+        return ((validate && age > 10.f && !fallback ? .142f : .107f) * std::log1p(.72f * (dx * dx + dy * dy)) +
+                .016f * heading + .046f * std::log1p(delta.z() * delta.z() / (h * h)));
     }
     bool possible(const View &v, const Vec3f &center, float slack = 0.f) const {
-        if (age<=0.f || age>25.f) return true;
-        const float d = (v.cell.cast<float>()/SearchField::scale+center-last).norm();
-        const float angle = std::abs(std::remainder(v.yaw*rad-turn,360.f*rad));
-        return d <= .59f + 3.7f*age + slack && angle < .15f + 2.2f*age + .12f*slack;
+        if (age <= 0.f || age > 25.f) return true;
+        const float d = (v.cell.cast<float>() / SearchField::scale + center - last).norm();
+        const float angle = std::abs(std::remainder(v.yaw * rad - turn, 360.f * rad));
+        return d <= .59f + 3.7f * age + slack && angle < .15f + 2.2f * age + .12f * slack;
     }
 };
-
 
 // A laser hit behind many mapped surfaces is evidence *against* the pose.
 // A shorter live ray is not: it could have hit a newly arrived object.
 // Index directions on a small cube map. Reuse it for all candidate poses.
 class Sight {
     static constexpr int n = 112;
-    struct Hit { Vec3f dir; float distance; };
+    struct Hit {
+        Vec3f dir;
+        float distance;
+    };
     std::vector<int> slots;
     std::vector<Hit> samples;
 
     static int slot(const Vec3f &q) {
         const auto abs = q.cwiseAbs();
-        const int k = abs.x()>abs.y() ? (abs.x()>abs.z() ? 0 : 2) : (abs.y()>abs.z() ? 1 : 2);
-        const int face = 2*k+(q[k]<0.f);
-        const float scale = (.5f*n-2.01f)/abs[k];
-        const int i = int(.5f*n+q[(k+1)%3]*scale);
-        const int j = int(.5f*n+q[(k+2)%3]*scale);
-        return (face*n+j)*n+i;
+        const int k = abs.x() > abs.y() ? (abs.x() > abs.z() ? 0 : 2) : (abs.y() > abs.z() ? 1 : 2);
+        const int face = 2 * k + (q[k] < 0.f);
+        const float scale = (.5f * n - 2.01f) / abs[k];
+        const int i = int(.5f * n + q[(k + 1) % 3] * scale);
+        const int j = int(.5f * n + q[(k + 2) % 3] * scale);
+        return (face * n + j) * n + i;
     }
-  public:
-    explicit Sight(const Cloud &rays) : slots(6*n*n,-1) {
+
+   public:
+    explicit Sight(const Cloud &rays) : slots(6 * n * n, -1) {
         samples.reserve(rays.size());
         for (const auto &p : rays) {
-            if (!p.allFinite() || p.squaredNorm()<4.f || p.squaredNorm()>45.f*45.f) continue;
-            const float d=p.norm();
-            int &index=slots[slot(p)];
-            if (index>=0 && samples[index].distance<=d) continue;
-            index=int(samples.size());
-            samples.push_back({p/d,d});
+            if (!p.allFinite() || p.squaredNorm() < 4.f || p.squaredNorm() > 45.f * 45.f) continue;
+            const float d = p.norm();
+            int &index = slots[slot(p)];
+            if (index >= 0 && samples[index].distance <= d) continue;
+            index = int(samples.size());
+            samples.push_back({p / d, d});
         }
     }
-    float score(const Cloud &history,const Vec3f &from,float yaw, bool rough=false) const {
-        const float c=std::cos(yaw),s=-std::sin(yaw);
-        int agree=0,blocked=0;
+    float score(const Cloud &history, const Vec3f &from, float yaw, bool rough = false) const {
+        const float c = std::cos(yaw), s = -std::sin(yaw);
+        int agree = 0, blocked = 0;
         for (const auto &h : history) {
-            const Vec3f q=spin(h-from,c,s);
-            if (!q.allFinite() || q.squaredNorm()<1.f || q.squaredNorm()>1225.f) continue;
-            const float d=q.norm();
-            const Vec3f dir=q/d;
-            const int center=slot(q);
-            float dot=1.f-.5f*.025f*.025f;
-            float hit=0.f;
-            for (int y=-n; y<=n; y+=n) for (int x=-1; x<=1; ++x) {
-                const int j=slots[center+y+x];
-                if (j<0) continue;
-                const auto &v=samples[j];
-                const float cosine=dir.dot(v.dir);
-                if (cosine>dot) { hit=v.distance; dot=cosine; }
-            }
-            agree+=hit>0.f && std::abs(hit-d)<(rough ? .85f : .50f);
-            blocked+=hit-d>(rough ? 1.45f : 1.15f);
+            const Vec3f q = spin(h - from, c, s);
+            if (!q.allFinite() || q.squaredNorm() < 1.f || q.squaredNorm() > 1225.f) continue;
+            const float d = q.norm();
+            const Vec3f dir = q / d;
+            const int center = slot(q);
+            float dot = 1.f - .5f * .025f * .025f;
+            float hit = 0.f;
+            for (int y = -n; y <= n; y += n)
+                for (int x = -1; x <= 1; ++x) {
+                    const int j = slots[center + y + x];
+                    if (j < 0) continue;
+                    const auto &v = samples[j];
+                    const float cosine = dir.dot(v.dir);
+                    if (cosine > dot) {
+                        hit = v.distance;
+                        dot = cosine;
+                    }
+                }
+            agree += hit > 0.f && std::abs(hit - d) < (rough ? .85f : .50f);
+            blocked += hit - d > (rough ? 1.45f : 1.15f);
         }
-        return agree/float(agree+blocked+(rough ? 4 : 35));
+        return agree / float(agree + blocked + (rough ? 4 : 35));
     }
 };
 
-Match locate(Cloud &points, const Cloud &scan, const Bounds &limits) {
+float structure(const View &v, const SearchField &field, const Cloud &rays) {
+    const float a = rad * v.yaw, ca = std::cos(a), sa = std::sin(a);
+    float hit = 0.f, weight = 0.f;
+    for (const auto &q : rays) {
+        const Cell d = SearchField::cell(spin(q, ca, sa)) + v.cell;
+        if (std::abs(d.x()) >= SearchField::n / 2 || std::abs(d.y()) >= SearchField::n / 2 ||
+            std::abs(d.z()) >= SearchField::depth / 2)
+            continue;
+        const uint8_t s = field.density[field.density.size() / 2 + (SearchField::n + 1) * SearchField::n / 2 +
+                                        SearchField::index(d)];
+        float w = q.z() > .20f ? 1.f : .075f;
+        hit += w * (s >= 2 ? 1.f : .4f * s);
+        weight += w;
+    }
+    return hit / (weight + 30.f);
+}
+
+// The search translates points to the local grid in place. Keep the input
+// snapshot immutable if a second attitude hypothesis is required.
+Match locate(Cloud points, const Cloud &scan, const Bounds &limits) {
     Cloud rays;
     for (const auto &p : scan)
-        if (p.allFinite() && p.squaredNorm()>=4.f && p.squaredNorm()<625.f) rays.push_back(p);
-    if (points.size()<900 || rays.size()<240) return {};
+        if (p.allFinite() && p.squaredNorm() >= 4.f && p.squaredNorm() < 625.f) rays.push_back(p);
+    if (points.size() < 900 || rays.size() < 240) return {};
     Vec3f center;
-    for (int k=0; k<3; ++k) center[k]=medianAxis(points,k,1200);
-    if(limits.coast && limits.age>6.f && limits.age<25.f) center.head<2>()=(limits.last+limits.velocity*std::min(10.f,.55f*limits.age)).head<2>();
-    center.z() -= medianAxis(rays,2,rays.size());
-    if (limits.fallback) center.z()=limits.last.z();
-    for (auto &p : points) p-=center;
+    for (int k = 0; k < 3; ++k) center[k] = medianAxis(points, k, 1200);
+    if (limits.coast && limits.age > 6.f && limits.age < 25.f)
+        center.head<2>() = (limits.last + limits.velocity * std::min(10.f, .55f * limits.age)).head<2>();
+    center.z() -= medianAxis(rays, 2, rays.size());
+    if (limits.fallback) center.z() = limits.last.z();
+    for (auto &p : points) p -= center;
     std::vector<View> peaks;
     Survey grid(points);
-    for (int k=-180; k<180; k+=6) grid.sweep(rays,k,peaks);
+    for (int k = -180; k < 180; k += 6) grid.sweep(rays, k, peaks);
     // Prune unreachable peaks *before* truncation so that strong but
     // distant repetitions cannot remove the correct bay from the shortlist.
     auto prune = [&](std::vector<View> &v, float slack) {
-        v.erase(std::remove_if(v.begin(),v.end(),[&](const View &p) {
-            return !limits.possible(p,center,slack);
-        }),v.end());
-        if (limits.coast) for (auto &p : v) p.fit-=limits.cost(p,center);
+        v.erase(
+            std::remove_if(v.begin(), v.end(), [&](const View &p) { return !limits.possible(p, center, slack); }),
+            v.end());
+        if (limits.coast)
+            for (auto &p : v) p.fit -= limits.cost(p, center);
     };
-    prune(peaks,1.5f);
-    auto selected = distinct(peaks,limits.fallback ? 1152 : (limits.validate ? 176 : 80),6.f,9.f);
+    prune(peaks, 1.5f);
+    auto selected = distinct(peaks, limits.fallback ? 1152 : (limits.validate ? 176 : 80), 6.f, 9.f);
     std::unique_ptr<Sight> survey;
     Cloud mini;
     auto rank = [&](float weight) {
         for (auto &p : selected)
-            p.fit+=weight*survey->score(mini,p.cell.cast<float>()/4.f,rad*p.yaw,true);
+            p.fit += weight * survey->score(mini, p.cell.cast<float>() / 4.f, rad * p.yaw, true);
     };
     if (limits.fallback) {
-        survey=std::make_unique<Sight>(scan);
-        for (size_t j=0;j<points.size();j+=std::max<size_t>(1,points.size()/1200)) mini.push_back(points[j]);
+        survey = std::make_unique<Sight>(scan);
+        for (size_t j = 0; j < points.size(); j += std::max<size_t>(1, points.size() / 1200))
+            mini.push_back(points[j]);
         rank(2.6f);
-        selected=distinct(selected,160,6.f,9.f);
+        selected = distinct(selected, 160, 6.f, 9.f);
     }
     SearchField field(points);
-    for (auto &p : selected) p = refine(p,field,rays,false);
-    prune(selected,.56f);
+    for (auto &p : selected) p = refine(p, field, rays, false);
+    prune(selected, .56f);
     if (limits.fallback) rank(1.1f);
-    selected = distinct(selected,limits.fallback ? 80 : (limits.validate ? 52 : 20),4.f,7.f);
-    for (auto &p : selected) p = refine(p,field,rays,true);
-    prune(selected,0.f);
+    selected = distinct(selected, limits.fallback ? 80 : (limits.validate ? 52 : 20), 4.f, 7.f);
+    for (auto &p : selected) p = refine(p, field, rays, true);
+    prune(selected, 0.f);
     if (limits.validate) {
-        selected=distinct(selected,limits.fallback ? 80 : 48,4.f,7.f);
+        selected = distinct(selected, limits.fallback ? 80 : 48, 4.f, 7.f);
         const Sight sight(scan);
-        const float weight=limits.fallback ? 1.f : .46f;
+        const float weight = limits.fallback ? 1.f : .46f;
         for (auto &p : selected) {
-            const auto from=p.cell.cast<float>()/SearchField::scale;
-            p.sight=sight.score(points,from,rad*p.yaw);
-            p.fit+=weight*p.sight;
-            if (limits.fallback && p.sight<.46f) p.fit=-1.f;
+            const auto from = p.cell.cast<float>() / SearchField::scale;
+            p.sight = sight.score(points, from, rad * p.yaw);
+            p.fit += weight * p.sight;
+            if (limits.fallback && p.sight < .46f) p.fit -= .19f;
         }
-        selected=distinct(selected,2,4.f,7.f);
+        selected = distinct(selected, 2, 4.f, 7.f);
         if (selected.empty()) return {};
-        const auto &v=selected[0];
-        const float overlap=v.fit+limits.cost(v,center)-weight*v.sight;
-        const float margin=selected.size()>1 ? v.fit-selected[1].fit : 1.f;
-        const float need=limits.retry ? .51f : (limits.fallback ? .46f :
-            (limits.age<10.f ? .32f : (limits.cost(v,center)<.02f ? .35f : .434f)));
-        return {center+v.cell.cast<float>()/SearchField::scale,rad*v.yaw,
-                v.sight>=need ? overlap : 0.f,overlap-margin,v.sight};
+        const auto &v = selected[0];
+        const float overlap = v.fit + limits.cost(v, center) - weight * v.sight;
+        const float margin = selected.size() > 1 ? v.fit - selected[1].fit : .10f;
+        // In an extended corridor the two best poses may agree in
+        // heading and differ by just one repeated plane. Break that
+        // ambiguity only if elevated structure singles out one of them.
+        if (!limits.fallback && !limits.retry && limits.velocity.head<2>().norm() > .45f && selected.size() > 1 &&
+            margin < .03f && (v.cell - selected[1].cell).norm() < 15.f &&
+            std::abs(std::remainder(v.yaw - selected[1].yaw, 360.f)) < 6.f) {
+            const float a = structure(v, field, rays), b = structure(selected[1], field, rays);
+            const auto &best = a >= b ? v : selected[1];
+            const float separation = .5f * std::abs(a - b) - margin;
+            if (best.sight > .30f && std::max(a, b) > .36f && separation > .03f &&
+                limits.cost(best, center) < .15f) {
+                const float support = best.fit + limits.cost(best, center) - weight * best.sight;
+                return {center + best.cell.cast<float>() / SearchField::scale, rad * best.yaw, support,
+                        support - separation, best.sight};
+            }
+        }
+        const float need =
+            limits.retry
+                ? .51f
+                : (limits.fallback
+                       ? .46f
+                       : (limits.age < 10.f ? .32f
+                                            : (limits.cost(v, center) < .15f &&
+                                                       limits.velocity.head<2>().norm() > .45f && margin > .03f
+                                                   ? .344f
+                                                   : .434f)));
+        return {center + v.cell.cast<float>() / SearchField::scale, rad * v.yaw, v.sight >= need ? overlap : 0.f,
+                overlap - margin, v.sight};
     }
-    selected = distinct(selected,2,4.f,7.f);
+    selected = distinct(selected, 2, 4.f, 7.f);
     if (selected.empty()) return {};
     const auto &v = selected[0];
-    return {center+v.cell.cast<float>()/SearchField::scale, rad*v.yaw,v.fit+limits.cost(v,center), selected.size()<2 ? 0.f : selected[1].fit+limits.cost(v,center)};
+    return {center + v.cell.cast<float>() / SearchField::scale, rad * v.yaw, v.fit + limits.cost(v, center),
+            selected.size() < 2 ? 0.f : selected[1].fit + limits.cost(v, center)};
 }
 
 // Estimate a local support plane for *search only*. Requiring spread in
@@ -397,59 +474,112 @@ Match locate(Cloud &points, const Cloud &scan, const Bounds &limits) {
 bool supportPlane(const Cloud &points, const Vec3f &origin, Eigen::Matrix3f &basis) {
     Cloud local;
     local.reserve(1600);
-    const size_t stride = std::max<size_t>(1,points.size()/6400);
-    for (size_t j=0; j<points.size(); j+=stride) {
-        const Vec3f q = points[j]-origin;
-        if (q.z()<.45f && q.z()>-2.5f && q.squaredNorm()>1.44f && q.squaredNorm()<121.f)
-            local.push_back(q);
+    const size_t stride = std::max<size_t>(1, points.size() / 6400);
+    for (size_t j = 0; j < points.size(); j += stride) {
+        const Vec3f q = points[j] - origin;
+        if (q.z() < .45f && q.z() > -2.5f && q.squaredNorm() > 1.44f && q.squaredNorm() < 121.f) local.push_back(q);
     }
-    if (local.size()<100) return false;
+    if (local.size() < 100) return false;
     // Deterministic triplets, followed by truncated least squares.
     unsigned random = 981719u;
     auto take = [&]() -> const Vec3f & {
-        random = 1664525u*random + 1013904223u;
-        return local[random%local.size()];
+        random = 1664525u * random + 1013904223u;
+        return local[random % local.size()];
     };
     Vec3f best = Vec3f::Zero();
     int hits = 0;
-    for (int j=0; j<900; ++j) {
+    for (int j = 0; j < 900; ++j) {
         const auto &p = take();
         const auto &q = take();
         const auto &r = take();
-        Vec3f u = (p-q).cross(p-r);
-        if (std::abs(u.z())<.5f) continue;
+        Vec3f u = (p - q).cross(p - r);
+        if (std::abs(u.z()) < .5f) continue;
         u /= u.z();
-        if (u.head<2>().squaredNorm()>.045f) continue;
+        if (u.head<2>().squaredNorm() > .045f) continue;
         const float h = -u.dot(p);
-        if (h<.1f || h>1.6f) continue;
+        if (h < .1f || h > 1.6f) continue;
         int count = 0;
-        for (const auto &v : local) count += std::abs(u.dot(v)+h)<.06f;
-        if (count>hits) {
+        for (const auto &v : local) count += std::abs(u.dot(v) + h) < .06f;
+        if (count > hits) {
             hits = count;
-            best = Vec3f(u.x(),u.y(),h);
+            best = Vec3f(u.x(), u.y(), h);
         }
     }
-    if (hits<80 || hits*6<int(local.size())) return false;
-    for (int pass=0; pass<3; ++pass) {
+    if (hits < 80 || hits * 6 < int(local.size())) return false;
+    for (int pass = 0; pass < 3; ++pass) {
         Eigen::Matrix3f A = Eigen::Matrix3f::Zero();
         Vec3f b = Vec3f::Zero();
         for (const Vec3f &p : local) {
-            const Vec3f xy1(p.x(),p.y(),1.f);
-            if (std::abs(best.dot(xy1)+p.z())>.06f) continue;
-            A.noalias() += xy1*xy1.transpose();
-            b -= p.z()*xy1;
+            const Vec3f xy1(p.x(), p.y(), 1.f);
+            if (std::abs(best.dot(xy1) + p.z()) > .06f) continue;
+            A.noalias() += xy1 * xy1.transpose();
+            b -= p.z() * xy1;
         }
-        if (A(2,2)<80.f || A.determinant() < .16f*A(2,2)*A(2,2)*A(2,2)) return false;
-        best = A.inverse()*b;
-        if (!best.allFinite() || best.head<2>().squaredNorm()>.0225f) return false;
+        if (A(2, 2) < 80.f || A.determinant() < .16f * A(2, 2) * A(2, 2) * A(2, 2)) return false;
+        best = A.inverse() * b;
+        if (!best.allFinite() || best.head<2>().squaredNorm() > .0225f) return false;
     }
     // Shortest rotation of the observed plane normal to z.
-    const Vec3f n = Vec3f(best.x(),best.y(),1.f).normalized();
+    const Vec3f n = Vec3f(best.x(), best.y(), 1.f).normalized();
     const Vec3f v = n.cross(Vec3f::UnitZ());
     Eigen::Matrix3f K;
     K << 0.f, -v.z(), v.y(), v.z(), 0.f, -v.x(), -v.y(), v.x(), 0.f;
-    basis = Eigen::Matrix3f::Identity()+K+K*K/(1.f+n.z());
+    basis = Eigen::Matrix3f::Identity() + K + K * K / (1.f + n.z());
     return true;
+}
+
+// Retrieve a pose without a position or yaw prior, from durable keyframes.
+// A volume belongs to one anchor. Neighbouring keyframes add coverage, but
+// the support ratio is always normalized by the same live returns.
+struct AtlasPeak {
+    Vec3f position;
+    float yaw, overlap, visible, quality;
+    int id;
+};
+template <class Center, class Fetch>
+std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetch fetch) {
+    std::vector<AtlasPeak> out;
+    Cloud rays;
+    for (const Vec3f &q : scan)
+        if (q.allFinite() && q.squaredNorm() > 4.f && q.squaredNorm() < 625.f) rays.push_back(q);
+    if (count < 3 || rays.size() < 240) return out;
+    const Sight sight(scan);
+    std::vector<Vec3f> used;
+    const int stride = std::max(1, (count + 191) / 192);
+    for (int j = 0; j < count && used.size() < 26; j += stride) {
+        const Vec3f c = center(j);
+        if (!c.allFinite() ||
+            std::any_of(used.begin(), used.end(), [&](const Vec3f &p) { return (p - c).squaredNorm() < 121.f; }))
+            continue;
+        used.push_back(c);
+        Cloud points;
+        for (int k = std::max(0, j - 11); k < std::min(count, j + 12); ++k) {
+            if ((center(k) - c).squaredNorm() < 225.f) fetch(k, c, points);
+        }
+        if (points.size() < 1600) continue;
+        std::vector<View> peaks;
+        Survey grid(points);
+        for (int k = -180; k < 180; k += 6) grid.sweep<7, 2>(rays, k, peaks);
+        auto selected = distinct(peaks, 54, 5.5f, 9.f);
+        SearchField field(points);
+
+        for (auto &p : selected) {
+            p = refine(p, field, rays, false);
+            p.fit += structure(p, field, rays);
+        }
+        selected = distinct(selected, 12, 4.f, 7.f);
+        for (auto &p : selected) {
+            p = refine(p, field, rays, true);
+            p.fit = structure(p, field, rays) + .2f * p.fit;
+        }
+        for (const auto &p : distinct(selected, 6, 4.f, 6.f)) {
+            const Vec3f delta = p.cell.cast<float>() / SearchField::scale;
+            const float see = sight.score(points, delta, rad * p.yaw);
+            out.push_back({c + delta, p.yaw * rad, p.fit, see, p.fit + .115f * see, j});
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const auto &a, const auto &b) { return a.quality > b.quality; });
+    return out;
 }
 
 }  // namespace
@@ -460,7 +590,7 @@ struct LaserMapping::RelockState {
     double fit = 0., rival = 0., cost = 0.;
     int votes = 0;
     double reentry = 0.;
-    std::shared_ptr<IVoxType> patch;
+    std::shared_ptr<IVoxType> patch, reference;
     ESKF::CovType healthy = ESKF::CovType::Identity();
     Vec3d velocity = Vec3d::Zero();
     Vec3d travel = Vec3d::Zero();
@@ -471,20 +601,22 @@ struct LaserMapping::RelockState {
 bool LaserMapping::RelockPending() const { return relock_ && relock_->hold; }
 
 LaserMapping::IVoxType *LaserMapping::TrackingTarget() const {
-    if (relock_ && relock_->patch && (relock_->hold || lidar_end_time_<relock_->reentry-.65))
+    if (relock_ && relock_->patch && (relock_->hold || lidar_end_time_ < relock_->reentry - .65))
         return relock_->patch.get();
+    if (relock_ && relock_->hold && relock_->reference) return relock_->reference.get();
     return ivox_.get();
 }
 
 void LaserMapping::RememberFix(double support) {
     if (!relock_) relock_ = std::make_shared<RelockState>();
     auto &r = *relock_;
-    if (r.patch && !r.hold && lidar_end_time_>=r.reentry-.65) r.patch.reset();
+    if (r.patch && !r.hold && lidar_end_time_ >= r.reentry - .65) r.patch.reset();
+    if (!r.hold && lidar_end_time_ >= r.reentry) r.reference.reset();
     r.output = state_point_.timestamp_;
     r.position = state_point_.pos_;
     r.orientation = state_point_.rot_;
     r.velocity = state_point_.vel_;
-    if (!r.hold && !witness_.Active() && !recovery_.samples && support>.4) {
+    if (!r.hold && !witness_.Active() && !recovery_.samples && support > .4) {
         r.good = r.output;
         r.healthy = kf_.GetP();
         r.reliable = r.position;
@@ -496,74 +628,85 @@ void LaserMapping::RememberFix(double support) {
 bool LaserMapping::ProbeRelock(const NavState &previous, double span, double coverage) {
     if (!relock_) relock_ = std::make_shared<RelockState>();
     auto &r = *relock_;
-    const bool outlier = span>.04 && span<.46 && r.output>0. &&
-        ((kf_.GetX().pos_-r.position).norm()>.48+4.8*span ||
-         (kf_.GetX().rot_.inverse()*r.orientation).log().norm()>.24+3.4*span);
-    const bool discontinuity = outlier || (r.output>0. && std::abs(r.output-previous.timestamp_)<.001 &&
-        ((r.position-previous.pos_).norm()>.4 || (r.orientation.inverse()*previous.rot_).log().norm()>.12));
-    const bool retry = r.hold && lidar_end_time_-r.attempt>(r.seeded ? 1.8 : std::min(3.5,.75+.32*(r.attempt-r.since)));
-    // The bounded, IMU-aware chord recovery below already handles gaps
-    // up to five seconds. Do not seed two conflicting poses for one scan.
-    if (r.hold ? !retry : (span<=5. && !discontinuity)) return false;
+    const bool outlier = span > .04 && span < .46 && r.output > 0. &&
+                         ((kf_.GetX().pos_ - r.position).norm() > .48 + 4.8 * span ||
+                          (kf_.GetX().rot_.inverse() * r.orientation).log().norm() > .24 + 3.4 * span);
+    const bool discontinuity = outlier || (r.output > 0. && std::abs(r.output - previous.timestamp_) < .001 &&
+                                           ((r.position - previous.pos_).norm() > .4 ||
+                                            (r.orientation.inverse() * previous.rot_).log().norm() > .12));
+    const bool retry =
+        r.hold && lidar_end_time_ - r.attempt > (r.seeded ? 1.8 : std::min(3.5, .75 + .32 * (r.attempt - r.since)));
+    // Short gaps with usable inertial data keep the existing chord estimate.
+    // A long interval with neither stream needs independent verification.
+    // When the IMU has recovered at the scan boundary, keep the existing
+    // joint-gap estimator. A stale end-of-scan pose needs a full survey.
+    const bool blind = span > 1.8 && measures_.imu_.size() < span * 40. &&
+                       (measures_.imu_.empty() || lidar_end_time_ - measures_.imu_.back()->timestamp > .35);
+    if (r.hold ? !retry : (span <= 5. && !blind && !discontinuity)) return false;
     if (!r.hold) {
-        r.outage = span>5.;
-        r.missing_motion = !discontinuity && (measures_.imu_.size()<span*40. || (span>10. && r.travel.head<2>().norm()<.45));
+        r.outage = span > 5. || blind;
+        r.missing_motion = !discontinuity &&
+                           (measures_.imu_.size() < span * 40. || (span > 10. && r.travel.head<2>().norm() < .45));
         r.since = lidar_end_time_;
         witness_ = {};
         witness_.since = r.since;
         witness_.requires_history = true;
-        LOG(WARNING) << "History hold " << std::setprecision(16) << r.since
-                     << " gap " << span << " coverage " << coverage;
+        LOG(WARNING) << "History hold " << std::setprecision(16) << r.since << " gap " << span << " coverage "
+                     << coverage;
     }
     r.hold = true;
     r.seeded = false;
     r.patch.reset();
-    r.survey = discontinuity || retry || span>7.5 || measures_.imu_.size()<span*40.;
+    r.reference.reset();
+    r.survey = discontinuity || retry || span > 7.5 || measures_.imu_.size() < span * 40.;
     r.attempt = lidar_end_time_;
     r.votes = 0;
     recovery_ = {};
     const auto tic = Clock::now();
     if (scan_down_body_->size() < 300) return false;
     auto prior = kf_.GetX();
-    const bool steep = r.missing_motion && lidar_end_time_-r.good>6.6 && prior.rot_.matrix()(2,2)<std::cos(.119);
+    const bool steep = r.missing_motion && (r.travel.head<2>().norm() > .45 || lidar_end_time_ - r.good < 10.) &&
+                       lidar_end_time_ - r.good > 6.6 && prior.rot_.matrix()(2, 2) < std::cos(.119);
     if (steep) {
-        const auto axis=prior.rot_.matrix().col(0).eval();
-        prior.rot_=SO3::exp(Vec3d(0.,0.,std::atan2(axis.y(),axis.x())));
+        const auto axis = prior.rot_.matrix().col(0).eval();
+        prior.rot_ = SO3::exp(Vec3d(0., 0., std::atan2(axis.y(), axis.x())));
     }
     std::vector<Vec3f> rays;
     rays.reserve(scan_down_body_->size());
-    const Mat3f R = (prior.rot_*prior.offset_R_lidar_).matrix().cast<float>();
-    const Vec3f t = (prior.rot_*prior.offset_t_lidar_).cast<float>();
-    for (const auto &pt : *scan_down_body_) rays.push_back(R*pt.getVector3fMap()+t);
+    const Mat3f R = (prior.rot_ * prior.offset_R_lidar_).matrix().cast<float>();
+    const Vec3f t = (prior.rot_ * prior.offset_t_lidar_).cast<float>();
+    for (const auto &pt : *scan_down_body_) rays.push_back(R * pt.getVector3fMap() + t);
     std::vector<Vec3f> recent;
     if (r.survey) {
-        ivox_->RecentSamples(Vec3f::Zero(),recent);
+        ivox_->RecentSamples(Vec3f::Zero(), recent);
         Bounds limits;
         limits.last = r.reliable.cast<float>();
-        limits.age = lidar_end_time_-r.good;
-        limits.turn = (r.reliable_attitude*prior.rot_.inverse()).log().z();
+        limits.age = lidar_end_time_ - r.good;
+        limits.turn = (r.reliable_attitude * prior.rot_.inverse()).log().z();
         limits.velocity = r.travel.cast<float>();
+        limits.forward = r.reliable_attitude.matrix().col(0).cast<float>();
         limits.coast = r.outage;
         limits.retry = retry;
-        limits.validate = r.missing_motion && limits.age>=6.6f;
-        Vec3d body = r.reliable_attitude.inverse()*r.travel;
-        if (r.outage && !r.missing_motion && span>6.6 && span<24. && r.good>0.) {
+        limits.validate = r.missing_motion && limits.age >= 6.6f;
+        Vec3d body = r.reliable_attitude.inverse() * r.travel;
+        if (r.outage && !r.missing_motion && span > 6.6 && span < 24. && r.good > 0.) {
             auto rotation = r.reliable_attitude;
-            Vec3d path=Vec3d::Zero();
-            double stamp=r.good, observed=0.;
-            if (std::abs(body.x())>.6 && body.tail<2>().norm()<.45) body.tail<2>().setZero();
+            Vec3d path = Vec3d::Zero();
+            double stamp = r.good, observed = 0.;
+            if (std::abs(body.x()) > .6 && body.tail<2>().norm() < .45) body.tail<2>().setZero();
             for (const auto &imu : measures_.imu_) {
-                const double dt=std::min(lidar_end_time_, imu->timestamp)-stamp;
-                if (dt<=0. || !imu->angular_velocity.allFinite()) continue;
-                path+=dt*(rotation*body);
-                const double part=std::min(.012,dt);
-                rotation*=SO3::exp(part*(imu->angular_velocity-previous.bg_));
-                stamp+=dt;observed+=part;
+                const double dt = std::min(lidar_end_time_, imu->timestamp) - stamp;
+                if (dt <= 0. || !imu->angular_velocity.allFinite()) continue;
+                path += dt * (rotation * body);
+                const double part = std::min(.012, dt);
+                rotation *= SO3::exp(part * (imu->angular_velocity - previous.bg_));
+                stamp += dt;
+                observed += part;
             }
-            path+=(lidar_end_time_-stamp)*(rotation*body);
-            if (observed>.55*limits.age) {
-                limits.velocity=(path/limits.age).cast<float>();
-                limits.heading_uncertainty=.10f+.225f*std::max(0.,limits.age-observed);
+            path += (lidar_end_time_ - stamp) * (rotation * body);
+            if (observed > .55 * limits.age) {
+                limits.velocity = (path / limits.age).cast<float>();
+                limits.heading_uncertainty = .10f + .225f * std::max(0., limits.age - observed);
             }
         }
         // Long simultaneous outages can change roll and pitch as well as
@@ -571,82 +714,189 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         // frames and transform the winning full 3D hypothesis back.
         Mat3f local, map;
         const bool paired = !steep && r.missing_motion && limits.age < 11.f &&
-            supportPlane(rays,Vec3f::Zero(),local) && supportPlane(recent,limits.last,map);
+                            supportPlane(rays, Vec3f::Zero(), local) && supportPlane(recent, limits.last, map);
         if (paired) {
-            for (auto &p : rays) p=local*p;
-            for (auto &p : recent) p=limits.last + map*(p-limits.last);
-            limits.velocity=map*limits.velocity;
+            for (auto &p : rays) p = local * p;
+            for (auto &p : recent) p = limits.last + map * (p - limits.last);
+            limits.velocity = map * limits.velocity;
         }
-        auto m = locate(recent,rays,limits);
-        if (limits.validate && limits.age>=11. && !retry && m.fit<=.174f) {
-            const auto axis=prior.rot_.matrix().col(0).eval();
-            const auto level=SO3::exp(Vec3d(0.,0.,std::atan2(axis.y(),axis.x())));
-            const Mat3f tilt=(level*prior.rot_.inverse()).matrix().cast<float>();
-            for (auto &p : rays) p=tilt*p;
-            prior.rot_=level;
-            recent.clear();
-            ivox_->RecentSamples(Vec3f::Zero(),recent);
-            limits.fallback=true;
-            m=locate(recent,rays,limits);
+        if (!paired && !steep && r.missing_motion && limits.age <= 6.6f &&
+            prior.rot_.matrix()(2, 2) < std::cos(.12))
+            limits.validate = true;
+        const bool global = r.outage && limits.age > 20.f;
+        Match m;
+        if (global) {
+            // No trustworthy displacement bound. Query pre-gap keyframes
+            // directly. They can lie well outside the iVox eviction radius.
+            const int count = int(all_keyframes_.size());
+            auto center = [&](int i) -> Vec3f {
+                return all_keyframes_[i]->GetLIOPose().translation().cast<float>();
+            };
+            auto collect = [&](int i, const Vec3f &origin, Cloud &cloud, size_t limit) {
+                const auto &view = all_keyframes_[i];
+                const auto &past = view->GetState();
+                const auto data = view->GetCloud();
+                if (!data || data->empty() || past.timestamp_ >= r.since) return;
+                const SE3 pose = view->GetLIOPose() * SE3(past.offset_R_lidar_, past.offset_t_lidar_);
+                const Mat3f rot = pose.so3().matrix().cast<float>();
+                const Vec3f pos = pose.translation().cast<float>() - origin;
+                const size_t n = std::min(limit, data->size());
+                for (size_t k = 0; k < n; ++k)
+                    cloud.push_back(rot * data->points[k * data->size() / n].getVector3fMap() + pos);
+            };
+            auto fetch = [&](int i, const Vec3f &origin, Cloud &cloud) { collect(i, origin, cloud, 1200); };
+            const auto axis = prior.rot_.matrix().col(0).eval();
+            const auto level = SO3::exp(Vec3d(0., 0., std::atan2(axis.y(), axis.x())));
+            const Mat3f tilt = (level * prior.rot_.inverse()).matrix().cast<float>();
+            for (auto &p : rays) p = tilt * p;
+            prior.rot_ = level;
+            const auto peaks = revisit(rays, count, center, fetch);
+            if (!peaks.empty()) {
+                const auto &q = peaks.front();
+                float gap = q.quality;
+                for (const auto &v : peaks) {
+                    if ((v.position - q.position).norm() > 3.f ||
+                        std::abs(std::remainder(q.yaw - v.yaw, 360.f * rad)) > .23f) {
+                        gap = q.quality - v.quality;
+                        break;
+                    }
+                }
+                m = {q.position, q.yaw, q.overlap, q.overlap - gap, q.visible};
+                // Test distinctiveness relative to the complete hypothesis, not
+                // just an absolute score. Repeated ramp bays can each match
+                // almost every high return and still be mutually ambiguous.
+                if (q.overlap > .50f && q.visible > .48f && gap > .12f * q.quality) {
+                    // Rebuild a read-only witness at higher resolution.
+                    // Separate it from subsequent provisional observations.
+                    Cloud evidence;
+                    for (int k = std::max(0, q.id - 11); k < std::min(count, q.id + 12); ++k)
+                        if ((center(k) - q.position).squaredNorm() < 144.f)
+                            collect(k, Vec3f::Zero(), evidence, 4300);
+                    PointVector pts;
+                    pts.reserve(evidence.size());
+                    for (const auto &p : evidence)
+                        if (p.allFinite()) {
+                            PointType hit{};
+                            hit.getVector3fMap() = p;
+                            pts.push_back(hit);
+                        }
+                    auto options = ivox_options_;
+                    options.capacity_ = 32768;
+                    r.reference = std::make_shared<IVoxType>(options);
+                    r.reference->AddPoints(pts);
+                }
+            }
+        } else
+            m = locate(recent, rays, limits);
+        // After a blind climb/descent the stale pitch can align a different
+        // stair. Only challenge a weak, unlevelled match. Prefer a level
+        // hypothesis if the observed free space independently favours it.
+        if (!global && !paired && !steep && r.missing_motion && limits.age <= 6.6f &&
+            prior.rot_.matrix()(2, 2) < std::cos(.12) && m.sight < .62f) {
+            const auto axis = prior.rot_.matrix().col(0).eval();
+            const auto level = SO3::exp(Vec3d(0., 0., std::atan2(axis.y(), axis.x())));
+            const Mat3f tilt = (level * prior.rot_.inverse()).matrix().cast<float>();
+            for (auto &p : rays) p = tilt * p;
+            const Match alternative = locate(recent, rays, limits);
+
+            if (alternative.sight > m.sight + .10f && alternative.fit > .2f &&
+                alternative.fit + .6f * alternative.sight > m.fit + .6f * m.sight &&
+                alternative.fit > alternative.rival + .014f) {
+                prior.rot_ = level;
+                m = alternative;
+            }
         }
-        if (paired) m.position=limits.last+map.transpose()*(m.position-limits.last);
+        if (!global && limits.validate && limits.age >= 11. && !retry && m.fit <= .174f) {
+            const auto axis = prior.rot_.matrix().col(0).eval();
+            const auto level = (!steep && m.sight > .275f && m.sight < .42f && std::abs(m.yaw) < .42f)
+                                   ? prior.rot_
+                                   : SO3::exp(Vec3d(0., 0., std::atan2(axis.y(), axis.x())));
+            const Mat3f tilt = (level * prior.rot_.inverse()).matrix().cast<float>();
+            if ((level.inverse() * prior.rot_).log().norm() > .001)
+                for (auto &p : rays) p = tilt * p;
+            prior.rot_ = level;
+            limits.fallback = true;
+            m = locate(recent, rays, limits);
+        }
+        if (paired) m.position = limits.last + map.transpose() * (m.position - limits.last);
         r.fit = m.fit;
         r.rival = m.rival;
-        r.cost = std::chrono::duration<double,std::milli>(Clock::now()-tic).count();
-        const bool far = r.outage && limits.age>6.6f;
-        const bool clear_view=limits.fallback && m.sight>.58f && m.fit-m.rival>.05f;
-        r.seeded = m.fit>(far ? (clear_view ? .14f : .174f) : .285f) && m.fit-m.rival>(far ? .002f : .013f);
+        r.cost = std::chrono::duration<double, std::milli>(Clock::now() - tic).count();
+        const bool far = r.outage && limits.age > 6.6f;
+        const bool clear_view =
+            limits.fallback &&
+            (m.sight > .58f ||
+             ((m.position - limits.last - limits.velocity * limits.age).norm() < limits.age * .92f &&
+              m.sight > .465f)) &&
+            m.fit - m.rival > .033f;
+        r.seeded = global ? bool(r.reference)
+                          : m.fit > (far ? (clear_view ? .14f : .174f) : (m.sight > .7f ? .22f : .285f)) &&
+                                m.fit - m.rival > (far ? .002f : .013f);
+        // A retry has no fresh motion anchor. A tied alternate bay
+        // remains ambiguous even if both support the next few scans.
+        if (!global && retry && r.missing_motion && m.fit - m.rival < .04f) r.seeded = false;
+        if (!global && limits.validate && limits.age > 10.f) {
+            const float reach = (m.position - limits.last).norm();
+            if (limits.velocity.head<2>().norm() < .45f &&
+                (m.fit - m.rival < .047f || (reach < limits.age * .24f && m.sight < .69f)))
+                r.seeded = false;
+            if (limits.fallback && m.sight < .58f && std::abs(m.yaw) > 1.35f) r.seeded = false;
+        }
         if (r.seeded) {
-            auto spin = SO3::exp(Vec3d(0.,0.,m.yaw));
-            if (paired) spin = SO3(Eigen::Quaterniond(map.cast<double>()).normalized()).inverse()*spin*
-                               SO3(Eigen::Quaterniond(local.cast<double>()).normalized());
+            auto spin = SO3::exp(Vec3d(0., 0., m.yaw));
+            if (paired)
+                spin = SO3(Eigen::Quaterniond(map.cast<double>()).normalized()).inverse() * spin *
+                       SO3(Eigen::Quaterniond(local.cast<double>()).normalized());
             prior.pos_ = m.position.cast<double>();
             prior.rot_ = spin * prior.rot_;
-            if (r.outage) prior.vel_=prior.rot_*body; else prior.vel_=spin*prior.vel_;
-            if (prior.vel_.norm()>4.5) prior.vel_.setZero();
+            if (r.outage)
+                prior.vel_ = prior.rot_ * body;
+            else
+                prior.vel_ = spin * prior.vel_;
+            if (prior.vel_.norm() > 4.5) prior.vel_.setZero();
             if (far) {
                 // The world pose now comes from the survey. Do not let its
                 // innovation update velocity or biases through stale cross-terms
                 // accumulated along a discarded prediction.
-                auto P=r.good>0. ? r.healthy : kf_.GetP();
-                for (int i : {0,1,2,3,4,5,12,13,14}) {
+                auto P = r.good > 0. ? r.healthy : kf_.GetP();
+                for (int i : {0, 1, 2, 3, 4, 5, 12, 13, 14}) {
                     P.row(i).setZero();
                     P.col(i).setZero();
-                    P(i,i)=i<3 ? .025 : (i<6 ? .0007 : .04);
+                    P(i, i) = i < 3 ? .025 : (i < 6 ? .0007 : .04);
                 }
                 kf_.ChangeP(P);
             }
             kf_.ChangeX(prior);
         }
-        LOG(INFO) << "GapSurvey " << std::setprecision(16) << lidar_end_time_
-                  << " " << r.fit << " " << r.rival << " " << r.seeded << " "
-                  << m.position.transpose() << " " << m.yaw << " " << r.cost << " " << paired << " " << m.sight;
+        LOG(INFO) << "GapSurvey " << std::setprecision(16) << lidar_end_time_ << " " << r.fit << " " << r.rival
+                  << " " << r.seeded << " " << m.position.transpose() << " " << m.yaw << " " << r.cost << " "
+                  << paired << " " << m.sight;
         if (!r.seeded)
-            LOG(INFO) << "GapPlace " << std::setprecision(16) << lidar_end_time_ << " -2 "
-                      << r.fit << " 0 " << r.rival << " 0 " << r.cost << " 0 " << all_keyframes_.size();
+            LOG(INFO) << "GapPlace " << std::setprecision(16) << lidar_end_time_ << " -2 " << r.fit << " 0 "
+                      << r.rival << " 0 " << r.cost << " 0 " << all_keyframes_.size();
         return r.seeded;
     }
     // Retain the angular solution, remove the quadratic position component
     // consistent with a nearly constant acceleration error over the gap.
-    const Vec3d advected = prior.rot_ * (previous.rot_.inverse()*previous.vel_);
-    const Vec3d seed = prior.pos_ - .5*span*(prior.vel_-advected);
-    if (!seed.allFinite() || (seed-previous.pos_).norm() > 4.*span+1.) return false;
-    ivox_->RecentSamples(seed.cast<float>(),recent);
-    if (recent.size()<900) return false;
+    const Vec3d advected = prior.rot_ * (previous.rot_.inverse() * previous.vel_);
+    const Vec3d seed = prior.pos_ - .5 * span * (prior.vel_ - advected);
+    if (!seed.allFinite() || (seed - previous.pos_).norm() > 4. * span + 1.) return false;
+    ivox_->RecentSamples(seed.cast<float>(), recent);
+    if (recent.size() < 900) return false;
     float margin = 0.f;
     const auto best = SearchField(recent).translate(rays, margin);
-    const Vec3d fix = seed + best.cell.cast<double>()/SearchField::scale;
-    const Vec3d dv = (2./span) * (fix-prior.pos_);
-    r.seeded = best.fit > .245f && margin > .012f && (fix-previous.pos_).norm() <= 3.5*span+.8 &&
-               (prior.vel_+dv).norm()<4.5;
+    const Vec3d fix = seed + best.cell.cast<double>() / SearchField::scale;
+    const Vec3d dv = (2. / span) * (fix - prior.pos_);
+    r.seeded = best.fit > .245f && margin > .012f && (fix - previous.pos_).norm() <= 3.5 * span + .8 &&
+               (prior.vel_ + dv).norm() < 4.5;
     if (r.seeded) {
         prior.pos_ = fix;
         prior.vel_ += dv;
         kf_.ChangeX(prior);
     }
-    LOG(INFO) << "GapBridge " << std::setprecision(16) << lidar_end_time_ << " " << span << " " <<
-        best.fit << " " << margin << " " << r.seeded << " " << fix.transpose() << " " <<
-        std::chrono::duration<double,std::milli>(Clock::now()-tic).count();
+    LOG(INFO) << "GapBridge " << std::setprecision(16) << lidar_end_time_ << " " << span << " " << best.fit << " "
+              << margin << " " << r.seeded << " " << fix.transpose() << " "
+              << std::chrono::duration<double, std::milli>(Clock::now() - tic).count();
     return r.seeded;
 }
 
@@ -655,76 +905,79 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
 bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &continuation) {
     if (!relock_) return false;
     auto &r = *relock_;
-    const bool fresh = r.output>0. && !jumped && !recovery_.samples && span>=.045 && span<.48 &&
-                       (!r.hold || (r.seeded && lidar_end_time_>r.attempt+.045));
+    const bool fresh = r.output > 0. && !jumped && !recovery_.samples && span >= .045 && span < .48 &&
+                       (!r.hold || (r.seeded && lidar_end_time_ > r.attempt + .045));
     // Check the committed transform against the last inlier planes.
     // A large match count says nothing about a later, inconsistent pose.
     bool stale = false, invalidated = false;
-    if (fresh && effect_feat_num_>=120 && support>.22) {
-        const SE3 sensor = state_point_.GetPose()*SE3(state_point_.offset_R_lidar_,state_point_.offset_t_lidar_);
+    if (fresh && effect_feat_num_ >= 120 && support > .22) {
+        const SE3 sensor = state_point_.GetPose() * SE3(state_point_.offset_R_lidar_, state_point_.offset_t_lidar_);
         const Mat3f R = sensor.so3().matrix().cast<float>();
         const Vec3f t = sensor.translation().cast<float>();
         double old = 0., final = 0., change = 0.;
         int n = 0;
-        for (int i=0; i<effect_feat_num_; i+=1+effect_feat_num_/256) {
+        for (int i = 0; i < effect_feat_num_; i += 1 + effect_feat_num_ / 256) {
             const auto &p = corr_pts_[i], &plane = corr_norm_[i];
             const Vec3f world = R * p.head<3>() + t;
             const float e = plane.head<3>().dot(world) + plane[3];
-            old += std::min(.24f,std::abs(p[3]));
-            final += std::min(.24f,std::abs(e));
-            change += std::min(.24f,std::abs(e-p[3]));
+            old += std::min(.24f, std::abs(p[3]));
+            final += std::min(.24f, std::abs(e));
+            change += std::min(.24f, std::abs(e - p[3]));
             ++n;
         }
-        stale = change>.017*n && final > 1.11*old+.006*n;
-        invalidated = stale && (r.hold || change>.060*n);
+        stale = change > .017 * n && final > 1.11 * old + .006 * n;
+        invalidated = stale && (r.hold || change > .060 * n);
         if (stale)
-            LOG(INFO) << "GapSurface " << std::setprecision(16) << lidar_end_time_ << " "
-                      << old/n << " " << final/n << " " << change/n;
+            LOG(INFO) << "GapSurface " << std::setprecision(16) << lidar_end_time_ << " " << old / n << " "
+                      << final / n << " " << change / n;
     }
     if (fresh) {
         // A good IEKF inlier count can belong to a stale linearisation.
         // Use one held map and the same rays to challenge the final solution.
-        const double correction = (state_point_.pos_-predicted_tilt_.pos_).norm();
-        const double turn = (state_point_.rot_.inverse()*predicted_tilt_.rot_).log().norm();
+        const double correction = (state_point_.pos_ - predicted_tilt_.pos_).norm();
+        const double turn = (state_point_.rot_.inverse() * predicted_tilt_.rot_).log().norm();
         auto error = [&](const NavState &s) {
-            return (s.pos_-r.position-.5*span*(r.velocity+s.vel_)).norm();
+            return (s.pos_ - r.position - .5 * span * (r.velocity + s.vel_)).norm();
         };
         const double residual = error(state_point_);
-        const bool abrupt = (state_point_.pos_-r.position).norm()>.32+4.*span ||
-                            residual>.28+.6*span || turn>.21 || (turn>.10 && residual>.1);
-        const bool suspect = stale || abrupt || (residual>.048+.055*span && (turn>.016 || correction>.062)) ||
-                             turn>.062;
+        const bool abrupt = (state_point_.pos_ - r.position).norm() > .32 + 4. * span ||
+                            residual > .28 + .6 * span || turn > .21 || (turn > .10 && residual > .1);
+        const bool suspect =
+            stale || abrupt || (residual > .048 + .055 * span && (turn > .016 || correction > .062)) || turn > .062;
         if (suspect) {
-            const SE3 extrinsic(state_point_.offset_R_lidar_,state_point_.offset_t_lidar_);
+            const SE3 extrinsic(state_point_.offset_R_lidar_, state_point_.offset_t_lidar_);
             auto fit = [&](const NavState &s) {
-                const SE3 pose = s.GetPose()*extrinsic;
+                const SE3 pose = s.GetPose() * extrinsic;
                 const Mat3f rot = pose.so3().matrix().cast<float>();
                 const Vec3f pos = pose.translation().cast<float>();
-                const size_t stride = (scan_down_body_->size()+511)/512;
+                const size_t stride = (scan_down_body_->size() + 511) / 512;
                 double score = 0.;
                 int n = 0;
-                for (size_t i=0; i<scan_down_body_->size(); i+=stride) {
+                for (size_t i = 0; i < scan_down_body_->size(); i += stride) {
                     const Vec3f ray = (*scan_down_body_)[i].getVector3fMap();
-                    if (!(ray.squaredNorm()>4.f && ray.squaredNorm()<625.f)) continue;
+                    if (!(ray.squaredNorm() > 4.f && ray.squaredNorm() < 625.f)) continue;
                     PointType test{};
-                    test.getVector3fMap() = rot*ray+pos;
-                    const double d2 = ivox_->CappedSquaredDistance(test,.09f);
-                    score += (1.-d2/.09)/(1.+d2/.02);
+                    test.getVector3fMap() = rot * ray + pos;
+                    const double d2 = ivox_->CappedSquaredDistance(test, .09f);
+                    score += (1. - d2 / .09) / (1. + d2 / .02);
                     ++n;
                 }
-                return n<80 ? 0. : score/n;
+                return n < 80 ? 0. : score / n;
             };
             const double before = fit(predicted_tilt_), after = fit(state_point_);
-            const bool contradicted = stale && (after<before || (residual>.06 && turn>.015 && after<before+.06) || after<.27);
-            const bool rejected = invalidated || contradicted || abrupt || (before>.12 && after<before-.021);
+            const bool contradicted =
+                stale && (after < before || (residual > .06 && turn > .015 && after < before + .06) || after < .27);
+            const bool rejected = invalidated || contradicted || abrupt || (before > .12 && after < before - .021);
             if (rejected) {
                 // Coast for one scan only if propagation itself agrees with
                 // both geometry and recent speed. Never insert this scan.
-                const bool coast = before>.185 && (stale || before>after+.035) &&
-                    error(predicted_tilt_)<.065+.18*span &&
-                    (predicted_tilt_.rot_.inverse()*r.orientation).log().norm()<.1+3.5*span;
+                const bool coast = before > .185 && (stale || before > after + .035) &&
+                                   error(predicted_tilt_) < .065 + .18 * span &&
+                                   (predicted_tilt_.rot_.inverse() * r.orientation).log().norm() < .1 + 3.5 * span;
                 if (!r.hold) {
-                    r.outage = false; r.missing_motion = false;
+                    r.reference.reset();
+                    r.outage = false;
+                    r.missing_motion = false;
                     r.since = lidar_end_time_;
                     witness_ = {};
                     witness_.since = r.since;
@@ -734,101 +987,99 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
                 r.survey = !coast;
                 r.seeded = coast;
                 r.votes = 0;
-                r.attempt = lidar_end_time_-(coast ? 0. : 1.);
+                r.attempt = lidar_end_time_ - (coast ? 0. : 1.);
                 if (coast) {
                     state_point_ = predicted_tilt_;
                     state_point_.timestamp_ = lidar_end_time_;
                     kf_.ChangeX(state_point_);
                     euler_cur_ = state_point_.rot_;
-                    pos_lidar_ = state_point_.pos_+state_point_.rot_*state_point_.offset_t_lidar_;
+                    pos_lidar_ = state_point_.pos_ + state_point_.rot_ * state_point_.offset_t_lidar_;
                 }
-                LOG(WARNING) << "GapConflict " << std::setprecision(16) << lidar_end_time_ << " "
-                    << support << " " << correction << " " << turn << " " << residual
-                    << " " << before << " " << after << " " << coast;
+                LOG(WARNING) << "GapConflict " << std::setprecision(16) << lidar_end_time_ << " " << support << " "
+                             << correction << " " << turn << " " << residual << " " << before << " " << after << " "
+                             << coast;
             }
         }
     }
-    const bool emerging = !r.hold && fresh && !stale && !witness_.Active() &&
-        lidar_end_time_<=r.reentry && span<.35 && support>.19 &&
-        (state_point_.pos_-predicted_tilt_.pos_).norm()<.22 &&
-        (state_point_.rot_.inverse()*predicted_tilt_.rot_).log().norm()<.055;
+    const bool emerging = !r.hold && fresh && !stale && !witness_.Active() && lidar_end_time_ <= r.reentry &&
+                          span < .35 && support > .19 && (state_point_.pos_ - predicted_tilt_.pos_).norm() < .22 &&
+                          (state_point_.rot_.inverse() * predicted_tilt_.rot_).log().norm() < .055;
     if (!r.hold && !emerging) return false;
     if (r.hold) {
-    recovery_ = {};
-    {
-        std::lock_guard<std::mutex> lock(mtx_buffer_);
-        while (!delayed_scans_.empty() && delayed_scans_.front().end <= lidar_end_time_)
-            delayed_scans_.pop_front();
-    }
+        recovery_ = {};
+        {
+            std::lock_guard<std::mutex> lock(mtx_buffer_);
+            while (!delayed_scans_.empty() && delayed_scans_.front().end <= lidar_end_time_)
+                delayed_scans_.pop_front();
+        }
     }
     std::vector<Vec3f> rays;
-    const size_t step = (scan_down_body_->size()+799)/800;
-    for (size_t j=0; j<scan_down_body_->size(); j+=step) {
+    const size_t step = (scan_down_body_->size() + 799) / 800;
+    for (size_t j = 0; j < scan_down_body_->size(); j += step) {
         const Vec3f p = (*scan_down_body_)[j].getVector3fMap();
-        if (p.squaredNorm()>4.f && p.squaredNorm()<625.f) rays.push_back(p);
+        if (p.squaredNorm() > 4.f && p.squaredNorm() < 625.f) rays.push_back(p);
     }
-    const SE3 sensor = state_point_.GetPose()*SE3(state_point_.offset_R_lidar_,state_point_.offset_t_lidar_);
+    const SE3 sensor = state_point_.GetPose() * SE3(state_point_.offset_R_lidar_, state_point_.offset_t_lidar_);
     double fit = 0.;
-    if (rays.size()>=160) {
+    if (rays.size() >= 160) {
         fit = 1.;
-        for (size_t k=0; k<2; ++k) {
-            const double part = SupportScore(rays,sensor.translation().cast<float>(),
-                sensor.so3().matrix().cast<float>(),k,.16f) / ((rays.size()+1-k)/2);
-            fit = std::min(fit,part);
+        for (size_t k = 0; k < 2; ++k) {
+            const double part = SupportScore(rays, sensor.translation().cast<float>(),
+                                             sensor.so3().matrix().cast<float>(), k, .16f, r.reference.get()) /
+                                ((rays.size() + 1 - k) / 2);
+            fit = std::min(fit, part);
         }
     }
     if (emerging) {
-        continuation = fit>.14;
+        continuation = fit > .14;
         if (!continuation) r.reentry = 0.;
         return false;
     }
-    const double age = lidar_end_time_-r.attempt;
-    if (r.survey && r.seeded && age==0.) jumped=true;
-    const bool far = r.outage && lidar_end_time_-r.good>6.6;
-    const bool consistent = r.seeded && age>.045 && span<.46 && support>(far ? .165 : .27) && fit>(far ? .115 : .24) &&
-        (state_point_.pos_-r.position).norm()<3.8*span+.20 &&
-        (state_point_.rot_.inverse()*r.orientation).log().norm()<3.5*span+.10;
+    const double age = lidar_end_time_ - r.attempt;
+    if (r.survey && r.seeded && age == 0.) jumped = true;
+    const bool far = r.outage && lidar_end_time_ - r.good > 6.6;
+    const bool consistent = r.seeded && age > .045 && span < .46 && support > (far ? .165 : .27) &&
+                            fit > (r.reference ? .285 : (far ? .115 : .24)) &&
+                            (state_point_.pos_ - r.position).norm() < 3.8 * span + .20 &&
+                            (state_point_.rot_.inverse() * r.orientation).log().norm() < 3.5 * span + .10;
     // Temporary frame-to-frame constraints are NEVER queried by SupportScore:
     // the held global map is the sole witness for re-entry.
-    if (far && r.seeded && age>=0. && age<1.8) {
+    if (far && r.seeded && age >= 0. && age < 1.8) {
         if (!r.patch) {
-            auto bounded=ivox_options_;
-            bounded.capacity_=12288;
-            r.patch=std::make_shared<IVoxType>(bounded);
+            auto bounded = ivox_options_;
+            bounded.capacity_ = 12288;
+            r.patch = std::make_shared<IVoxType>(bounded);
         }
         PointVector points;
         points.reserve(scan_down_body_->size());
-        const auto R=sensor.so3().matrix().cast<float>().eval();
-        const auto t=sensor.translation().cast<float>().eval();
+        const auto R = sensor.so3().matrix().cast<float>().eval();
+        const auto t = sensor.translation().cast<float>().eval();
         for (auto pt : *scan_down_body_) {
-            pt.getVector3fMap()=R*pt.getVector3fMap()+t;
+            pt.getVector3fMap() = R * pt.getVector3fMap() + t;
             points.push_back(pt);
         }
         r.patch->AddPoints(points);
     }
-    if (far && age<1.4 && r.seeded)
-        LOG(INFO) << "GapDebug " << std::setprecision(16) << lidar_end_time_ << " "
-            << predicted_tilt_.pos_.transpose() << " " << predicted_tilt_.vel_.transpose() << " "
-            << state_point_.vel_.transpose() << " " << (state_point_.rot_.inverse()*predicted_tilt_.rot_).log().norm();
-    if (!consistent || lidar_end_time_-r.last > .46) r.votes = 0;
-    if (consistent && lidar_end_time_-r.last>.045) {
+    if (!consistent || lidar_end_time_ - r.last > .46) r.votes = 0;
+    if (consistent && lidar_end_time_ - r.last > .045) {
         ++r.votes;
         r.last = lidar_end_time_;
     }
-    LOG(INFO) << "GapGuard " << std::setprecision(16) << lidar_end_time_ << " " << support
-              << " " << fit << " " << r.votes << " " << age;
-    if (r.survey && r.votes==3 && r.last==lidar_end_time_) {
-        LOG(INFO) << "GapPlace " << std::setprecision(16) << lidar_end_time_ << " -2 "
-                  << r.fit << " " << fit << " " << r.rival << " 1 " << r.cost << " 0 " << all_keyframes_.size();
+    LOG(INFO) << "GapGuard " << std::setprecision(16) << lidar_end_time_ << " " << support << " " << fit << " "
+              << r.votes << " " << age;
+    const int needed = r.reference ? 5 : (r.survey ? 3 : 2);
+    if (r.survey && r.votes == needed && r.last == lidar_end_time_) {
+        LOG(INFO) << "GapPlace " << std::setprecision(16) << lidar_end_time_ << " -2 " << r.fit << " " << fit << " "
+                  << r.rival << " 1 " << r.cost << " 0 " << all_keyframes_.size();
     }
-    if (r.votes>=(r.survey ? 3 : 2)) {
+    if (r.votes >= needed) {
         witness_ = {};
         witness_.last_safe = lidar_end_time_;
         pending_scans_.clear();
         if (far) r.reentry = lidar_end_time_ + 1.25;
         r.hold = false;
         jumped = true;
-        LOG(INFO) << "History resume after " << lidar_end_time_-r.since;
+        LOG(INFO) << "History resume after " << lidar_end_time_ - r.since;
     }
     return true;
 }

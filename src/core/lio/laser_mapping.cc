@@ -720,7 +720,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     }
     // During joint outages blend a bounded horizontal secant into the prediction.
     bool severe_joint_gap = false;
-    if (health == InputHealth::JointGap && span > .45 && span <= 5. &&
+    if (!RelockPending() && health == InputHealth::JointGap && span > .45 && span <= 5. &&
         options_.is_in_slam_mode_ && adaptive_input_ && skip_lidar_num_ >= 2) {
         for (auto it = motion_.rbegin(); it != motion_.rend(); ++it) {
             const auto &ref = *it;
@@ -792,7 +792,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         std::abs((kf_.GetX().rot_ * previous.rot_.inverse()).log().z()) > .10);
     bool interior_heading = false;
     double boundary_yaw = 0.;
-    if ((!timed_turn || sparse_turn) && (sparse_turn || inertial_outage || (health == InputHealth::JointGap && span <= 5.)) && options_.is_in_slam_mode_ &&
+    if (!RelockPending() && (!timed_turn || sparse_turn) && (sparse_turn || inertial_outage || (health == InputHealth::JointGap && span <= 5.)) && options_.is_in_slam_mode_ &&
         adaptive_input_ && skip_lidar_num_ >= 2 && cur_pts >= 300) {
         auto seed = kf_.GetX();
         const Mat3f R = (seed.rot_ * seed.offset_R_lidar_).matrix().cast<float>();
@@ -865,7 +865,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     }
     // Coasting through a stop and a turn can invalidate both position
     // and heading. Search the traveled chord, then confirm on disjoint rays.
-    const bool long_joint_gap = field && health == InputHealth::JointGap && span >= 1. && span <= 5.;
+    const bool long_joint_gap = field && !RelockPending() && health == InputHealth::JointGap && span >= 1. && span <= 5.;
     const bool short_outage = field && span >= .35 && span < 1. &&
         (span >= .45 || std::abs((kf_.GetX().rot_ * previous.rot_.inverse()).log().z()) > .1) &&
         (health == InputHealth::JointGap || health == InputHealth::InertialGap);
@@ -1722,6 +1722,9 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         UpdateMotion(history_jump);
     if (field) RememberFix(match_fraction);
     UpdateIMUPrediction();
+    // Quarantined scans remain available for diagnostics and the
+    // next matching attempt. Never publish an unconfirmed transform.
+    if (field && (protect || recovery_.samples || RelockPending())) return false;
 
     if (ui_) {
         ui_->UpdateScan(scan_undistort_, state_point_.GetPose());
@@ -2963,10 +2966,13 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
             err *= 1.25 + std::clamp(1. - agree / .015, 0., 1.) * std::min(1., speed);
         }
     }
-    // During pure IMU outages the LiDAR planes still arrive continuously,
-    // so retain their normal influence. Reduce the prior only when the
-    // geometry stream itself has also been interrupted.
-    if (!walls && stable < 160. && lidar_gap_seconds_ > .45) {
+    // A brief IMU interruption can use the last stable gravity estimate.
+    // Once the propagation is stale, keep the normal LiDAR plane weight
+    // unless the geometry stream itself is also interrupted.
+    const double coast_seconds = p_imu_->TotalCoastSeconds();
+    const bool brief_coast = coast_seconds > .3 && !p_imu_->RecoveringLongCoast(lidar_end_time_) &&
+                             coast_seconds < .18 * std::max(1., ref.timestamp_ - first_lidar_time_);
+    if (!walls && stable < 160. && (brief_coast || lidar_gap_seconds_ > .45)) {
         // A short outage can be bridged by a stable gravity estimate.
         // With sustained IMU coasting the same estimate is less reliable.
         const double coast = p_imu_->TotalCoastSeconds() / std::max(1.,ref.timestamp_-first_lidar_time_);
