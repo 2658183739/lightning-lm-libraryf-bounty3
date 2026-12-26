@@ -1627,9 +1627,10 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         LOG(INFO) << "Gap innovation " << std::setprecision(16) << lidar_end_time_
                   << " coverage " << match_fraction;
     }
+    bool continuation = false;
     const bool protect = field && !near_field_ && all_keyframes_.size() >= 4 &&
-        (GuardRelock(silence, match_fraction, history_jump) ||
-         (witness_.Begin(lidar_end_time_, silence, match_fraction, coverage, dislocated) &&
+        (GuardRelock(silence, match_fraction, history_jump, continuation) ||
+         (!continuation && witness_.Begin(lidar_end_time_, silence, match_fraction, coverage, dislocated) &&
           CheckHistory(silence, match_fraction, history_jump)));
     if (field) {
         // A verified re-entry into the same map preserves a completed
@@ -2991,6 +2992,7 @@ void LaserMapping::ObsModel(NavState &s, ESKF::CustomObservationModel &obs) {
     // constraints. Use the same centered fit and robust weights as sparse scenes.
     const bool robust = (startup_.sparse >= 2 || startup_.walls >= 2) && !near_field_;
     int cnt_pts = scan_down_body_->size();
+    auto *const target = TrackingTarget();
 
     const boost::counting_iterator<size_t> indices(0);
 
@@ -3021,7 +3023,7 @@ void LaserMapping::ObsModel(NavState &s, ESKF::CustomObservationModel &obs) {
                     auto &cells = neighborhoods_[i];
                     const bool first = cells.count < 0;
                     bool unchanged = false;
-                    ivox_->GetClosestPoint(point_world, points_near, fasterlio::NUM_MATCH_POINTS, 5.,
+                    target->GetClosestPoint(point_world, points_near, fasterlio::NUM_MATCH_POINTS, 5.,
                                            candidates, &cells, &unchanged);
                     if (first || !unchanged) {
                         const bool centered = adaptive_input_ && options_.is_in_slam_mode_ && skip_lidar_num_ >= 2;

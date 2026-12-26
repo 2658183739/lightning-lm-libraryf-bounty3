@@ -295,8 +295,9 @@ class LaserMapping {
     struct RelockState;
     std::shared_ptr<RelockState> relock_;
     bool ProbeRelock(const NavState &previous, double span, double coverage);
-    bool GuardRelock(double span, double support, bool &jumped);
+    bool GuardRelock(double span, double support, bool &jumped, bool &continuation);
     bool RelockPending() const;
+    IVoxType *TrackingTarget() const;
     void RememberFix(double support);
 
     int pending_view_origin_ = -1;
