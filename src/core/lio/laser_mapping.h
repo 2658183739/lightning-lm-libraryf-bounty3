@@ -65,6 +65,9 @@ class LaserMapping {
     bool Run(bool quiet_sync = false);
     // Internal debug replay bypasses sensor filtering/synchronization exactly once.
     bool RunSynchronized(const MeasureGroup& input);
+    using OdometryCallback = std::function<void(const GravityOdometry &)>;
+    void SetOdometryCallback(OdometryCallback callback) { odometry_callback_ = std::move(callback); }
+
     using InputCallback = std::function<void(const MeasureGroup&)>;
     void SetInputCallback(InputCallback callback) { input_callback_ = std::move(callback); }
 
@@ -162,7 +165,9 @@ class LaserMapping {
         po.intensity = pi.intensity;
     }
 
-    void MapIncremental();
+    void MapIncremental(IVoxType *scratch = nullptr);
+    IVoxType *QuarantinedLayer(bool keep);
+    IVoxType *QuarantinedLayer() const;
 
     bool LoadParamsFromYAML(const std::string &yaml);
 
@@ -173,6 +178,7 @@ class LaserMapping {
    private:
     Options options_;
     InputCallback input_callback_;
+    OdometryCallback odometry_callback_;
 
     /// modules
     IVoxType::Options ivox_options_;

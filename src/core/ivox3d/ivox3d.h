@@ -78,7 +78,7 @@ class IVox {
      * add points
      * @param points_to_add
      */
-    void AddPoints(const PointVector& points_to_add);
+    void AddPoints(const PointVector& points_to_add, IVox* frozen = nullptr);
     IVox(const IVox&) = delete;
     IVox& operator=(const IVox&) = delete;
 
@@ -98,11 +98,15 @@ class IVox {
         Neighborhood() {}  // Only [0,count) is read, and key only after filling.
     };
 
+    // Index a worker-local buffer. A collision is only a cache miss:
+    // GetClosestPoint still compares the full grid key and generation.
+    uint64_t NeighborhoodHash(const PointType& pt) const { return Hash(Pos2Grid(math::ToEigen<float, dim>(pt))); }
+
     // A worker owns this buffer for a short block of independent queries.
     // Reuse only storage, never candidates from an earlier point.
     bool GetClosestPoint(const PointType& pt, PointVector& closest_pt, int max_num, double max_range,
-                         std::vector<DistPoint>& candidates, Neighborhood* cells = nullptr,
-                         bool* unchanged = nullptr);
+                         std::vector<DistPoint>& candidates, Neighborhood* cells = nullptr, bool* unchanged = nullptr,
+                         IVox* frozen = nullptr);
 
     // Recovery scoring uses only min(distance^2, cap), never the identity
     // of a nearest point. Visit the same cells without sorting or storing hits.
@@ -311,7 +315,7 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
 template <int dim, IVoxNodeType node_type, typename PointType>
 bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, PointVector& closest_pt, int max_num,
                                                       double max_range, std::vector<DistPoint>& candidates,
-                                                      Neighborhood* cells, bool* unchanged) {
+                                                      Neighborhood* cells, bool* unchanged, IVox* frozen) {
     if (unchanged) *unchanged = false;
     candidates.clear();
     candidates.reserve(max_num * nearby_grids_.size());
@@ -347,10 +351,14 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
 #endif
         for (const KeyType& delta : nearby_grids_) {
             auto iter = Find(key + delta);
-            if (iter == grids_cache_.end()) continue;
-            auto& node = iter->second;
-            if (cells) cells->nodes[cells->count++] = &node;
-            node.KNNPointByCondition(candidates, pt, max_num, max_range);
+            auto* node = iter == grids_cache_.end() ? nullptr : &iter->second;
+            if (!node && frozen) {
+                auto it = frozen->Find(key + delta);
+                if (it != frozen->grids_cache_.end()) node = &it->second;
+            }
+            if (!node) continue;
+            if (cells) cells->nodes[cells->count++] = node;
+            node->KNNPointByCondition(candidates, pt, max_num, max_range);
         }
     }
 
@@ -469,9 +477,9 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointVector& cloud, 
 }
 
 template <int dim, IVoxNodeType node_type, typename PointType>
-void IVox<dim, node_type, PointType>::AddPoints(const PointVector& points_to_add) {
+void IVox<dim, node_type, PointType>::AddPoints(const PointVector& points_to_add, IVox* frozen) {
     ++generation_;
-    std::for_each(points_to_add.begin(), points_to_add.end(), [this](const auto& pt) {
+    std::for_each(points_to_add.begin(), points_to_add.end(), [this, frozen](const auto& pt) {
         auto key = Pos2Grid(math::ToEigen<float, dim>(pt));
 
         auto iter = Find(key);
@@ -480,6 +488,15 @@ void IVox<dim, node_type, PointType>::AddPoints(const PointVector& points_to_add
             center.getVector3fMap() = key.template cast<float>() * options_.resolution_;
 
             grids_cache_.push_front({key, NodeType(center, options_.resolution_)});
+            // The disposable tracking layer copies a touched cell once.
+            // Both neighbour order and per-cell pruning stay unchanged.
+            if (frozen) {
+                auto it = frozen->Find(key);
+                if (it != frozen->grids_cache_.end()) {
+                    const auto& src = it->second;
+                    for (size_t i = 0; i < src.Size(); ++i) grids_cache_.front().second.InsertPoint(src.GetPoint(i));
+                }
+            }
             IndexFront();
 
             grids_cache_.front().second.InsertPoint(pt);

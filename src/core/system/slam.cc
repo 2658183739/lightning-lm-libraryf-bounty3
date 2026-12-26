@@ -41,6 +41,22 @@ bool SlamSystem::Init(const std::string& yaml_path) {
         return false;
     }
 
+    lio_->SetOdometryCallback([this](const auto& g) {
+        if (!gravity_pub_ || !gravity_pub_->get_subscription_count()) return;
+        geometry_msgs::msg::PoseStamped msg;
+        msg.header.frame_id = "odom_gravity";
+        msg.header.stamp = rclcpp::Time(static_cast<int64_t>(std::llround(g.stamp * 1e9)));
+        msg.pose.position.x = g.position.x();
+        msg.pose.position.y = g.position.y();
+        msg.pose.position.z = g.position.z();
+        const auto& q = g.orientation.unit_quaternion();
+        msg.pose.orientation.x = q.x();
+        msg.pose.orientation.y = q.y();
+        msg.pose.orientation.z = q.z();
+        msg.pose.orientation.w = q.w();
+        gravity_pub_->publish(msg);
+    });
+
     auto yaml = YAML::LoadFile(yaml_path);
     if (!options_.recording_directory_.empty()) {
         recorder_ = std::make_unique<SlamRecorder>(options_.recording_directory_, yaml_path);
@@ -437,23 +453,6 @@ bool SlamSystem::FinishRecording() {
 }
 
 void SlamSystem::HandleLidarResult(bool updated) {
-    if (updated && gravity_pub_ && gravity_pub_->get_subscription_count()) {
-        const auto& g = lio_->GravityPose();
-        if (g.stamp >= 0. && g.stamp == lio_->GetState().timestamp_) {
-            geometry_msgs::msg::PoseStamped msg;
-            msg.header.frame_id = "odom_gravity";
-            msg.header.stamp = rclcpp::Time(static_cast<int64_t>(std::llround(g.stamp * 1e9)));
-            msg.pose.position.x = g.position.x();
-            msg.pose.position.y = g.position.y();
-            msg.pose.position.z = g.position.z();
-            const auto& q = g.orientation.unit_quaternion();
-            msg.pose.orientation.x = q.x();
-            msg.pose.orientation.y = q.y();
-            msg.pose.orientation.z = q.z();
-            msg.pose.orientation.w = q.w();
-            gravity_pub_->publish(msg);
-        }
-    }
     auto kf = lio_->GetKeyframe();
     if (updated && rviz_) {
         const auto state = lio_->GetState();
