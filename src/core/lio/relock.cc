@@ -1033,6 +1033,18 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         r.seeded = global ? bool(r.reference)
                           : m.fit > (far ? (clear_view ? .14f : .174f) : (m.sight > .7f ? .22f : .285f)) &&
                                 m.fit - m.rival > (far ? .002f : .013f);
+        // Near-complete gyro coverage provides a direction check independent
+        // of place votes. A sharp turn between similar corridors can produce
+        // a stable match behind the integrated direction of travel. Defer
+        // only strong contradictions, never localize from this estimate.
+        if (r.seeded && !global && r.integrated > 6.6 && limits.validate && limits.age > 0.f &&
+            std::isfinite(limits.age) && limits.heading_uncertainty < .25f && limits.velocity.allFinite() &&
+            m.position.allFinite() && limits.last.allFinite() && std::isfinite(limits.turn) &&
+            std::abs(limits.turn) > .785f && limits.velocity.head<2>().norm() > .55f) {
+            const Vec3f chord = (m.position - limits.last) / limits.age;
+            const float along = chord.head<2>().dot(limits.velocity.head<2>().normalized());
+            if (along < -.15f && (chord - limits.velocity).head<2>().norm() > .8f) contested = true;
+        }
         // A retry has no fresh motion anchor. A tied alternate bay
         // remains ambiguous even if both support the next few scans.
         if (contested) {
