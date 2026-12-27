@@ -1,16 +1,16 @@
 # Lightning-LM · 云深处赛道三
 
-**本地候选版本 `v1.69.0-rc1`**，基于 `v1.68.0-rc1`。本版源码、复测配置、测试入口和结果说明对应同一个候选版本。旧版本只用于回溯。尚无 ARM64 实机验收结论。
+**本地送测候选 `v1.70.0-rc1`**，基于 `v1.69.0-rc1`。已冻结运行时代码、配置、回放入口与复现材料。ARM64/M20 原生验收待现场跑测。
 
-- [版本、用法和复现附件校验](submission/libraryf/v169/README.md) · [源码与配置清单](submission/libraryf/v169/runtime.sha256) · [历史版本](HISTORY_LIBRARYF.md)
+- [版本、用法和附件校验](submission/libraryf/v170/README.md) · [运行时文件清单](submission/libraryf/v170/runtime.sha256) · [历史版本](HISTORY_LIBRARYF.md)
 
-历史关键帧覆盖不足时，本版根据失锁前的运动估计搜索中心，用旧视角和后续扫描复核。弱匹配还需符合最近可信位置的可达范围。雷达断流时，只有 IMU 足够连续且运动估计一致才使用转弯位移估计。重力观测权重随 IMU 缺测和高度估计分歧调整。保留三维前端输出、原始时间戳和传感器外参。
+本版对照已提交地图复核激光更新后的位姿，定位存疑时暂停持久写图，用有限大小的临时体素层续跟踪。长断流后，系统从可信历史位置和视角检索重定位候选，在后续扫描中验证，确认后恢复写图。旧图覆盖不足时继续等待重叠观测。导出会检查未解决的失锁和异常运动。
 
-复测通过 `bench.sh` 调用测试工具，使用 `scripts/libraryf_runtime.py` 的 `slam` 模式启用建图选项，包括 `GAP_COAST`。直接执行上游二进制或只加载 YAML 不会自动启用这些选项。
+本地源码复现包 `lightning-lm-v1.70.0-rc1.tar.gz` 中的 `submission/libraryf/v170/` 包含 `REPRODUCE.md`、`REPORT.md`、回放脚本、逐组数据和图。请用 `bench.sh` 复测。设备使用 `scripts/onboard.py configure m20 --libraryf --app-cpus 7` 配置，启动前确认传感器。该入口启用包括 `GAP_COAST` 在内的实际运行选项。
 
-本地源码复现包 `lightning-lm-v1.69.0-rc1.tar.gz` 内的 `submission/libraryf/v169/` 提供复测步骤 `REPRODUCE.md`、结果与反例 `REPORT.md`、脚本和逐项数据。Git 标签保留运行时代码与附件摘要，不包含临时实验和大体积回放数据。
+丢包和隐性失锁测试来自 M20 Pro 室外闭环 `field_0.db3`。LibraryF 图书馆 `libraryf_0.db3` 用于两处目标区域的回放检查。轨迹偏差按各实验的完整输入回放作参照，拒绝导出计入恢复失败。
 
-约 357 秒的故障注入和丢包测试来自 **M20 Pro 室外闭环**，使用 `field_0.db3`。**LibraryF 图书馆**使用独立的 `libraryf_0.db3`。结果分别统计。两条估计轨迹之间的差异不能证明绝对定位精度。失锁后拒绝存图也不计为定位成功。
+**风险记录** 断流后在重复结构处曾出现约 13 m 的错误写入。本版本保留作复现对照，先不要用于无人值守走图。
 
 ---
 
