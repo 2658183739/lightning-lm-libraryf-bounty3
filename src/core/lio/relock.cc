@@ -37,6 +37,36 @@ struct SearchField {
                 continue;
             uint8_t *v = density.data() + density.size() / 2 + n * n / 2 + n / 2 + index(d);
             if (*v == 4) continue;
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__))
+            // Exact Chebyshev weights for x=-2..2. The last three lanes take
+            // max(value, 0), so they are unchanged. Stay inside this row.
+            if (n / 2 + d.x() + 5 < n) {
+                typedef uint8_t Row __attribute__((vector_size(8)));
+                const Row edge{1, 1, 1, 1, 1, 0, 0, 0};
+                const Row inner{1, 2, 2, 2, 1, 0, 0, 0};
+                const Row core{1, 2, 4, 2, 1, 0, 0, 0};
+                const auto stamp = [](uint8_t *dst, Row mask) {
+                    Row row;
+                    std::memcpy(&row, dst, sizeof row);
+                    const Row next = (row < mask) ? mask : row;
+                    std::memcpy(dst, &next, sizeof next);
+                };
+                const auto plane = [&](int z, Row band, Row center) {
+                    auto *mid = v + z * n * n - 2;
+                    stamp(mid - 2 * n, edge);
+                    stamp(mid - n, band);
+                    stamp(mid, center);
+                    stamp(mid + n, band);
+                    stamp(mid + 2 * n, edge);
+                };
+                plane(-2, edge, edge);
+                plane(-1, inner, inner);
+                plane(0, inner, core);
+                plane(1, inner, inner);
+                plane(2, edge, edge);
+                continue;
+            }
+#endif
             for (int z = -2; z <= 2; ++z)
                 for (int y = -2; y <= 2; ++y)
                     for (int x = -2; x <= 2; ++x) {
@@ -175,10 +205,39 @@ struct Survey {
                 uint16_t row[width] = {};
                 const auto *base = field.data();
                 const int shift = idx(-dx, y, z);
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                // Sampling with stride max(1, rays.size()/105) takes at most
+                // 209 rays. Each 16-bit lane therefore holds at most 209 * 4.
+                static_assert(width >= 8, "sweep requires at least eight columns");
+                constexpr int groups = (width + 7) / 8;
+                constexpr uint64_t mask = 0x00ff00ff00ff00ffULL;
+                uint64_t even[groups]{}, odd[groups]{};
+                for (int p : pix) {
+                    const auto *v = base + (p + shift);
+                    for (int g = 0; g < groups; ++g) {
+                        // Overlap the final word with the previous one. Never
+                        // read past the last scalar sample, even at a border.
+                        const int first = std::min(8 * g, width - 8);
+                        uint64_t word;
+                        std::memcpy(&word, v + first, sizeof word);
+                        even[g] += word & mask;
+                        odd[g] += (word >> 8) & mask;
+                    }
+                }
+                for (int g = 0; g < groups; ++g) {
+                    const int first = std::min(8 * g, width - 8);
+                    for (int k = 0; k < 4; ++k) {
+                        // Repeated columns have identical sums. Assign, never add.
+                        row[first + 2 * k] = uint16_t(even[g] >> (16 * k));
+                        row[first + 2 * k + 1] = uint16_t(odd[g] >> (16 * k));
+                    }
+                }
+#else
                 for (int p : pix) {
                     const auto *v = base + (p + shift);
                     for (int x = 0; x < width; ++x) row[x] += v[x];
                 }
+#endif
                 // Suppress adjacent samples along x before ranking.
                 for (int x = 0; x < width; ++x) {
                     if ((x && row[x - 1] >= row[x]) || (x + 1 < width && row[x + 1] > row[x])) continue;
@@ -612,6 +671,7 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
         Survey grid(points);
         for (int k = -180; k < 180; k += 6) grid.sweep<7, 2>(rays, k, peaks);
         auto selected = distinct(peaks, 54, 5.5f, 9.f);
+        if (selected.empty()) continue;
         SearchField field(points);
 
         for (auto &p : selected) {
@@ -647,6 +707,10 @@ struct LaserMapping::RelockState {
     int votes = 0;
     unsigned adjacent_fits = 0;
     double reentry = 0.;
+    double revisit_due = 0.;
+    double retry_by = 0.;
+    bool promising = false;
+    float last_heading = 0.f;
     Vec3f first_place = Vec3f::Zero();
     bool preview = false;
     std::shared_ptr<IVoxType> patch, reference;
@@ -710,8 +774,15 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         outlier ||
         (r.output > 0. && std::abs(r.output - previous.timestamp_) < .001 &&
          ((r.position - previous.pos_).norm() > .4 || (r.orientation.inverse() * previous.rot_).log().norm() > .12));
-    const bool retry =
-        r.hold && lidar_end_time_ - r.attempt > (r.seeded ? 1.8 : std::min(3.5, .75 + .32 * (r.attempt - r.since)));
+    const double interval = std::min(3.5, .75 + .32 * (r.attempt - r.since));
+    const bool scheduled = r.hold && (lidar_end_time_ - r.attempt > (r.seeded ? 1.8 : interval) ||
+                                      (r.retry_by > 0. && lidar_end_time_ > r.retry_by));
+    // Two consecutive strong but ambiguous global views can signal re-entry.
+    // Add at most one mid-interval probe, preserving the original deadline
+    // and all place, rival and independent confirmation requirements.
+    const bool extra = r.hold && !r.seeded && !scheduled && r.revisit_due > 0. &&
+                       lidar_end_time_ >= r.revisit_due && lidar_end_time_ - r.attempt <= 2.6;
+    const bool retry = scheduled || extra;
     // Short gaps with usable inertial data keep the existing chord estimate.
     // A long interval with neither stream needs independent verification.
     // When the IMU has recovered at the scan boundary, keep the existing
@@ -726,6 +797,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
                          (propagated.vel_ - propagated.rot_ * (previous.rot_.inverse() * previous.vel_)).norm() > .55;
     if (r.hold ? !retry : (span <= 5. && !sliding && !blind && !discontinuity)) return false;
     if (!r.hold) {
+        r.promising = false;
         r.adjacent_fits = 0;
         r.disputed = false;
         r.preview = false;
@@ -758,11 +830,18 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
     r.patch.reset();
     r.reference.reset();
     r.survey = discontinuity || retry || span > 6.6 || measures_.imu_.size() < span * 40.;
-    r.attempt = lidar_end_time_;
+    // Keep seed age (used for independent votes) separate from the next
+    // regular survey. A rejected early hypothesis cannot delay that survey.
+    r.retry_by = extra ? r.attempt + interval : 0.;
+    if (!extra) r.attempt = lidar_end_time_;
+    r.revisit_due = 0.;
     r.votes = 0;
     recovery_ = {};
     const auto tic = Clock::now();
-    if (scan_down_body_->size() < 300) return false;
+    if (scan_down_body_->size() < 300) {
+        r.promising = false;
+        return false;
+    }
     auto prior = kf_.GetX();
     r.integrated = 0.;
     if (r.outage && !r.incomplete && !retry && span > 2.5 && span < 18.) {
@@ -837,7 +916,6 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         recent.clear();
     }
     if (r.survey) {
-        ivox_->RecentSamples(Vec3f::Zero(), recent);
         Bounds limits;
         limits.last = r.reliable.cast<float>();
         limits.age = lidar_end_time_ - r.good;
@@ -863,6 +941,10 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
             limits.velocity = r.velocity.cast<float>();
             limits.forward = r.orientation.matrix().col(0).cast<float>();
         }
+        // Use the final age after any adjacent-pose refresh. The
+        // global search uses keyframes, never the local voxel sample.
+        const bool global = limits.age > 20.f;
+        if (!global) ivox_->RecentSamples(Vec3f::Zero(), recent);
         limits.coast = r.outage;
         limits.retry = retry && !refreshed;
         limits.validate = r.incomplete && limits.age >= 6.6f;
@@ -901,7 +983,6 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         }
         if (!paired && !steep && r.missing_motion && limits.age <= 6.6f && prior.rot_.matrix()(2, 2) < std::cos(.12))
             limits.validate = true;
-        const bool global = limits.age > 20.f;
         Match m;
         if (global) {
             // No trustworthy displacement bound. Query pre-gap keyframes
@@ -1074,6 +1155,18 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
                 r.seeded = false;
             if (limits.fallback && m.sight < .58f && std::abs(m.yaw) > 1.35f) r.seeded = false;
         }
+        if (!extra) {
+            const bool promising = global && r.outage && !r.seeded && r.good > 0. && r.since - r.good > 20. &&
+                                   m.fit > .50f && m.sight > .48f;
+            if (r.promising && promising && std::cos(m.yaw - r.last_heading) > .88 &&
+                lidar_end_time_ - r.since > 8.6)
+                r.revisit_due = lidar_end_time_ + 2.20;
+            r.promising = promising;
+            r.last_heading = m.yaw;
+        } else {
+            if (r.seeded) r.attempt = lidar_end_time_;
+            r.promising = false;
+        }
         if (r.seeded) {
             auto spin = SO3::exp(Vec3d(0., 0., m.yaw));
             if (paired)
@@ -1223,6 +1316,9 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
                 r.seeded = coast;
                 r.votes = 0;
                 r.attempt = lidar_end_time_ - (coast ? 0. : 1.);
+                r.revisit_due = 0.;
+                r.retry_by = 0.;
+                r.promising = false;
                 if (coast) {
                     state_point_ = predicted_tilt_;
                     state_point_.timestamp_ = lidar_end_time_;
@@ -1252,6 +1348,17 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
         {
             std::lock_guard<std::mutex> lock(mtx_buffer_);
             while (!delayed_scans_.empty() && delayed_scans_.front().end <= lidar_end_time_) delayed_scans_.pop_front();
+        }
+        // During an unseeded outage neither tracking nor adjacent
+        // validation can vote. Keep the hold and all propagation safeguards.
+        // GapAwait records stamp, support and attempt age. No fit was sampled.
+        if (r.outage && r.survey && !r.seeded && !r.reference && !r.patch && r.good > 0. &&
+            lidar_end_time_ - r.good > 20.) {
+            r.adjacent_fits = 0;
+            r.votes = 0;
+            LOG(INFO) << "GapAwait " << std::setprecision(16) << lidar_end_time_ << " " << support << " "
+                      << (lidar_end_time_ - r.attempt);
+            return true;
         }
     }
     std::vector<Vec3f> rays;

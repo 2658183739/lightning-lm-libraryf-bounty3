@@ -4,6 +4,7 @@
 #pragma once
 
 #include <glog/logging.h>
+#include <algorithm>
 #include <execution>
 #include <array>
 #include <list>
@@ -109,6 +110,10 @@ class IVox {
         Neighborhood() {}  // Only [0,count) is read, and key only after filling.
     };
 
+    // Zero-initialize per serial block. All pointers refer to earlier points
+    // in this same block, with a single immutable target and frozen parent.
+    using NeighborhoodBatch = std::array<const Neighborhood*, 32>;
+
     // Index a worker-local buffer. A collision is only a cache miss:
     // GetClosestPoint still compares the full grid key and generation.
     uint64_t NeighborhoodHash(const PointType& pt) const { return Hash(Pos2Grid(math::ToEigen<float, dim>(pt))); }
@@ -117,7 +122,7 @@ class IVox {
     // Reuse only storage, never candidates from an earlier point.
     bool GetClosestPoint(const PointType& pt, PointVector& closest_pt, int max_num, double max_range,
                          std::vector<DistPoint>& candidates, Neighborhood* cells = nullptr, bool* unchanged = nullptr,
-                         IVox* frozen = nullptr);
+                         IVox* frozen = nullptr, NeighborhoodBatch* batch = nullptr);
 
     // Recovery scoring uses only min(distance^2, cap), never the identity
     // of a nearest point. Visit the same cells without sorting or storing hits.
@@ -274,10 +279,11 @@ class IVox {
             i = (i + 1) & mask;
         return i;
     }
-    Cell Find(const KeyType& key) {
-        const auto& slot = slots_[Locate(key, Hash(key))];
+    Cell FindHashed(const KeyType& key, uint64_t hash) {
+        const auto& slot = slots_[Locate(key, hash)];
         return slot.hash ? slot.cell : grids_cache_.end();
     }
+    Cell Find(const KeyType& key) { return FindHashed(key, Hash(key)); }
     void Index(Cell cell) {
         const auto hash = Hash(cell->first);
         slots_[Locate(cell->first, hash)] = {hash, cell};
@@ -340,7 +346,8 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
 template <int dim, IVoxNodeType node_type, typename PointType>
 bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, PointVector& closest_pt, int max_num,
                                                       double max_range, std::vector<DistPoint>& candidates,
-                                                      Neighborhood* cells, bool* unchanged, IVox* frozen) {
+                                                      Neighborhood* cells, bool* unchanged, IVox* frozen,
+                                                      NeighborhoodBatch* batch) {
     if (unchanged) *unchanged = false;
     candidates.clear();
     candidates.reserve(max_num * nearby_grids_.size());
@@ -356,7 +363,22 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
     }
 #endif
 
-    if (cells && cells->count >= 0 && cells->generation == generation_ && cells->key == key) {
+    bool cached = cells && cells->count >= 0 && cells->generation == generation_ && cells->key == key;
+    const Neighborhood** publish = nullptr;
+    if (!cached && batch && cells) {
+        publish = &(*batch)[Hash(key) % batch->size()];
+        const auto* prior = *publish;
+        if (prior && prior->count >= 0 && prior->generation == generation_ && prior->key == key) {
+            // Only share the ordered stencil, never distances or plane fits.
+            // The unused tail of nodes is uninitialized and must not be copied.
+            cells->key = key;
+            cells->generation = generation_;
+            cells->count = prior->count;
+            std::copy_n(prior->nodes.begin(), prior->count, cells->nodes.begin());
+            cached = true;
+        }
+    }
+    if (cached) {
         for (int i = 0; i < cells->count; ++i)
             cells->nodes[i]->KNNPointByCondition(candidates, pt, max_num, max_range);
     } else {
@@ -365,20 +387,27 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
             cells->generation = generation_;
             cells->count = 0;
         }
-        // The stencil probes independent buckets. Issue reads together
-        // before following any collision chain. Keep the exact visit order.
+        // Keep full hashes, not bucket positions. The frozen layer may
+        // have a different table size and must run its own collision checks.
+        std::array<uint64_t, 27> hashes;
+        size_t filled = 0;
 #if defined(__GNUC__) || defined(__clang__)
-        if (cells && nearby_grids_.size() >= 19) {
+        if (cells && nearby_grids_.size() >= 19 && nearby_grids_.size() <= hashes.size()) {
             const size_t mask = slots_.size() - 1;
-            for (const auto& delta : nearby_grids_)
-                __builtin_prefetch(&slots_[Hash(key + delta) & mask], 0, 1);
+            for (const auto& delta : nearby_grids_) {
+                const auto hash = Hash(key + delta);
+                hashes[filled++] = hash;
+                __builtin_prefetch(&slots_[hash & mask], 0, 1);
+            }
         }
 #endif
-        for (const KeyType& delta : nearby_grids_) {
-            auto iter = Find(key + delta);
+        for (size_t j = 0; j < nearby_grids_.size(); ++j) {
+            const KeyType probe = key + nearby_grids_[j];
+            const auto hash = j < filled ? hashes[j] : Hash(probe);
+            auto iter = FindHashed(probe, hash);
             auto* node = iter == grids_cache_.end() ? nullptr : &iter->second;
             if (!node && frozen) {
-                auto it = frozen->Find(key + delta);
+                auto it = frozen->FindHashed(probe, hash);
                 if (it != frozen->grids_cache_.end()) node = &it->second;
             }
             if (!node) continue;
@@ -387,6 +416,7 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
         }
     }
 
+    if (publish) *publish = cells;  // Empty stencils are also valid.
     if (candidates.empty()) {
         if (unchanged) closest_pt.clear();
         return false;

@@ -2934,14 +2934,14 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
 // states. Recheck inertial consistency before resuming after a short coast.
 // Constrain tilt in the IEKF tangent space. There is no height, heading,
 // flat-ground or end-of-trajectory measurement here.
-void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel &obs) {
+bool LaserMapping::PrepareGravityRows(NavState &s, ESKF::CustomObservationModel &obs) {
     if (!options_.is_in_slam_mode_ || !adaptive_input_ || skip_lidar_num_ < 2 ||
         near_field_ || gravity_pose_.stamp <= 0. || !std::getenv("LF_EXPERIMENT_GAP_COAST") ||
-        all_keyframes_.empty() || effect_feat_num_ < 300 || witness_.Active()) return;
+        all_keyframes_.empty() || effect_feat_num_ < 300 || witness_.Active()) return false;
     const double stable = measures_.lidar_end_time_ - std::max(last_lidar_gap_, witness_.imu_gap);
     const auto& ref = predicted_tilt_;
     const double dt = ref.timestamp_ - gravity_pose_.BasisTime();
-    if (!tilt_evidence_.allow || dt < 0. || dt >= .6) return;
+    if (!tilt_evidence_.allow || dt < 0. || dt >= .6) return false;
     const Vec3d home = -all_keyframes_.front()->GetState().grav_.vec_.normalized();
     Vec3d up = gravity_pose_.up;
     double trust = 1.;
@@ -2962,19 +2962,19 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
             trust = .8;
         }
     }
-    if (!walls && stable < .15) return;
+    if (!walls && stable < .15) return false;
     if (!walls && stable < 160.) {
-        if (!gravity_pose_.refreshed || dt > .35 || ref.ba_.norm() > .8) return;
+        if (!gravity_pose_.refreshed || dt > .35 || ref.ba_.norm() > .8) return false;
         const Vec3d sensed = ref.rot_ * ref.ba_ - ref.grav_.vec_;
-        if (!(sensed.norm() > 8. && sensed.norm() < 12.)) return;
+        if (!(sensed.norm() > 8. && sensed.norm() < 12.)) return false;
         const double disagreement = (sensed.normalized() - up).norm();
-        if (!(disagreement < .035)) return;
+        if (!(disagreement < .035)) return false;
         trust = std::clamp(stable / .6, 0., 1.) * (1. - disagreement / .035);
     }
     Vec3d err = up.cross(home);
     const double conf = std::clamp((effect_feat_num_ / double(scan_down_body_->size()) - .25) / .35, 0., 1.);
     const double e = err.norm();
-    if (!(e > 0. && e < .09 && home.dot(up) > 0. && conf > 0.)) return;
+    if (!(e > 0. && e < .09 && home.dot(up) > 0. && conf > 0.)) return false;
     const Vec3d delta = (s.rot_ * ref.rot_.inverse()).log();
     Vec3d axis = ref.vel_.cross(home);
     const double speed = axis.norm();
@@ -3017,11 +3017,12 @@ void LaserMapping::AddGravityResidual(NavState &s, ESKF::CustomObservationModel 
     }
     const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
     const int n = effect_feat_num_;
-    obs.h_x_.conservativeResize(n + 3, 12);
-    obs.residual_.conservativeResize(n + 3);
+    obs.h_x_.resize(n + 3, 12);
+    obs.residual_.resize(n + 3);
     obs.h_x_.bottomRows(3).setZero();
     obs.h_x_.block<3,3>(n,3) = lever * basis * s.rot_.matrix();
     obs.residual_.tail(3) = lever * basis * (err - delta);
+    return true;
 }
 
 void LaserMapping::ObsModel(NavState &s, ESKF::CustomObservationModel &obs) {
@@ -3047,6 +3048,7 @@ void LaserMapping::ObsModel(NavState &s, ESKF::CustomObservationModel &obs) {
                 // This loop has no nested parallel work. Retain only bounded
                 // scratch on each worker, never pointers into the previous scan.
                 thread_local std::vector<IVoxType::DistPoint> candidates;
+                IVoxType::NeighborhoodBatch batch{};
                 const size_t end = std::min(size_t(cnt_pts), (group + 1) * block);
                 for (size_t i = group * block; i < end; ++i) {
                     PointType &point_body = scan_down_body_->points[i];
@@ -3062,7 +3064,7 @@ void LaserMapping::ObsModel(NavState &s, ESKF::CustomObservationModel &obs) {
                     const bool first = cells.count < 0;
                     bool unchanged = false;
                     target->GetClosestPoint(point_world, points_near, fasterlio::NUM_MATCH_POINTS, 5., candidates,
-                                            &cells, &unchanged, frozen);
+                                            &cells, &unchanged, frozen, &batch);
                     if (first || !unchanged) {
                         const bool centered = adaptive_input_ && options_.is_in_slam_mode_ && skip_lidar_num_ >= 2;
                         const float limit = near_field_ ? .04f : fasterlio::ESTI_PLANE_THRESHOLD;
@@ -3117,8 +3119,12 @@ void LaserMapping::ObsModel(NavState &s, ESKF::CustomObservationModel &obs) {
     Timer::Evaluate(
         [&, this]() {
             /*** Computation of Measurement Jacobian matrix H and measurements vector ***/
-            obs.h_x_.resize(effect_feat_num_, 12);
-            obs.residual_.resize(effect_feat_num_);
+            // Allocate once. Gravity uses the compacted correspondences
+            // and prior state only. Parallel LiDAR writes stop before its rows.
+            if (!PrepareGravityRows(s, obs)) {
+                obs.h_x_.resize(effect_feat_num_, 12);
+                obs.residual_.resize(effect_feat_num_);
+            }
 
             const Mat3f off_R = s.offset_R_lidar_.matrix().cast<float>();
             const Vec3f off_t = s.offset_t_lidar_.cast<float>();
@@ -3194,7 +3200,6 @@ void LaserMapping::ObsModel(NavState &s, ESKF::CustomObservationModel &obs) {
         },
         "    ObsModel (IEKF Build Jacobian)");
 
-    AddGravityResidual(s, obs);
     // Same upper median and maximum, using the already compacted inliers.
     std::vector<double> squared;
     squared.reserve(corr_pts_.size());

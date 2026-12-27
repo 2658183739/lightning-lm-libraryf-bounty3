@@ -151,7 +151,7 @@ class LaserMapping {
     bool ReacquireView(const NavState &previous);
     bool ReacquireTranslation(const NavState &previous, double span);
     bool CheckHistory(double silence, double match_fraction, bool &history_jump);
-    void AddGravityResidual(NavState &s, ESKF::CustomObservationModel &obs);
+    bool PrepareGravityRows(NavState &s, ESKF::CustomObservationModel &obs);
     void ObsModel(NavState &s, ESKF::CustomObservationModel &obs);
 
     inline void PointBodyToWorld(const PointType &pi, PointType &po) {
