@@ -466,6 +466,7 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
         }
     }
     closest_pt.clear();
+    closest_pt.reserve(candidates.size());
     for (auto& it : candidates) {
         closest_pt.emplace_back(it.Get());
     }

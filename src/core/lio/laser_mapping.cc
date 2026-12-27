@@ -36,6 +36,21 @@
 namespace lightning {
 namespace {
 
+// These temporary reference maps are independent of the quarantine layer.
+// Both radii visit exactly the same cells. Keep the two reduction orders.
+double PairedReferenceScore(const std::vector<Vec3f> &rays, const Vec3f &origin, const Mat3f &rotation,
+                            size_t split, float inner_sq, float outer_sq, LaserMapping::IVoxType &reference) {
+    double inner = 0., outer = 0.;
+    for (size_t k = split; k < rays.size(); k += 2) {
+        PointType pt{};
+        pt.getVector3fMap() = rotation * rays[k] + origin;
+        const float d = reference.CappedSquaredDistance(pt, outer_sq);
+        inner += std::max(0.f, 1.f - std::min(inner_sq, d) / inner_sq);
+        outer += std::max(0.f, 1.f - d / outer_sq);
+    }
+    return (inner + outer) / std::max<size_t>(1, rays.size());
+}
+
 // Fit in the local centroid frame so that a plane through the origin is
 // well conditioned. The longest cross product of covariance columns gives
 // a normal without inverting a nearly singular matrix. Reject line-like
@@ -873,6 +888,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         (span >= .45 || std::abs((kf_.GetX().rot_ * previous.rot_.inverse()).log().z()) > .1) &&
         (health == InputHealth::JointGap || health == InputHealth::InertialGap);
     bool dual = false;
+    bool grade_changed = false;
     bool chord_reseeded = false;
     bool braking = false;
     NavState alternate;
@@ -1239,10 +1255,22 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                     const double val = test(best,1,.0625f);
                     const SE3 trial(rotation(best.angle) * previous.rot_, best.pos);
                     const auto hist = CompareHistory(seed, trial, lidar_end_time_, 0., trial);
+                    // Both initialisations can converge to the same surface. In that
+                    // case requiring a further score increase tests the order of
+                    // optimisation, not agreement with the inertial prediction.
+                    const Vec3d step = best.pos - previous.pos_;
+                    const bool consensus = !verified && step.norm() < 2.8 * span &&
+                        !(previous.vel_.dot(tangent) > .5 && chord.dot(tangent) > .4 * span && step.dot(tangent) < 0.) &&
+                        hist.score > .39 && hist.gain > .24 &&
+                        std::abs(step.z() - travel.z()) < .09 * span &&
+                        std::abs(seed.pos_.z() - previous.pos_.z() - travel.z()) > .55 * span &&
+                        (best.pos - before.pos).norm() < .05 &&
+                        (best.angle - before.angle).norm() < .01;
+                    const double margin = std::min(best.score - before.score, val - check) / rays.size();
                     const bool pass = hist.enough && hist.score > .26 && hist.gain > .05 &&
                         (best.pos-previous.pos_-travel).norm() < .9*span &&
                         std::abs(best.angle.z()) < .5 && std::min(best.score-base,val-held) > .055*rays.size() &&
-                        std::min(best.score-before.score,val-check) > .01*rays.size();
+                        (margin > .01 || (consensus && margin > -.01));
                     LOG(INFO) << "GapTrace " << std::setprecision(16) << lidar_end_time_ << " "
                               << std::setprecision(4) << travel.transpose() << " " << (best.pos-previous.pos_).transpose()
                               << " " << hist.score << " " << hist.gain << " " << std::min(best.score-before.score,val-check)/rays.size()
@@ -1401,9 +1429,11 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         const Mat3f last=previous.rot_.matrix().cast<float>();
         const Vec3f axis=last.col(0);
         trust166::Fit live{prior,grid.Score(query,prior,0),grid.Score(query,prior,1)},best=live;
+        float support = std::max(live.train, live.held);
         auto test_pose=[&](const trust166::Pose &p) {
             auto fit=grid.Refine(query,p);
             if (fit.pose.t.dot(chord)<(span>=2. ? .36f : .56f)*chord.squaredNorm() || fit.pose.t.norm()>2.6*span) return;
+            support = std::max(support, std::max(fit.train, fit.held));
             if (fit.train>best.train) best=fit;
         };
         test_pose(prior);
@@ -1476,6 +1506,35 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             else seed.vel_+=velocity_gain*(step.cast<double>()/span-seed.vel_);
             kf_.ChangeX(seed);
         }
+        // In the absence of a supported match, reject an isolated vertical
+        // velocity spike using the measured grade of a longer baseline. This
+        // is a prediction only. The normal filter and write guards still run.
+        if (!pass && !dual && !witness_.Active() && used >= 3 && planes >= 80 && query.size() >= 300 &&
+            std::max(live.train, live.held) < .04f && support < .10f) {
+            for (auto it = motion_.rbegin(); it != motion_.rend(); ++it) {
+                const double dt = previous.timestamp_ - it->timestamp_;
+                if (dt < 1.6) continue;
+                if (dt > 5. || (it->rot_.inverse() * previous.rot_).log().norm() >= .45) break;
+                const Vec3d mean = (previous.pos_ - it->pos_) / dt;
+                // Weak returns that favour the original jump veto this prior.
+                // A missing surface supplies no such vote. When one is seen,
+                // require its vertical displacement to agree independently.
+                const bool unseen = long_joint_gap && support <= 0.f;
+                const bool corroborated = std::min(best.train, best.held) > .01f &&
+                    std::abs(best.pose.t.z() - mean.z() * span) < .15 * span &&
+                    std::min(best.train - live.train, best.held - live.held) > .005f;
+                if ((unseen || corroborated) && mean.norm() > .45 && mean.norm() < 2.8 && std::abs(mean.z()) < .30 &&
+                    std::abs(prior.t.z() / span - mean.z()) > .38) {
+                    grade_changed = true;
+                    seed.pos_.z() += .85 * (mean.z() * span - prior.t.z());
+                    seed.vel_.z() += .85 * (mean.z() - seed.vel_.z());
+                    kf_.ChangeX(seed);
+                    LOG(INFO) << "GapGrade " << std::setprecision(16) << lidar_end_time_
+                              << " " << dt << " " << prior.t.z() << " " << mean.z() * span;
+                }
+                break;
+            }
+        }
         LOG(INFO)<<"TrustFit "<<std::setprecision(16)<<lidar_end_time_<<" "<<std::setprecision(4)<<span<<" "
             <<used<<" "<<planes<<" "<<query.size()<<" "<<live.train<<" "<<live.held<<" "<<best.train<<" "
             <<best.held<<" "<<delta.transpose()<<" "<<tilt.transpose()<<" "<<prior.t.transpose()<<" "
@@ -1536,8 +1595,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 auto score = [&](const SE3 &pose, size_t split) {
                     const Vec3f p = pose.translation().cast<float>();
                     const Mat3f rot = pose.so3().matrix().cast<float>();
-                    return (SupportScore(rays, p, rot, split, .0625f, &reference) +
-                            SupportScore(rays, p, rot, split, .25f, &reference)) / std::max<size_t>(1, rays.size());
+                    return PairedReferenceScore(rays, p, rot, split, .0625f, .25f, reference);
                 };
                 const double gain = std::min(score(other, 0) - score(live, 0),
                                              score(other, 1) - score(live, 1));
@@ -1639,7 +1697,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     const bool protect =
         field && !near_field_ && all_keyframes_.size() >= 4 &&
         (GuardRelock(silence, match_fraction, history_jump, continuation) ||
-         (!continuation && witness_.Begin(lidar_end_time_, silence, match_fraction, coverage, dislocated) &&
+         (!continuation && witness_.Begin(lidar_end_time_, silence, match_fraction, coverage, dislocated || grade_changed) &&
           CheckHistory(silence, match_fraction, history_jump)));
     if (field) {
         // A verified re-entry into the same map preserves a completed
@@ -2365,8 +2423,7 @@ LaserMapping::HistoryEvidence LaserMapping::CompareHistory(const NavState &state
     auto score = [&](const SE3 &trial, size_t split) {
         const Vec3f p=trial.translation().cast<float>();
         const Mat3f rot=trial.so3().matrix().cast<float>();
-        return (SupportScore(rays, p, rot, split, .09f, &reference) +
-                SupportScore(rays, p, rot, split, .36f, &reference)) / std::max<size_t>(1, rays.size());
+        return PairedReferenceScore(rays, p, rot, split, .09f, .36f, reference);
     };
     SE3 other = fallback;
     if (radius > 0.) {
@@ -3015,6 +3072,20 @@ bool LaserMapping::PrepareGravityRows(NavState &s, ESKF::CustomObservationModel 
         const double drift = std::clamp((std::abs(lag) - 2.65)/.75,0.,1.);
         err *= 1. + (1.2 - 1.8*strength*(1.-drift)) * std::min(1.,speed);
     }
+    // Missing scans with continuous IMU: the integrated difference of
+    // vertical increments in the fixed and local gravity frames observes
+    // tilt leakage, not altitude. Do not infer a level floor or replace z.
+    if (!walls && speed > .4 && gravity_pose_.refreshed &&
+        coast_seconds < .3 && lidar_gap_seconds_ > .45 && dt <= .35 &&
+        !motion_.empty() && std::abs(motion_.back().timestamp_-gravity_pose_.stamp)<.001) {
+        const Vec3d travel = motion_.back().pos_ - all_keyframes_.front()->GetState().pos_;
+        const double leak = travel.dot(home) - gravity_pose_.position.z();
+        const double excess = std::clamp((std::abs(leak)-.8)/1.2, 0., 1.);
+        const double tilt = err.dot(axis);
+        if (leak*tilt<0. && excess>0.) {
+            err+=1.0*excess*std::clamp(tilt,-.001,.001)*axis;
+        }
+    }
     const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
     const int n = effect_feat_num_;
     obs.h_x_.resize(n + 3, 12);
@@ -3360,7 +3431,7 @@ void LaserMapping::SelectDetailScans(const Keyframe::Ptr &next) {
                     if (up.dot(p.getVector3fMap()) > 2.5f) retained->push_back(p);
                 }
                 if (retained->empty()) continue;
-                retained->points.shrink_to_fit();
+                if (!pack) retained->points.shrink_to_fit();
                 upper_scans_.back().push_back(std::make_shared<Keyframe>(
                     0, retained, view->GetState(), pack ? Keyframe::Storage::Deskewed : Keyframe::Storage::Native));
             }
@@ -3383,7 +3454,7 @@ void LaserMapping::SelectDetailScans(const Keyframe::Ptr &next) {
                 }), cloud->end());
                 if (cloud->empty()) continue;
             }
-            cloud->points.shrink_to_fit();
+            if (!pack) cloud->points.shrink_to_fit();
             auto state = view->GetState();
             if (reserve) {
                 // Attenuate the estimate at reversals and clip the angular step.

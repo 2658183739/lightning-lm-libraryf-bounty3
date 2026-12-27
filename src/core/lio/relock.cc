@@ -992,8 +992,9 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
             auto collect = [&](int i, const Vec3f &origin, Cloud &cloud, size_t limit) {
                 const auto &view = all_keyframes_[i];
                 const auto &past = view->GetState();
+                if (past.timestamp_ >= r.since) return;
                 const auto data = view->GetCloud();
-                if (!data || data->empty() || past.timestamp_ >= r.since) return;
+                if (!data || data->empty()) return;
                 const SE3 pose = view->GetLIOPose() * SE3(past.offset_R_lidar_, past.offset_t_lidar_);
                 const Mat3f rot = pose.so3().matrix().cast<float>();
                 const Vec3f pos = pose.translation().cast<float>() - origin;

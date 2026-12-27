@@ -187,6 +187,67 @@ bool RedistributeYaw(const Frames &f, int a, int b, const std::vector<Vec3d> &x,
 }
 } // namespace
 
+// A validated long loop constrains both translation and endpoint attitude.
+// During simultaneous sensor starvation, part of the vertical mismatch can
+// be explained by small interior roll/pitch errors. Center the downstream
+// lever arms to keep both endpoint rotations fixed. No ground-plane prior.
+static bool FitInteriorTilt(const Frames &f, int a, int b, const std::vector<double>& u,
+                            std::vector<Vec3d>& pos, std::vector<Vec3d>& angle, Vec3d& residual) {
+    const double dt=f[b]->GetState().timestamp_-f[a]->GetState().timestamp_;
+    const double coast=f[b]->imu_coast_seconds_-f[a]->imu_coast_seconds_;
+    const double gaps=f[b]->lidar_gap_seconds_-f[a]->lidar_gap_seconds_;
+    if (!(dt>0. && coast>5. && gaps>=.15*dt)) return false;
+    std::vector<double> w(b+1,0.);
+    double sum=0.;
+    for (int i=a+1;i<=b;++i) {
+        const double missing=f[i]->imu_coast_seconds_-f[i-1]->imu_coast_seconds_;
+        const double gap=f[i]->lidar_gap_seconds_-f[i-1]->lidar_gap_seconds_;
+        if (!(missing>=0. && gap>=0.)) return false;
+        if (u[i]>u[i-1]) sum+=w[i]=std::min(missing,gap);
+    }
+    if (!(sum>0.)) return false;
+    std::vector<Vec3d> lever(b+1);
+    Vec3d mean=Vec3d::Zero();
+    for (int i=a+1;i<=b;++i) {
+        w[i]=(w[i]/sum+.1*(u[i]-u[i-1]))/1.1;
+        lever[i]=(pos[b]-.5*(pos[i]+pos[i-1])).cross(Vec3d::UnitZ());
+        mean+=w[i]*lever[i];
+    }
+    // Ridge regularization is equivalent to a 15 m virtual lever arm.
+    double normal=225.;
+    for (int i=a+1;i<=b;++i) normal+=w[i]*(lever[i]-mean).squaredNorm();
+    std::vector<Vec3d> tilt(b+1,Vec3d::Zero());
+    double peak=0.;
+    for (int i=a+1;i<b;++i) {
+        tilt[i]=tilt[i-1]+w[i]*(lever[i]-mean)*(residual.z()/normal);
+        peak=std::max(peak,tilt[i].norm());
+    }
+    if (!(peak>0. && std::isfinite(peak))) return false;
+    const double scale=std::min(1.,.01/peak);
+    auto trial=pos;
+    for (int i=a+1;i<=b;++i)
+        trial[i]=trial[i-1]+SO3::exp(.5*scale*(tilt[i-1]+tilt[i]))*(pos[i]-pos[i-1]);
+    const Vec3d drift=trial[b]-pos[b], left=residual-drift;
+    if (!(left.norm()<residual.norm() && std::abs(left.z())<std::abs(residual.z()) &&
+          drift.head<2>().norm()<.1*std::abs(residual.z()))) return false;
+    // Endpoint agreement alone cannot rule out a large excursion on
+    // an out-and-back path. Bound the change relative to the original
+    // endpoint-constrained distribution, including its linear component.
+    double dz=0., xy=0.;
+    for (int i=a+1;i<b;++i) {
+        const Vec3d change=trial[i]-pos[i]-u[i]*drift;
+        if (!change.allFinite() || !tilt[i].allFinite()) return false;
+        dz=std::max(dz,std::abs(change.z()));
+        xy=std::max(xy,change.head<2>().norm());
+    }
+    if (dz>std::min(1.,.5*std::abs(residual.z())) || xy>.1) return false;
+    for (int i=b+1;i<int(pos.size());++i) trial[i]+=drift;
+    for (int i=a+1;i<b;++i) angle[i]=(SO3::exp(scale*tilt[i])*SO3::exp(angle[i])).log();
+    pos.swap(trial);
+    LOG(INFO)<<"GapTilt peak_rad "<<scale*peak<<" max_z "<<dz<<" max_xy "<<xy<<" sum_s "<<sum<<" old "<<residual.transpose()<<" new "<<left.transpose();
+    residual=left;
+    return true;
+}
 static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose) {
     const int n=frames.size();
     if (n<40) return false;
@@ -282,6 +343,8 @@ static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose)
               << " prior_dz_m " << prior.translation().z() << " measured_dz_m " << best.translation().z()
               << " integrated_residual_m " << residual.transpose();
     if (!applied) return false;
+    if (!raw_pose && std::abs(residual.z())>.002*span)
+        FitInteriorTilt(frames,a,b,u,pos,angle,residual);
     for (int i=0;i<n;++i)
         output.emplace_back(SO3::exp(angle[i])*(raw_pose ? frames[i]->GetLIOPose() : frames[i]->GetOptPose()).so3(), pos[i]+u[i]*residual);
     return true;

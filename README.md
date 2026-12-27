@@ -1,12 +1,14 @@
 # Lightning-LM · 云深处赛道三
 
-**本地回放候选 `v1.71.0-rc1`**，基于 `v1.70.0-rc2`。已在 x86-64 上完成构建与回放检查。长断流重定位、持续单核负载、地图变形和高度漂移仍需验证。尚未在 ARM64/M20 上验收。
+**本地回放候选 `v1.72.0-rc1`**，基于 `v1.71.0-rc1`。已在 x86-64 上完成构建与回放检查。原始高度漂移、丢包位置敏感性和在线长间隔仍有风险。ARM64/M20 实机尚未验收。
 
-- [版本、用法和附件校验](submission/libraryf/v171/README.md) · [运行时文件清单](submission/libraryf/v171/runtime.sha256) · [历史版本](HISTORY_LIBRARYF.md)
+- [版本、用法和附件校验](submission/libraryf/v172/README.md) · [运行时文件清单](submission/libraryf/v172/runtime.sha256) · [历史版本](HISTORY_LIBRARYF.md)
 
-定位存疑时暂停持久写图，用有限大小的临时体素层续跟踪。长断流后，从可信历史位置和视角检索候选，后续扫描复核通过才恢复写图。连续两次找到方向一致且质量较高的全局候选时，本版可提早复查一次。仍要检查运动方向、观测一致性和导出状态。旧地图没有覆盖当前位置时，等待可能超过三分钟。拒绝恢复会损失轨迹和地图覆盖。
+本版针对断流前瞬时竖向速度异常，结合两次几何匹配的一致性和此前数秒的运动检查垂直外推。IMU 连续、雷达间歇时，增加有界的重力倾角反馈。长回环已通过验证时，利用关键帧间的缺测情况分配小幅姿态修正，改善存图的内部形状。三处改动的效果在原始前端与存图上分开评估。
 
-复现请用本地源码包 `lightning-lm-v1.71.0-rc1.tar.gz`。其中 `submission/libraryf/v171/` 包含 `REPRODUCE.md`、`REPORT.md`、回放工具、逐组数据和图。按说明运行 `bench.sh`，用 `scripts/onboard.py configure m20 --libraryf --app-cpus 7` 配置设备，启动前确认传感器与 CPU 编号。该入口启用包括 `GAP_COAST` 在内的实际运行选项。
+长断流后仍从可信历史子图检索位置并由后续扫描复核。历史图未覆盖当前位置时可能长时间等待。某些短断流下，局部匹配可能在没有独立全局确认时恢复写图。设备测试请先隔离运动控制，复核写图前后的实际落点。
+
+复现请用本地源码包 `lightning-lm-v1.72.0-rc1.tar.gz`。其中 `submission/libraryf/v172/` 包含 `REPRODUCE.md`、`REPORT.md`、`DESIGN.md`、`HARDWARE.md`、回放工具、逐组数据和图。按复现说明运行 `run172.sh`。用 `scripts/onboard.py configure m20 --libraryf --app-cpus 7` 配置设备前请确认传感器与 CPU 编号。该入口启用包括 `GAP_COAST` 在内的实际运行选项。
 
 长断流、丢包和隐性失锁测试使用 M20 Pro 室外闭环 `field_0.db3`。图书馆目标区域使用 `libraryf_0.db3`。诊断偏差相对同一录包的完整输入回放计算。拒绝导出计入恢复失败。
 
