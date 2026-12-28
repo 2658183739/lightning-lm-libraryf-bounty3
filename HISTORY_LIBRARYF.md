@@ -2,6 +2,10 @@
 
 以下为旧版本说明，仅供追溯。当前版本与复现步骤见 [README](README.md)。v1.66 和 v1.67 的丢包面板使用 M20 Pro 室外闭环录包。
 
+## v1.76.0-rc1 · 长断流后的重力里程计与地图复查
+
+在 v1.75.0-rc2 上增加历史关键帧一致性校验、倾斜与变形联合拦截，以及两组正式程序断流复核。10 组长断流的恢复高度峰值均有下降，三组水平偏差增加。原始前端重度 IMU 丢包结果未改善。详见 [本地对照和限制](submission/libraryf/v176/README.md) 与 [复测步骤](submission/libraryf/v176/REPRODUCE.md)。
+
 ## v1.75.0-rc2 · 断流恢复与地图隔离
 
 本地复测候选，基于 `v1.74.0-rc1`。恢复有争议时增加空间核验，限制短时 IMU 滑行的倾角误差，拒绝不可信的建图会话，支持停机后回退到已复核的同源地图。[结果与限制](submission/libraryf/v175/README.md) · [复现与回滚](submission/libraryf/v175/REPRODUCE.md)

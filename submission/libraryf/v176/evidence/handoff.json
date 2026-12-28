@@ -1,0 +1,65 @@
+[
+  {
+    "command": "promote",
+    "request": "offline-1",
+    "expected": "offline-1",
+    "actual": "$ROOT/official/single/offline-1/map",
+    "rejection": ""
+  },
+  {
+    "command": "promote",
+    "request": "offline-4",
+    "expected": "offline-4",
+    "actual": "$ROOT/official/workstation/offline-4/map",
+    "rejection": ""
+  },
+  {
+    "command": "current",
+    "request": null,
+    "expected": "offline-4",
+    "actual": "$ROOT/official/workstation/offline-4/map",
+    "rejection": ""
+  },
+  {
+    "command": "promote",
+    "request": "offline-4",
+    "expected": null,
+    "actual": "",
+    "rejection": "Map handoff refused: different reference recording"
+  },
+  {
+    "command": "current",
+    "request": null,
+    "expected": "offline-4",
+    "actual": "$ROOT/official/workstation/offline-4/map",
+    "rejection": ""
+  },
+  {
+    "command": "rollback",
+    "request": null,
+    "expected": "offline-1",
+    "actual": "$ROOT/official/single/offline-1/map",
+    "rejection": ""
+  },
+  {
+    "command": "current",
+    "request": null,
+    "expected": "offline-1",
+    "actual": "$ROOT/official/single/offline-1/map",
+    "rejection": ""
+  },
+  {
+    "command": "promote",
+    "request": "offline-4",
+    "expected": null,
+    "actual": "",
+    "rejection": "Map handoff refused: rolled-back directory, use a fresh run"
+  },
+  {
+    "command": "current",
+    "request": null,
+    "expected": "offline-1",
+    "actual": "$ROOT/official/single/offline-1/map",
+    "rejection": ""
+  }
+]

@@ -101,6 +101,7 @@ class LaserMapping {
         return !ExportQuarantined() && export_health_.CanSave(witness_.Active() || recovery_.samples != 0 || RelockPending());
     }
     const GravityOdometry& GravityPose() const { return gravity_pose_; }
+    double MaxLevelTilt() const;
 
     /// 获取IMU状态
     NavState GetIMUState() const;
@@ -307,6 +308,7 @@ class LaserMapping {
     bool RelockPending() const;
     IVoxType *TrackingTarget() const;
     void RememberFix(double support);
+    bool UpdateLevel(bool trusted);
 
     int pending_view_origin_ = -1;
     TiltEvidence tilt_evidence_;

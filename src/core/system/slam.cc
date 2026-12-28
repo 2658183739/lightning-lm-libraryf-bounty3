@@ -337,6 +337,7 @@ bool SlamSystem::SaveMap(const std::string& path) try {
         test.missing_s = std::max(tail->imu_coast_seconds_ - head->imu_coast_seconds_,
                                   tail->lidar_gap_seconds_ - head->lidar_gap_seconds_);
         const auto& level = lio_->GravityPose();
+        test.tilt_change = lio_->MaxLevelTilt();
         const auto state = lio_->GetState();
         if (level.stamp > 0. && std::abs(level.stamp - state.timestamp_) < .001) {
             const Vec3d up = -head->GetState().grav_.vec_.normalized();
@@ -346,7 +347,8 @@ bool SlamSystem::SaveMap(const std::string& path) try {
         }
         LOG(INFO) << "Integrity arc " << test.arc_m << " chord " << test.chord_error_m
                   << " gravity " << test.gravity_error_m << " missing " << test.missing_s
-                  << " duration " << test.elapsed_s << " verified_dz " << test.verified_vertical_change_m;
+                  << " duration " << test.elapsed_s << " verified_dz " << test.verified_vertical_change_m
+                  << " tilt_delta " << test.tilt_change;
         if (const char* reason = test.Reject()) {
             lio_->QuarantineExport();
             LOG(ERROR) << "Map export blocked by quarantine " << reason << ". Restoring graph poses";

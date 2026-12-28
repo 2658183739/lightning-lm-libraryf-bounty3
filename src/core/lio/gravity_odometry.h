@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 #include "common/eigen_types.h"
 
 namespace lightning {
@@ -11,6 +12,34 @@ namespace lightning {
 // small tilt correction into a position jump far from the frame origin.
 // This frame has its own origin. It is neither the map frame nor a static TF.
 struct GravityOdometry {
+    struct Anchor {
+        Vec3d raw, position, up;
+        bool Valid() const {
+            return raw.allFinite() && position.allFinite() && std::abs(up.squaredNorm() - 1.) < 1.e-5;
+        }
+        Vec3d Project(const Vec3d& p) const {
+            return position + Eigen::Quaterniond::FromTwoVectors(up, Vec3d::UnitZ()) * (p - raw);
+        }
+    };
+    // Require agreement of two distinct positions in the pre-gap local
+    // frame. This checks the frame transfer, never supplies a place vote.
+    static int Witness(const std::vector<Anchor>& history, const Vec3d& p) {
+        int best = -1;
+        double radius2 = 64.;
+        for (int i = 0; i < static_cast<int>(history.size()); ++i) {
+            const double d = (p - history[i].raw).squaredNorm();
+            if (d < radius2 && history[i].Valid()) { best = i; radius2 = d; }
+        }
+        if (best < 0) return -1;
+        const auto& nearest = history[best];
+        const Vec3d expected = nearest.Project(p);
+        for (const auto& a : history) {
+            if ((p - a.raw).squaredNorm() > 100. || (a.raw - nearest.raw).squaredNorm() < .25 ||
+                (a.up - nearest.up).squaredNorm() > .0016 || !a.Valid()) continue;
+            if ((a.Project(p) - expected).squaredNorm() < .09) return best;
+        }
+        return -1;
+    }
     double stamp = -1.;
     Vec3d position = Vec3d::Zero();
     Vec3d up = Vec3d::UnitZ();
@@ -30,10 +59,19 @@ struct GravityOdometry {
     double BasisTime() const { return basis_time_; }
 
     bool Update(double time, const Vec3d& p, const SO3& r, const Vec3d& gravity,
-                const Vec3d& bias, bool trusted) {
+                const Vec3d& bias, bool trusted, const Anchor* origin = nullptr) {
         if (!std::isfinite(time) || time < 0. || !p.allFinite() || !r.matrix().allFinite() ||
             (ready_ && time <= basis_time_))
             return false;
+        // A verified re-entry has no measured displacement from the last
+        // published sample. Project from its local neighbourhood instead.
+        if (origin && (!ready_ || !origin->Valid())) return false;
+        if (origin) {
+            last_ = origin->raw;
+            position = origin->position;
+            up = origin->up;
+            trust_ = 0.;
+        }
         // R(a - ba) + g = R a - (R ba - g). Keep the raw ESKF state intact.
         Vec3d observed = r * bias - gravity;
         const double magnitude = observed.norm();

@@ -25,6 +25,18 @@ int main() {
     MapIntegrity check{400., 1., 1., 80., 300.};
     MapIntegrity runaway{68779.4, 398.69, 0., 118.192, 356.601};
     assert(std::string(runaway.Reject()) == "implausible-motion");
+    MapIntegrity conflicting{480., 4.82, 1.59, 114., 356., -2.85, .10};
+    assert(std::string(conflicting.Reject()) == "tilt-and-deformation");
+    conflicting.missing_s = 0.;
+    assert(!conflicting.Reject());
+    conflicting.missing_s = 114.;
+    conflicting.chord_error_m = .25;
+    assert(!conflicting.Reject());
+    conflicting.chord_error_m = 4.82;
+    conflicting.tilt_change = .03;
+    assert(!conflicting.Reject());
+    conflicting.tilt_change = std::numeric_limits<double>::infinity();
+    assert(conflicting.Reject());
     MapIntegrity edge{105., 0., 0., 0., 10.};
     assert(!edge.Reject());
     edge.arc_m += .001;

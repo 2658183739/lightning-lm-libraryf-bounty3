@@ -1725,9 +1725,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     const bool trusted_output = !RelockPending() && !(field && (protect || recovery_.samples));
     console::Odometry(cur_pts, effect_feat_num_, state_point_.pos_.x(), state_point_.pos_.y(), state_point_.pos_.z());
     if (field && !trusted_output) gravity_pose_.Hold(state_point_.timestamp_);
-    if (field && trusted_output &&
-        gravity_pose_.Update(state_point_.timestamp_, state_point_.pos_, state_point_.rot_, state_point_.grav_.vec_,
-                             state_point_.ba_, health == InputHealth::Nominal && effect_feat_num_ >= 300)) {
+    if (field && trusted_output && UpdateLevel(health == InputHealth::Nominal && effect_feat_num_ >= 300)) {
         if (odometry_callback_) odometry_callback_(gravity_pose_);
         LOG(INFO) << "Gravity odometry " << std::setprecision(16) << gravity_pose_.stamp << " "
                   << gravity_pose_.position.transpose() << " " << gravity_pose_.orientation.unit_quaternion().coeffs().transpose()
@@ -3252,18 +3250,17 @@ void LaserMapping::ObsModel(NavState &s, ESKF::CustomObservationModel &obs) {
 
             std::for_each(std::execution::par_unseq, indices, indices + effect_feat_num_, [&](const size_t &i) {
                 Vec3f point_this_be = corr_pts_[i].head<3>();
-                Mat3f point_be_crossmat = math::SKEW_SYM_MATRIX(point_this_be);
                 Vec3f point_this = off_R * point_this_be + off_t;
-                Mat3f point_crossmat = math::SKEW_SYM_MATRIX(point_this);
 
                 /*** get the normal vector of closest surface/corner ***/
                 Vec3f norm_vec = corr_norm_[i].head<3>();
 
                 /*** calculate the Measurement Jacobian matrix H ***/
                 Vec3f C(Rt * norm_vec);
-                Vec3f A(point_crossmat * C);
+                Vec3f A(point_this.cross(C));
 
                 if (extrinsic_est_en_) {
+                    Mat3f point_be_crossmat = math::SKEW_SYM_MATRIX(point_this_be);
                     Vec3f B(point_be_crossmat * off_R.transpose() * C);
                     obs.h_x_.block<1, 12>(i, 0) << norm_vec[0], norm_vec[1], norm_vec[2], A[0], A[1], A[2], B[0], B[1],
                         B[2], C[0], C[1], C[2];
@@ -3767,20 +3764,15 @@ CloudPtr LaserMapping::GetGlobalMap(bool use_lio_pose, bool use_voxel, float res
     };
 
     BackgroundBudget budget;
+    // Both collectors consume their input synchronously. Reuse the PCL
+    // buffer within this export and free it before sorting the slices.
+    CloudPtr cloud_trans(new PointCloudType);
     for (const auto &kf : (frames ? *frames : all_keyframes_)) {
         budget.Checkpoint();
         CloudPtr cloud = kf->GetCloud();
 
-        CloudPtr cloud_filter(new PointCloudType);
-
-        if (use_voxel) {
-            cloud_filter = VoxelGrid(cloud, res);
-
-        } else {
-            cloud_filter = cloud;
-        }
-
-        CloudPtr cloud_trans(new PointCloudType);
+        const CloudPtr cloud_filter = use_voxel ? VoxelGrid(cloud, res) : cloud;
+        cloud_trans->clear();
 
         if (use_lio_pose) {
             pcl::transformPointCloud(*cloud_filter, *cloud_trans, kf->GetLIOPose().matrix());
@@ -3796,11 +3788,12 @@ CloudPtr LaserMapping::GetGlobalMap(bool use_lio_pose, bool use_voxel, float res
     if (!use_lio_pose && frames && !recovered_map_.empty()) {
         LOG(INFO) << "Late lidar fused scans " << recovered_map_.size();
         for (const auto &entry : recovered_map_) {
-            PointCloudType transformed;
-            pcl::transformPointCloud(*entry.second->GetCloud(), transformed, entry.first->GetOptPose().matrix());
-            collect(transformed);
+            cloud_trans->clear();
+            pcl::transformPointCloud(*entry.second->GetCloud(), *cloud_trans, entry.first->GetOptPose().matrix());
+            collect(*cloud_trans);
         }
     }
+    cloud_trans.reset();
     CloudPtr global_map_filtered(new PointCloudType);
     if (sliced) {
 #if defined(__GLIBC__)

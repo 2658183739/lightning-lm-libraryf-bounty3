@@ -59,10 +59,12 @@ struct MapIntegrity {
     double arc_m = 0., chord_error_m = 0., gravity_error_m = 0.;
     double missing_s = 0., elapsed_s = 0.;
     double verified_vertical_change_m = 0.;
+    double tilt_change = 0.;
     const char* Reject() const {
         if (!std::isfinite(arc_m) || !std::isfinite(chord_error_m) ||
             !std::isfinite(gravity_error_m) || !std::isfinite(missing_s) ||
             !std::isfinite(elapsed_s) || !std::isfinite(verified_vertical_change_m) ||
+            !std::isfinite(tilt_change) || tilt_change < 0. ||
             elapsed_s < 0. || arc_m < 0. || chord_error_m < 0. || missing_s < 0.) return "invalid";
         // Reject a runaway estimate before using path length as an error
         // budget. This must also work without the deployment environment.
@@ -70,6 +72,10 @@ struct MapIntegrity {
         if (arc_m > 5. + 10. * elapsed_s) return "implausible-motion";
         const bool degraded = missing_s > std::max(3., .08 * elapsed_s);
         if (chord_error_m > 2. + (degraded ? .01 : .02) * arc_m) return "horizontal-deformation";
+        // A biased gravity estimate can cancel the endpoint height error
+        // even though the in-flight vertical and map geometry disagree.
+        if (degraded && tilt_change > .075 && chord_error_m > std::max(2., .0075 * arc_m))
+            return "tilt-and-deformation";
         const double limit = std::max(3., 1. + .01 * arc_m);
         if (degraded && std::abs(gravity_error_m) > limit) {
             // A separately verified revisit may explain a moderate conflict.

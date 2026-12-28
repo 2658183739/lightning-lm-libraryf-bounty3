@@ -1,0 +1,97 @@
+"""Reproduce a two-sensor gap on the installed, unmodified offline program.
+The temporary map and temporary input are discarded. Requires a staged replay kit.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for b in iter(lambda: f.read(2**20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+def require(x, msg):
+    if not x:
+        raise RuntimeError(msg)
+
+def main():
+    args = argparse.ArgumentParser(description=__doc__)
+    for arg in ("bag", "kit", "source", "scratch", "result"):
+        args.add_argument("--" + arg, type=Path, required=True)
+    args.add_argument("--end", type=int, required=True, choices=(180,349))
+    a = args.parse_args()
+    bag, kit, root, scratch = (p.resolve(strict=True) for p in (a.bag, a.kit, a.source, a.scratch))
+    require(not a.result.exists(), "existing output")
+    require(shutil.disk_usage(scratch).free > bag.stat().st_size + 400*2**20, "space for input and map")
+    sys.path[:0] = [str(kit), str(root/"scripts")]
+    import run as runner
+    from libraryf_runtime import options
+    require(Path(runner.__file__).resolve() == kit/"run.py" and digest(bag) == runner.BAG_SHA, "expected M20 input")
+    exe = root/"install/lightning/lib/lightning/run_slam_offline"
+    cfg = kit/"configs/v155.yaml"
+    lines = subprocess.check_output(["ldd", str(exe)], text=True).splitlines()
+    lib = Path(next(x.split()[2] for x in lines if "liblightning.libs.so =>" in x))
+    require(lib.resolve() == (root/"install/lightning/lib/liblightning.libs.so").resolve(), "wrong runtime")
+    db = sqlite3.connect(bag.as_uri()+"?mode=ro&immutable=1", uri=True)
+    try:
+        rows = db.execute("SELECT id,topic_id,timestamp FROM messages ORDER BY timestamp,id").fetchall()
+    finally:
+        db.close()
+    stop = rows[0][2] + a.end * 10**9
+    mask = "".join(f"{i} {j}\n" for i,j,t in rows if j in (1,2) and stop-24*10**9 <= t < stop)
+    with tempfile.TemporaryDirectory(dir=scratch, prefix="gap-") as d:
+        work = Path(d)
+        (work/"masks").mkdir()
+        (work/"masks/6.txt").write_bytes(mask.encode())
+        runner.HERE = work
+        os.environ["M20_MASK_DIR"] = d
+        dest = work/"map"
+        env = dict(os.environ, RMW_IMPLEMENTATION="rmw_fastrtps_cpp", ROS_LOCALHOST_ONLY="1",
+                   ROS_LOG_DIR=str(work/"roslog"), FASTRTPS_DEFAULT_PROFILES_FILE=str(kit/"loopback.xml"))
+        env.update(options("slam", work, str(min(os.sched_getaffinity(0)))))
+        require(env.get("LF_EXPERIMENT_GAP_COAST") == "1", "missing operating profile")
+        with runner.input_bag(bag, "drop6", work) as (temp, counts):
+            proc = subprocess.run([exe, "--config", cfg, "--console=plain", "--input_bag", temp, "--map_path", dest],
+                                  cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, errors="replace", timeout=600)
+        logs = [proc.stdout]
+        for f in (work/"log").glob("**/*"):
+            if f.is_file() and not f.is_symlink() and f.stat().st_size < 64*2**20:
+                logs.append(f.read_text(errors="replace"))
+        log = max(logs, key=lambda s: s.count("Gravity odometry "))
+        def events(label):
+            return [x.split(label, 1)[1].split() for x in log.splitlines() if "] " + label in x]
+        samples = events("Gravity odometry ")
+        holds = events("History hold ")
+        resumes = events("History resume after ")
+        require(len(holds) == len(resumes) == 1 and samples, "missing or ambiguous hold")
+        held = float(holds[0][0])
+        wait = float(resumes[0][0])
+        post = [list(map(float, r)) for r in samples if float(r[0]) >= held-.0002]
+        require(post and post[0][0]-held >= wait-.001, "missing or premature trusted output")
+        files = [f for f in work.rglob("*") if f.is_file() and (dest in f.parents or f.suffix in (".bin",".pcd"))]
+        blocked = any("Map export blocked by prior quarantine" in t for t in logs)
+        result = dict(test="loss"+str(a.end), bag=runner.BAG_SHA, config=digest(cfg), exe=digest(exe),
+                      library=digest(lib), mask=hashlib.sha256(mask.encode()).hexdigest(), counts=counts,
+                      status=proc.returncode, hold=held, wait=wait, trusted=len(samples), post=post,
+                      witness=len(events("History level witness ")), blocked=blocked, files=len(files),
+                      has_cloud=(dest/"global.pcd").is_file(), tmp_removed=not temp.exists())
+    require(not work.exists(), "temporary files retained")
+    with a.result.open("x", encoding="utf8") as out:
+        json.dump(result, out, indent=1, allow_nan=False)
+        out.write("\n")
+    print(result["test"], result["library"][:12], proc.returncode, wait, len(post), len(files), blocked, flush=True)
+    require(result["tmp_removed"] and (proc.returncode == 1 and not files and blocked if a.end == 180
+            else proc.returncode == 0 and result["has_cloud"] and not blocked), "unexpected map state")
+
+if __name__ == "__main__":
+    main()

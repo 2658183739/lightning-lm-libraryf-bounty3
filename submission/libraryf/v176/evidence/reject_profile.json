@@ -1,0 +1,23 @@
+{
+  "mode": "profile",
+  "test": "drop6_early55",
+  "variant": "translated-mask",
+  "mask": "81a674a4f7aae19d74cab493eadb47f50aa0b54fcf3ea271606f758577d85db8",
+  "counts": {
+    "1": 2392,
+    "2": 47501
+  },
+  "exe": "ae34eae73c612ee45702d7b395c8355d39e148e671146d3c7c10d81a1da8dd32",
+  "library": "067e9e474123332c163251936eebaabe89c20aa646fa87063949eb81323374f2",
+  "config": "655aeedf6c737a1b45bf84255b4d0a8c49b1eb18049bd212d6a1861fe39d5120",
+  "status": 1,
+  "events": [
+    "ERROR: Map export blocked by quarantine gravity-disagreement. Restoring graph poses",
+    "ightning-LM | Mapping offline | stopped | 193 s | Hz (wall): LiDAR 0.0 | IMU 0.0 | LIO 0.0   received 2392/47501 | LIO updates 1354 | keyframes 206 | points 1361 / matched 1244 | LIO xyz 106.43 43.68 10.44 m | warnings 632 | errors 88 | ERROR: Map export blocked by quarantine gravity-disagreement. Restoring graph poses",
+    "I1228 20:59:23.844977  7019 slam.cc:348] Integrity arc 479.189 chord 1.60379 gravity 6.14428 missing 122.487 duration 355.698 verified_dz 0 tilt_delta 0.0380813",
+    "E1228 20:59:23.845013  7019 slam.cc:354] Map export blocked by quarantine gravity-disagreement. Restoring graph poses"
+  ],
+  "files": [],
+  "tmp_removed": true,
+  "rejected": true
+}

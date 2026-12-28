@@ -709,6 +709,9 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
 }  // namespace
 struct LaserMapping::RelockState {
     bool export_quarantined = false;
+    std::vector<GravityOdometry::Anchor> anchors;
+    double tilt = 0.;
+    int pending_anchor = -1;
     // Only the provisional branch may consume evidence collected since
     // this particular landing. A retry must not inherit these observations.
     struct LandingGravity {
@@ -780,6 +783,18 @@ LaserMapping::IVoxType *LaserMapping::TrackingTarget() const {
     return ivox_.get();
 }
 
+double LaserMapping::MaxLevelTilt() const { return relock_ ? relock_->tilt : 0.; }
+
+bool LaserMapping::UpdateLevel(bool trusted) {
+    const auto& s = state_point_;
+    const auto* anchor = relock_ && relock_->pending_anchor >= 0 ?
+        &relock_->anchors[relock_->pending_anchor] : nullptr;
+    if (!gravity_pose_.Update(s.timestamp_, s.pos_, s.rot_, s.grav_.vec_, s.ba_, trusted, anchor))
+        return false;
+    if (anchor) relock_->pending_anchor = -1;
+    return true;
+}
+
 void LaserMapping::RememberFix(double support) {
     if (!relock_) relock_ = std::make_shared<RelockState>();
     auto &r = *relock_;
@@ -791,6 +806,11 @@ void LaserMapping::RememberFix(double support) {
     r.velocity = state_point_.vel_;
     if (!r.hold && !witness_.Active() && !recovery_.samples && support > .4) {
         r.good = r.output;
+        if (gravity_pose_.stamp == r.good && gravity_pose_.refreshed && !all_keyframes_.empty() &&
+            all_keyframes_.back()->GetState().timestamp_ == r.good) {
+            r.anchors.push_back({r.position, gravity_pose_.position, gravity_pose_.up});
+            r.tilt = std::max(r.tilt, (gravity_pose_.up - r.anchors.front().up).norm());
+        }
         r.approach_trace[r.trace_next] = {r.good, r.position};
         r.trace_next = (r.trace_next + 1) % r.approach_trace.size();
         r.healthy = kf_.GetP();
@@ -1827,6 +1847,24 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
                   << r.rival << " 1 " << r.cost << " 0 " << all_keyframes_.size();
     }
     if (r.votes >= needed && r.last == lidar_end_time_) {
+        if (far && r.outage && r.since - r.good > 10.) {
+            // A remote survey needs a second, spatially distinct historical
+            // witness in the local odometry frame. Never extrapolate a
+            // frozen tilt across a long, unobserved part of the route.
+            const Vec3d& point = state_point_.pos_;
+            const int best = GravityOdometry::Witness(r.anchors, point);
+            if (best < 0) {
+                r.disputed = true;
+                r.seeded = false;
+                r.votes = 0;
+                r.patch.reset();
+                return true;
+            }
+            const auto& nearest = r.anchors[best];
+            r.pending_anchor = best;
+            LOG(INFO) << "History level witness " << (point - nearest.raw).norm() << " "
+                      << nearest.Project(point).transpose();
+        }
         witness_ = {};
         witness_.last_safe = lidar_end_time_;
         pending_scans_.clear();
