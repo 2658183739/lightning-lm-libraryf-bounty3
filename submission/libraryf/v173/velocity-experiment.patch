@@ -1,0 +1,41 @@
+--- a/src/core/lio/laser_mapping.cc
++++ b/src/core/lio/laser_mapping.cc
+@@ -1713,6 +1713,38 @@
+             LOG(ERROR) << "Unbounded motion, quarantining map until next mapping session";
+         if (!export_health_.valid) return false;
+     }
++    // A scan-to-scan correction on the first short interval after a
++    // gap can masquerade as a large terminal velocity. Reject it only
++    // while the pose is quarantined and a longer chord also
++    // agrees with the incoming, much slower motion. Preserve pose and
++    // all write / relock decisions.
++    if (field && protect && !history_jump && !RelockPending() && !recovery_.samples &&
++        span > .04 && span <= .20 && lidar_end_time_ > last_lidar_gap_ &&
++        lidar_end_time_ - last_lidar_gap_ < .4 && previous.vel_.norm() < 2.5 &&
++        state_point_.vel_.norm() > 4. && (state_point_.vel_ - previous.vel_).norm() > 3.) {
++        for (auto it = motion_.rbegin(); it != motion_.rend(); ++it) {
++            const double dt = lidar_end_time_ - it->timestamp_;
++            if (dt < 1.5) continue;
++            if (dt > 5. || (it->rot_.inverse() * state_point_.rot_).log().norm() > .50) break;
++            const Vec3d chord = (state_point_.pos_ - it->pos_) / dt;
++            if (chord.norm() < 2.5 && (chord - previous.vel_).norm() < 1.25 &&
++                (state_point_.vel_ - chord).norm() > 3.) {
++                const auto& v = predicted_tilt_.vel_;
++                if ((v - chord).norm() < 1.25 && (v - previous.vel_).norm() < 1. &&
++                    (state_point_.vel_ - v).norm() > 3.) {
++                    state_point_.vel_ = v;
++                    // Admit additional velocity uncertainty after rejecting
++                    // the innovation, with a 3 m/s^2 acceleration scale.
++                    auto p = kf_.GetP();
++                    const double sigma = 3. * span;
++                    p.block<3,3>(12,12).diagonal().array() += sigma * sigma;
++                    kf_.ChangeP(p);
++                    kf_.ChangeX(state_point_);
++                }
++            }
++            break;
++        }
++    }
+     coast_rate_time_ = lidar_end_time_;
+     coast_yaw_rate_ = field && measures_.imu_.empty() && regular_coast && effect_feat_num_ >= 300
+         ? (state_point_.rot_ * previous.rot_.inverse()).log().z() / silence : 0.;

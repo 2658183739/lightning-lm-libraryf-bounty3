@@ -1,0 +1,31 @@
+{
+  "t0": 1720904942.1169527,
+  "secondary": [
+    0.85,
+    1.85
+  ],
+  "tag": "natural",
+  "test": "loss130",
+  "limit_s": 145.0,
+  "frames": 647,
+  "elapsed": 17.018,
+  "cpu": "0",
+  "mask": "aea6fc76b8545bf6f491787bc6a8aa0be13073eebf6cd4f3c052a7a3c2972dd9",
+  "omitted": 1628,
+  "sequence": "d5272af8e64e144aedebf4147de4ae1cdffa5c1a344671637b20079fe6a19248",
+  "exe": "ae34eae73c612ee45702d7b395c8355d39e148e671146d3c7c10d81a1da8dd32",
+  "config": "655aeedf6c737a1b45bf84255b4d0a8c49b1eb18049bd212d6a1861fe39d5120",
+  "library": "3c8a6afee5e8b5eb8c8b5418f945a39faa0f215e2011bd6974eefe8c9d5a3341",
+  "src": "d5d5201bb30fbcdc64a3c7e558ccbcdc68f9011f0188f4449b674077131de4d3",
+  "offset": "",
+  "joint": true,
+  "gap_s": 6.8,
+  "relock": "f0fdea88f118ff359ff8b8ce201a770831606b1abe0ba18b49f4287180d33023",
+  "storage_retry": 0,
+  "exitcode": 0,
+  "exported": true,
+  "lidar_inputs": 1382,
+  "lidar_max_bag_gap_s": 6.902428868,
+  "imu_inputs": 27415,
+  "imu_max_bag_gap_s": 6.805425328
+}

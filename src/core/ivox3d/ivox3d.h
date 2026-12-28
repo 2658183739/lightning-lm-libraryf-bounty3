@@ -129,19 +129,16 @@ class IVox {
     // A copied cell already includes the surviving parent returns. Combining
     // distances from both layers would resurrect evicted (stale) returns.
     NodeType* FindCell(const KeyType& key, IVox* parent = nullptr) {
-        const auto it = Find(key);
-        if (it != grids_cache_.end()) return &it->second;
-        if (!parent) return nullptr;
-        const auto back = parent->Find(key);
-        return back == parent->grids_cache_.end() ? nullptr : &back->second;
+        return FindCellHashed(key, Hash(key), parent);
     }
 
     float CappedSquaredDistance(const PointType& pt, float cap, IVox* parent = nullptr) {
         static_assert(node_type == IVoxNodeType::XYZ && dim == 3);
         const auto key = Pos2Grid(math::ToEigen<float, dim>(pt));
         const Eigen::Vector3f query = pt.getVector3fMap();
-        for (const auto& delta : nearby_grids_) {
-            auto* cell = FindCell(key + delta, parent);
+        const auto raw = RawHash(key);
+        for (size_t j = 0; j < nearby_grids_.size(); ++j) {
+            auto* cell = FindCellHashed(key + nearby_grids_[j], FoldHash(raw + delta_hashes_[j]), parent);
             if (!cell) continue;
             const auto& node = *cell;
             for (size_t i = 0; i < node.Size(); ++i) {
@@ -171,13 +168,15 @@ class IVox {
                 ++epoch_;
             }
             const auto key = grid_.Pos2Grid(query);
-            auto& e = cells_[Hash(key) & (cells_.size() - 1)];
+            const auto raw = RawHash(key);
+            auto& e = cells_[FoldHash(raw) & (cells_.size() - 1)];
             if (e.epoch != epoch_ || e.key != key) {
                 Neighborhood nb;
                 nb.count = 0;
                 size_t count = 0;
-                for (const auto& delta : grid_.nearby_grids_) {
-                    auto* cell = grid_.FindCell(key + delta, parent_);
+                for (size_t j = 0; j < grid_.nearby_grids_.size(); ++j) {
+                    auto* cell = grid_.FindCellHashed(key + grid_.nearby_grids_[j],
+                                                      FoldHash(raw + grid_.delta_hashes_[j]), parent_);
                     if (!cell) continue;
                     nb.nodes[nb.count++] = cell;
                     count += cell->Size();
@@ -265,13 +264,18 @@ class IVox {
     };
     std::vector<Slot> slots_ = std::vector<Slot>(256);
     uint64_t generation_ = 0;
-    static uint64_t Hash(const KeyType& k) {
-        uint64_t h = uint64_t(k[0]) * UINT64_C(0x9e3779b185ebca87) +
-                     uint64_t(k[1]) * UINT64_C(0xc2b2ae3d27d4eb4f) +
-                     uint64_t(k[2]) * UINT64_C(0x165667b19e3779f9);
+    // The linear part is additive modulo 2^64 even for negative grid
+    // offsets. Fold and remap zero only after adding the stencil offset.
+    static uint64_t RawHash(const KeyType& k) {
+        return uint64_t(k[0]) * UINT64_C(0x9e3779b185ebca87) +
+               uint64_t(k[1]) * UINT64_C(0xc2b2ae3d27d4eb4f) +
+               uint64_t(k[2]) * UINT64_C(0x165667b19e3779f9);
+    }
+    static uint64_t FoldHash(uint64_t h) {
         h ^= h >> 32;
         return h ? h : 1;
     }
+    static uint64_t Hash(const KeyType& k) { return FoldHash(RawHash(k)); }
     size_t Locate(const KeyType& key, uint64_t hash) const {
         const size_t mask = slots_.size() - 1;
         size_t i = hash & mask;
@@ -284,6 +288,13 @@ class IVox {
         return slot.hash ? slot.cell : grids_cache_.end();
     }
     Cell Find(const KeyType& key) { return FindHashed(key, Hash(key)); }
+    NodeType* FindCellHashed(const KeyType& key, uint64_t hash, IVox* parent) {
+        const auto it = FindHashed(key, hash);
+        if (it != grids_cache_.end()) return &it->second;
+        if (!parent) return nullptr;
+        const auto back = parent->FindHashed(key, hash);
+        return back == parent->grids_cache_.end() ? nullptr : &back->second;
+    }
     void Index(Cell cell) {
         const auto hash = Hash(cell->first);
         slots_[Locate(cell->first, hash)] = {hash, cell};
@@ -309,6 +320,7 @@ class IVox {
         grids_cache_.pop_back();
     }
     std::vector<KeyType> nearby_grids_;                    // nearbys
+    std::array<uint64_t, 27> delta_hashes_{};  // Same order and length in use as nearby_grids_.
 };
 
 template <int dim, IVoxNodeType node_type, typename PointType>
@@ -390,12 +402,13 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
         // Keep full hashes, not bucket positions. The frozen layer may
         // have a different table size and must run its own collision checks.
         std::array<uint64_t, 27> hashes;
+        const auto raw = RawHash(key);
         size_t filled = 0;
 #if defined(__GNUC__) || defined(__clang__)
         if (cells && nearby_grids_.size() >= 19 && nearby_grids_.size() <= hashes.size()) {
             const size_t mask = slots_.size() - 1;
-            for (const auto& delta : nearby_grids_) {
-                const auto hash = Hash(key + delta);
+            while (filled < nearby_grids_.size()) {
+                const auto hash = FoldHash(raw + delta_hashes_[filled]);
                 hashes[filled++] = hash;
                 __builtin_prefetch(&slots_[hash & mask], 0, 1);
             }
@@ -403,13 +416,8 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
 #endif
         for (size_t j = 0; j < nearby_grids_.size(); ++j) {
             const KeyType probe = key + nearby_grids_[j];
-            const auto hash = j < filled ? hashes[j] : Hash(probe);
-            auto iter = FindHashed(probe, hash);
-            auto* node = iter == grids_cache_.end() ? nullptr : &iter->second;
-            if (!node && frozen) {
-                auto it = frozen->FindHashed(probe, hash);
-                if (it != frozen->grids_cache_.end()) node = &it->second;
-            }
+            const auto hash = j < filled ? hashes[j] : FoldHash(raw + delta_hashes_[j]);
+            auto* node = FindCellHashed(probe, hash, frozen);
             if (!node) continue;
             if (cells) cells->nodes[cells->count++] = node;
             node->KNNPointByCondition(candidates, pt, max_num, max_range);
@@ -511,6 +519,8 @@ void IVox<dim, node_type, PointType>::GenerateNearbyGrids() {
     } else {
         LOG(ERROR) << "Unknown nearby_type!";
     }
+    for (size_t j = 0; j < nearby_grids_.size(); ++j)
+        delta_hashes_[j] = RawHash(nearby_grids_[j]);
 }
 
 template <int dim, IVoxNodeType node_type, typename PointType>

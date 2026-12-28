@@ -696,6 +696,15 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
 
 }  // namespace
 struct LaserMapping::RelockState {
+    // Only the provisional branch may consume evidence collected since
+    // this particular landing. A retry must not inherit these observations.
+    struct LandingGravity {
+        bool required = false;
+        Vec3d sum = Vec3d::Zero(), home = Vec3d::Zero();
+        double last = 0., first = 0., energy = 0., grace = 0.;
+        int frames = 0, count = 0;
+        double window() const { return required ? 3.2 + grace : 1.8; }
+    } gravity;
     bool missing_motion = false, outage = false, disputed = false;
     Vec3d landing = Vec3d::Zero();
     Vec3d forecast = Vec3d::Zero(), integrated_velocity = Vec3d::Zero();
@@ -775,7 +784,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         (r.output > 0. && std::abs(r.output - previous.timestamp_) < .001 &&
          ((r.position - previous.pos_).norm() > .4 || (r.orientation.inverse() * previous.rot_).log().norm() > .12));
     const double interval = std::min(3.5, .75 + .32 * (r.attempt - r.since));
-    const bool scheduled = r.hold && (lidar_end_time_ - r.attempt > (r.seeded ? 1.8 : interval) ||
+    const bool scheduled = r.hold && (lidar_end_time_ - r.attempt > (r.seeded ? r.gravity.window() : interval) ||
                                       (r.retry_by > 0. && lidar_end_time_ > r.retry_by));
     // Two consecutive strong but ambiguous global views can signal re-entry.
     // Add at most one mid-interval probe, preserving the original deadline
@@ -825,6 +834,9 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
                      << coverage;
     }
     if (r.disputed && lidar_end_time_ - r.good <= 20.) return false;
+    const bool pending = r.hold && r.gravity.required;
+    r.gravity = {};
+    r.gravity.required = pending;
     r.hold = true;
     r.seeded = false;
     r.patch.reset();
@@ -1077,7 +1089,9 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
             m = locate(recent, rays, limits);
         }
         bool contested = false;
-        if (!global && steep && !retry && limits.age > 8.f && limits.velocity.head<2>().norm() > .45f) {
+        // Whenever we discard a moving prior's pitch or roll, compare the
+        // incoming attitude on the same rays, even on the first survey.
+        if (!global && steep && !retry && limits.velocity.head<2>().norm() > .45f) {
             // The grade may continue through the outage. Do not discard
             // the original pitch until both hypotheses face the same map.
             const Mat3f tilt = (incoming * prior.rot_.inverse()).matrix().cast<float>();
@@ -1179,6 +1193,14 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
             else
                 prior.vel_ = spin * prior.vel_;
             if (prior.vel_.norm() > 4.5) prior.vel_.setZero();
+            // Once tilt is disputed a new seed must bring fresh evidence,
+            // including a retry from a different part of the map.
+            if (r.gravity.required || (!retry && !global && far && r.missing_motion && !paired &&
+                                       (steep || m.fit - m.rival < .04f))) {
+                r.gravity.required = true;
+                r.gravity.home = gravity_pose_.up;
+                r.gravity.last = r.attempt;
+            }
             if (far) {
                 // The world pose now comes from the survey. Do not let its
                 // innovation update velocity or biases through stale cross-terms
@@ -1311,6 +1333,12 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
                     witness_.since = r.since;
                     witness_.requires_history = true;
                 }
+                if (r.hold && r.gravity.required) {
+                    r.gravity = {};
+                    r.gravity.required = true;
+                    r.gravity.home = gravity_pose_.up;
+                    r.gravity.last = lidar_end_time_;
+                }
                 r.hold = true;
                 r.survey = !coast;
                 r.adjacent_fits = 0;
@@ -1415,7 +1443,7 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
     r.adjacent_fits = adjacent_fit ? std::min(8u, r.adjacent_fits + 1) : 0;
     // Temporary frame-to-frame constraints are NEVER queried by SupportScore:
     // the held global map is the sole witness for re-entry.
-    if (far && r.seeded && age >= 0. && age < 1.8) {
+    if (far && r.seeded && age >= 0. && age < r.gravity.window()) {
         if (!r.patch) {
             auto bounded = ivox_options_;
             bounded.capacity_ = 12288;
@@ -1430,6 +1458,31 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
             points.push_back(pt);
         }
         r.patch->AddPoints(points);
+    }
+    auto &g = r.gravity;
+    if (g.required && r.seeded && age > 0.) {
+        bool added = false;
+        for (const auto &imu : measures_.imu_) {
+            if (!imu || !(imu->timestamp > g.last && imu->timestamp <= lidar_end_time_)) continue;
+            if (!imu->linear_acceleration.allFinite()) continue;
+            // One continuous interval per hypothesis. The tail of a second
+            // outage must not revive votes or tilt evidence from its head.
+            if (imu->timestamp - g.last > .35) {
+                // Keep the original search epoch and bound the total grace
+                // per candidate, even if the stream keeps stalling.
+                g.grace = std::clamp(imu->timestamp - r.attempt, 0., 2.4);
+                g.sum.setZero();
+                g.energy = 0.;
+                g.count = g.frames = r.votes = 0;
+            }
+            if (!g.count) g.first = imu->timestamp;
+            added = true;
+            g.energy += imu->linear_acceleration.squaredNorm();
+            g.sum += state_point_.rot_ * imu->linear_acceleration;
+            g.last = imu->timestamp;
+            ++g.count;
+        }
+        if (added) ++g.frames;
     }
     const bool partial =
         tracked && far && !r.reference && !r.missing_motion && support > .65 && fit > .05 && r.votes > 0;
@@ -1658,8 +1711,33 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
             return true;
         }
     }
-    const int needed = r.reference ? 5 : (r.survey ? 3 : 2);
-    if (r.survey && r.votes >= needed && r.last == lidar_end_time_) {
+    if (g.required) {
+        if (!r.seeded) return true;
+        // A run of matching scans can agree on a tilted ramp. Give turns
+        // time to settle before using apparent gravity as a veto. It can
+        // never supply a missing place vote or change the estimated pose.
+        if (age < 2. + g.grace) return true;
+        const double norm = g.sum.norm();
+        // Require a coherent direction irrespective of the IMU acceleration
+        // unit. A tiny resultant of cancelling samples is not gravity.
+        const bool seen = g.frames >= 8 && g.count >= 100 && g.last - g.first >= 1.6 &&
+                          std::isfinite(norm) && norm > 0. && norm * norm > .64 * g.count * g.energy &&
+                          g.last > lidar_end_time_ - .35 && gravity_pose_.stamp >= 0. && g.home.squaredNorm() > .99;
+        const double cosine = seen ? g.sum.dot(g.home) / norm : -1.;
+        LOG(INFO) << "GapVertical " << std::setprecision(16) << lidar_end_time_ << " " << age << " "
+                  << g.frames << " " << g.count << " " << cosine;
+        if (!seen || !(cosine > std::cos(.14))) {
+            if (age < 2.8 + g.grace) return true;
+            r.disputed = true;
+            r.seeded = false;
+            r.votes = 0;
+            r.patch.reset();
+            return true;
+        }
+    }
+    const bool verify = r.survey || g.required;
+    const int needed = r.reference ? 5 : (verify ? 3 : 2);
+    if (verify && r.votes >= needed && r.last == lidar_end_time_) {
         LOG(INFO) << "GapPlace " << std::setprecision(16) << lidar_end_time_ << " -2 " << r.fit << " " << fit << " "
                   << r.rival << " 1 " << r.cost << " 0 " << all_keyframes_.size();
     }
@@ -1668,6 +1746,7 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
         witness_.last_safe = lidar_end_time_;
         pending_scans_.clear();
         if (far) r.reentry = lidar_end_time_ + 1.25;
+        r.gravity = {};
         r.hold = false;
         jumped = true;
         LOG(INFO) << "History resume after " << lidar_end_time_ - r.since;

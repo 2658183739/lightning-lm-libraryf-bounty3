@@ -2,6 +2,10 @@
 
 以下为旧版本说明，仅供追溯。当前版本与复现步骤见 [README](README.md)。v1.66 和 v1.67 的丢包面板使用 M20 Pro 室外闭环录包。
 
+## v1.72.0-rc1 · 竖向外推与回环修正
+
+本地基线提交 `483a6b0f56aafac034f8e825eaf3aa3d8351c8d5`。限制断流前异常竖向速度的影响，增加间歇雷达条件下的重力反馈，按缺测情况分配已验证回环的姿态修正。[旧版记录](submission/libraryf/v172/README.md) · [从新版本还原基线](submission/libraryf/v173/REPRODUCE.md)
+
 ## v1.71.0-rc1 · 历史地图搜索与单核开销
 
 本地标签 `v1.71.0-rc1`，提交 `87af03ba9adf8aaf8ad1b17c258a29b7756f1ecd`。为长断流后的可信候选提早安排复核，优化体素邻域查询。保留[版本说明与原始文件清单](submission/libraryf/v171/README.md)、源码包和逐组结果，作为 v1.72 的回退版本。

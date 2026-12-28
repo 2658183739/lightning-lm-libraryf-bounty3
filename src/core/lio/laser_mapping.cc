@@ -1720,7 +1720,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     // One final trust decision gates the live pose and all durable map updates.
     // Publish before checking late returns, which can take a full scan period.
     // Keep the raw diagnostic trace even while navigation output is held.
-    const bool trusted_output = !(field && (protect || recovery_.samples || RelockPending()));
+    const bool trusted_output = !RelockPending() && !(field && (protect || recovery_.samples));
     console::Odometry(cur_pts, effect_feat_num_, state_point_.pos_.x(), state_point_.pos_.y(), state_point_.pos_.z());
     if (field && !trusted_output) gravity_pose_.Hold(state_point_.timestamp_);
     if (field && trusted_output &&
@@ -3072,18 +3072,28 @@ bool LaserMapping::PrepareGravityRows(NavState &s, ESKF::CustomObservationModel 
         const double drift = std::clamp((std::abs(lag) - 2.65)/.75,0.,1.);
         err *= 1. + (1.2 - 1.8*strength*(1.-drift)) * std::min(1.,speed);
     }
-    // Missing scans with continuous IMU: the integrated difference of
-    // vertical increments in the fixed and local gravity frames observes
-    // tilt leakage, not altitude. Do not infer a level floor or replace z.
-    if (!walls && speed > .4 && gravity_pose_.refreshed &&
-        coast_seconds < .3 && lidar_gap_seconds_ > .45 && dt <= .35 &&
-        !motion_.empty() && std::abs(motion_.back().timestamp_-gravity_pose_.stamp)<.001) {
+    // Compare the same increments in fixed and local gravity frames.
+    // A genuine rise contributes to both. Never command a target height.
+    if (!walls && speed > .4 && gravity_pose_.refreshed && lidar_gap_seconds_ > .45 && dt <= .35 &&
+        !motion_.empty() && std::abs(motion_.back().timestamp_ - gravity_pose_.stamp) < .001) {
         const Vec3d travel = motion_.back().pos_ - all_keyframes_.front()->GetState().pos_;
         const double leak = travel.dot(home) - gravity_pose_.position.z();
-        const double excess = std::clamp((std::abs(leak)-.8)/1.2, 0., 1.);
         const double tilt = err.dot(axis);
-        if (leak*tilt<0. && excess>0.) {
-            err+=1.0*excess*std::clamp(tilt,-.001,.001)*axis;
+        if (leak * tilt < 0.) {
+            const double interval = std::max(1., ref.timestamp_ - first_lidar_time_);
+            if (coast_seconds < .3) {
+                // Missing scans with continuous IMU. Scale down the extra
+                // correction when the interruptions are only occasional.
+                const double excess = std::clamp((std::abs(leak) - .8) / 1.2, 0., 1.);
+                const double weight = std::min(1., lidar_gap_seconds_ / (.18 * interval));
+                err += weight * excess * std::clamp(tilt, -.001, .001) * axis;
+            } else {
+                // After IMU interruptions require sustained disagreement.
+                // Only reinforce a fresh, already accepted tilt observation
+                // in the direction which reduces the integrated discrepancy.
+                const double excess = std::clamp((std::abs(leak) - 2.0) / 1.5, 0., 1.);
+                err += 1.5 * excess * std::clamp(tilt, -.001, .001) * axis;
+            }
         }
     }
     const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
@@ -3834,6 +3844,10 @@ CloudPtr LaserMapping::GetGlobalMap(bool use_lio_pose, bool use_voxel, float res
 }
 
 void LaserMapping::SaveMap() {
+    if (!CanExport()) {
+        LOG(ERROR) << "Skipping LIO map export during unresolved or invalid tracking";
+        return;
+    }
     /// 保存地图
     auto global_map = GetGlobalMap(true);
 

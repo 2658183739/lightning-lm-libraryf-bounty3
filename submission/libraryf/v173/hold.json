@@ -1,0 +1,40 @@
+{
+  "held": 10,
+  "post_gap_decisions": 73,
+  "held_trusted": 0,
+  "held_exportable": 0,
+  "held_sinks": 0,
+  "direct_save_denied": 1,
+  "post_gap_sinks": {
+    "fix": 63,
+    "late_entry": 62,
+    "ivox": 62,
+    "ivox2": 62,
+    "kf": 7,
+    "pending_kf": 55,
+    "late_commit": 4
+  },
+  "rejected_surveys": 0,
+  "confirmations": 1,
+  "drop": {
+    "purge": 3
+  },
+  "release_s": 2.096725,
+  "first_write_s": 2.29999,
+  "odometry_sha": "07feb240fced52d64ec5c33bbdc051479655afd6d8568abbfa4fe5c56717250d",
+  "raw_counts": {
+    "open_seed": 1,
+    "late_leak": 0,
+    "release": 1,
+    "open_kf": 90,
+    "open_late_entry": 632,
+    "open_ivox": 632,
+    "open_ivox2": 632,
+    "open_fix": 633,
+    "open_pending_kf": 542,
+    "open_late_commit": 92,
+    "hold_frames": 10
+  },
+  "prior_odometry_sha": "07feb240fced52d64ec5c33bbdc051479655afd6d8568abbfa4fe5c56717250d",
+  "same_odometry_as_prior": true
+}
