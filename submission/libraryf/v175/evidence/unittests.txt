@@ -1,0 +1,29 @@
+Mon Dec 28 16:20:19 CST 2026
+temporary test directory
+test_revisit_validation ok
+test_map_integrity ok
+test_can_recover_from_corrupt_active_and_cannot_repromote (__main__.RegistryTest) ... ok
+test_do_not_restore_invalid_previous (__main__.RegistryTest) ... ok
+test_missing_tile (__main__.RegistryTest) ... ok
+test_publication_interrupted_before_rename (__main__.RegistryTest) ... ok
+test_quarantine (__main__.RegistryTest) ... ok
+test_reject_different_loaded_library (__main__.RegistryTest) ... ok
+test_reject_other_recording (__main__.RegistryTest) ... ok
+test_reject_runaway (__main__.RegistryTest) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.817s
+
+OK
+test_aos_host_required (__main__.Tests) ... ok
+test_busy_interval (__main__.Tests) ... ok
+test_log_clock_rollback (__main__.Tests) ... ok
+test_manifest_changed (__main__.Tests) ... ok
+test_midnight_and_gap (__main__.Tests) ... ok
+test_online_flags (__main__.Tests) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.011s
+
+OK
+Mon Dec 28 16:20:39 CST 2026

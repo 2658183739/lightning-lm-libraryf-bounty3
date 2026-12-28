@@ -1,0 +1,2 @@
+25d4343066eccac50782380c7149d80fe04765844d3a25e07899519dcea79149  liblightning.libs.so
+test_wide_revisit PASS, synthetic geometry only

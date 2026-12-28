@@ -6,6 +6,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 using namespace lightning::deploy;
 namespace fs = std::filesystem;
@@ -22,6 +23,12 @@ int main() {
     std::vector<Node*> graph{&a, &b};
     std::size_t verified = 4;
     MapIntegrity check{400., 1., 1., 80., 300.};
+    MapIntegrity runaway{68779.4, 398.69, 0., 118.192, 356.601};
+    assert(std::string(runaway.Reject()) == "implausible-motion");
+    MapIntegrity edge{105., 0., 0., 0., 10.};
+    assert(!edge.Reject());
+    edge.arc_m += .001;
+    assert(edge.Reject());
     assert(!check.Reject());
     check.gravity_error_m = -6.;
     assert(check.Reject());

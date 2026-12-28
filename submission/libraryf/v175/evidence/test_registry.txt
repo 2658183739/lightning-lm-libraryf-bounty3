@@ -1,0 +1,16 @@
+test_can_recover_from_corrupt_active_and_cannot_repromote (__main__.RegistryTest) ... ok
+test_do_not_restore_invalid_previous (__main__.RegistryTest) ... ok
+test_joint_check_is_specific_to_degradation (__main__.RegistryTest) ... ok
+test_joint_limit_does_not_replace_previous (__main__.RegistryTest) ... ok
+test_missing_tile (__main__.RegistryTest) ... ok
+test_previous_tile_cannot_be_shared_with_candidate (__main__.RegistryTest) ... ok
+test_publication_interrupted_before_rename (__main__.RegistryTest) ... ok
+test_quarantine (__main__.RegistryTest) ... ok
+test_reject_different_loaded_library (__main__.RegistryTest) ... ok
+test_reject_other_recording (__main__.RegistryTest) ... ok
+test_reject_runaway (__main__.RegistryTest) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 2.592s
+
+OK

@@ -35,6 +35,21 @@ def digest(path):
     return h.hexdigest()
 
 
+def handoff_fraction(arc, chord, gravity, missing, duration):
+    """Review joint use of the horizontal and vertical budgets after an outage.
+
+    Do not credit a loop twice. Export permits some conflicts when a revisit
+    supports the correction. Automatic eligibility for handoff is stricter.
+    This is an engineering limit, not an estimate of the trajectory error.
+    """
+    require(all(math.isfinite(x) for x in (arc, chord, gravity, missing, duration))
+            and min(arc, chord, missing, duration) >= 0, "invalid motion history")
+    require(arc <= 5 + 10 * duration, "implausible motion")
+    if missing <= max(3., .08 * duration):
+        return None
+    return math.hypot(chord / (2. + .01 * arc), gravity / max(3., 1. + .01 * arc))
+
+
 def snapshot(run):
     run = Path(run).absolute()
     require(run == run.resolve(strict=True), "use a canonical run directory without symlinks")
@@ -47,7 +62,7 @@ def snapshot(run):
     report = json.loads((run / "summary.json").read_text())
     require(meta["case"] == "offline" and meta["exit"] == 0 and meta["loop_closing"] is True,
             "only successful offline reference runs with loop closing")
-    require(meta["source"]["revision"] == "v1.75.0-rc1" and hashes["runtime.sha256"] == runtime
+    require(meta["source"]["revision"] == "v1.75.0-rc2" and hashes["runtime.sha256"] == runtime
             and meta["source"]["commit"] == "runtime-sha256-" + runtime, "source mismatch")
     recording = meta["original_sha256"]
     require(re.fullmatch(r"[a-f0-9]{64}", recording), "missing recording provenance")
@@ -70,6 +85,8 @@ def snapshot(run):
                 parts = line.split("Integrity arc ", 1)[1].split()
                 require(len(parts) == 11 and parts[1::2] == ["chord", "gravity", "missing", "duration", "verified_dz"]
                         and all(math.isfinite(float(n)) for n in parts[::2]), "incomplete integrity check")
+                risk = handoff_fraction(*map(float, parts[:9:2]))
+                require(risk is None or risk <= 1., "combined deformation after loss, keep previous map")
                 checks += 1
             if "map saved: " in line:
                 require(checks == 1 and line.split("map saved: ", 1)[1].strip() == str(folder),
@@ -139,9 +156,14 @@ def operate(root, command, run=None):
             record = snapshot(run)
             require(record["run"] not in state["rejected"], "rolled-back directory, use a fresh run")
             if active:
-                verified(active)
+                original = verified(active)
                 require(record["recording"] == active["recording"], "different reference recording")
                 require(record["run"] != active["run"], "already active")
+                # A write through a hard link would also corrupt the rollback copy.
+                def inodes(folder):
+                    return {(s.st_dev, s.st_ino) for s in (p.stat() for p in folder.iterdir())}
+                require(inodes(original).isdisjoint(inodes(Path(record["run"]) / "map")),
+                        "active and fallback maps must not share files")
             state.update(active=record, previous=active)
             dest = Path(record["run"]) / "map"
         else:

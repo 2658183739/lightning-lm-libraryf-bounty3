@@ -1,6 +1,12 @@
 # 云深处赛道三 · Lightning-LM
 
-**送测候选 `v1.73.0-rc1`**　基于 `v1.72.0-rc1`。请固定此标签进行复测。当前证据来自 x86-64 离线回放，ARM64 / M20 实机验收待完成。
+**[本地复测候选 v1.75.0-rc2](submission/libraryf/v175/README.md)**　基于 `v1.74.0-rc1`。增加存图前一致性检查、失败回滚和离线地图交接。rc1 在漏加载运行参数时可能放行异常地图，已停用。24 秒双传感器断流、重度 IMU 缺测和真机算力仍需验证，暂不建议替换运行中的地图。
+
+[本版结果和限制](submission/libraryf/v175/README.md) · [构建、回放和回滚](submission/libraryf/v175/REPRODUCE.md) · [运行时文件清单](submission/libraryf/v175/runtime.sha256) · [版本历史](HISTORY_LIBRARYF.md)
+
+## 历史送测版本 v1.73
+
+以下保留 `v1.73.0-rc1` 的原送测说明与数据。复核已提交版本时请使用对应标签。
 
 [版本说明与逐帧数据](submission/libraryf/v173/README.md) · [构建、复测和上机步骤](submission/libraryf/v173/REPRODUCE.md) · [运行时文件清单](submission/libraryf/v173/runtime.sha256) · [版本历史](HISTORY_LIBRARYF.md)
 

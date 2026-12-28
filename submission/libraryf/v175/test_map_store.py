@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from map_store import HERE, digest, operate
+from map_store import HERE, digest, handoff_fraction, operate
 
 
 class RegistryTest(unittest.TestCase):
@@ -30,7 +30,7 @@ class RegistryTest(unittest.TestCase):
         runtime = run / "runtime.sha256"
         runtime.write_bytes((HERE / "runtime.sha256").read_bytes())
         data = dict(case="offline", exit=0, loop_closing=True, input_counts=[12, 135], original_sha256="b" * 64,
-                    source=dict(revision="v1.75.0-rc1", commit="runtime-sha256-" + digest(runtime)))
+                    source=dict(revision="v1.75.0-rc2", commit="runtime-sha256-" + digest(runtime)))
         (run / "run.json").write_text(json.dumps(data))
         (run / "summary.json").write_text(json.dumps(dict(input_counts=[12, 135], received=[12, 135],
                     worker=[12, 135], evicted=[0, 0], overflow_events=0, zero_matches=0)))
@@ -43,6 +43,32 @@ class RegistryTest(unittest.TestCase):
             f.write("Integrity arc 30 chord 0 gravity 0 missing 0 duration 20 verified_dz 0\n")
             f.write(f"map saved: {folder}\n")
         return run
+
+    def test_reject_runaway(self):
+        path = self.new / "details.gz"
+        raw = gzip.decompress(path.read_bytes())
+        path.write_bytes(gzip.compress(raw.replace(b"arc 30 ", b"arc 68779.4 ")))
+        with self.assertRaisesRegex(ValueError, "implausible motion"):
+            operate(self.registry, "promote", self.new)
+        self.assertEqual(operate(self.registry, "current"), self.old / "map")
+
+    def test_joint_limit_does_not_replace_previous(self):
+        path = self.new / "details.gz"
+        raw = gzip.decompress(path.read_bytes())
+        # 80% on each axis, within the individual budgets, beyond the joint one.
+        alt = b"arc 50 chord 2 gravity -2.4 missing 5"
+        path.write_bytes(gzip.compress(raw.replace(b"arc 30 chord 0 gravity 0 missing 0", alt)))
+        with self.assertRaisesRegex(ValueError, "combined deformation"):
+            operate(self.registry, "promote", self.new)
+        self.assertEqual(operate(self.registry, "current"), self.old / "map")
+
+    def test_joint_check_is_specific_to_degradation(self):
+        self.assertIsNone(handoff_fraction(50, 2, 3, 3, 20))
+        self.assertAlmostEqual(handoff_fraction(50, 1.5, 2.4, 4, 20), 1.)
+        with self.assertRaises(ValueError):
+            handoff_fraction(50, -1, 1, 4, 20)
+        with self.assertRaises(ValueError):
+            handoff_fraction(50, 2, float("nan"), 4, 20)
 
     def test_reject_other_recording(self):
         info = self.new / "run.json"
@@ -65,6 +91,14 @@ class RegistryTest(unittest.TestCase):
                 operate(self.registry, "promote", self.new)
         self.assertEqual(operate(self.registry, "current"), self.old / "map")
         self.assertEqual({f.name for f in self.registry.iterdir()}, {"state.json", ".lock"})
+
+    def test_previous_tile_cannot_be_shared_with_candidate(self):
+        tile = self.new / "map/4.pcd"
+        tile.unlink()
+        tile.hardlink_to(self.old / "map/4.pcd")
+        with self.assertRaisesRegex(ValueError, "must not share"):
+            operate(self.registry, "promote", self.new)
+        self.assertEqual(operate(self.registry, "current"), self.old / "map")
 
     def test_missing_tile(self):
         (self.new / "map/4.pcd").unlink()

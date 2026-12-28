@@ -7,7 +7,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PREV = HERE.parent / "v173"
 PREV_HASH = "7b5822094eb77e5ba6c4c3a0dca78959f006af42c72aae6b2c80911714f36814"
-CURRENT_HASH = "a2df067fe058c73e9ccbfb4329b86c008679a40ddee81d2271c3f7c05bbcd032"
+CURRENT_HASH = "e2de52bc4068683cd96e648147acdd52263f3691f03ad50ceaafc1c233d4b294"
 TOOLS = """bench.sh replay.sh prepare.py qualification.py inspect_replay.py measure.py
 watch_pose.py timing.py timebase.py cpu_sample.py deploy.py check_qualification.py
 maps.py global_init.py stair.py prefetch.py score.py outage.py cloud.cc""".split()
@@ -28,9 +28,9 @@ def build(out):
     (out / "masks.json.gz").write_bytes((PREV / "masks.json.gz").read_bytes())
     for name in TOOLS:
         text = (PREV / name).read_text(encoding="utf-8")
-        text = text.replace(PREV_HASH, CURRENT_HASH).replace("v1.73.0-rc1", "v1.75.0-rc1")
+        text = text.replace(PREV_HASH, CURRENT_HASH).replace("v1.73.0-rc1", "v1.75.0-rc2")
         (out / name).write_bytes(text.encode())
-    print(f"Staged {out} for v1.75.0-rc1. Rebuild the binary from this source before replay.")
+    print(f"Staged {out} for v1.75.0-rc2. Rebuild the binary from this source before replay.")
 
 
 if __name__ == "__main__":

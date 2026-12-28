@@ -1,0 +1,102 @@
+{
+  "status": "review",
+  "environment": {
+    "machine": "x86_64",
+    "ubuntu": "22.04",
+    "ros": "humble",
+    "cpus": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "domain": 46,
+    "kernel": "6.18.33.2-microsoft-standard-WSL2",
+    "mode": "library-live",
+    "library": "25d4343066eccac50782380c7149d80fe04765844d3a25e07899519dcea79149",
+    "runtime": "e2de52bc4068683cd96e648147acdd52263f3691f03ad50ceaafc1c233d4b294"
+  },
+  "matched_full_outputs": null,
+  "rows": [
+    {
+      "run": "online-4",
+      "revision": "v1.75.0-rc2",
+      "library": "25d4343066eccac50782380c7149d80fe04765844d3a25e07899519dcea79149",
+      "cpus": "0+1+2+3",
+      "player": "4+5",
+      "seconds": 1149.1484045640004,
+      "config": "48d11155b60a3dc2e0fe67830925c7ca01d5e423d24d802d6055f239ba0a47a7",
+      "lidar_input": 11098,
+      "lidar_published": 11098,
+      "lidar_received": 11098,
+      "lidar_worker": 11098,
+      "lidar_before_callback_loss": 0,
+      "lidar_evicted": 0,
+      "lidar_wait_max_ms": "60.6935",
+      "imu_input": 213167,
+      "imu_published": 213167,
+      "imu_received": 213167,
+      "imu_worker": 213167,
+      "imu_before_callback_loss": 0,
+      "imu_evicted": 0,
+      "imu_wait_max_ms": "93.9771",
+      "overflow_events": 0,
+      "zero_matches": 0,
+      "longest_logged_abnormal_dt_s": null,
+      "windows": 109,
+      "corrections_min": 0,
+      "corrections_max": 58,
+      "corrections": 5452,
+      "indexed_poses": 3900,
+      "gap_m": 228.081959,
+      "saved_dz_m": -5.674787,
+      "hwm_mib": 553.387,
+      "imu_reset_log": 0,
+      "lidar_rollback_log": 0,
+      "imu_sync_overflow_log": 0,
+      "lidar_sync_overflow_log": 0,
+      "rollback_log": 0,
+      "first_overflow_s": null,
+      "raw_samples": 5452,
+      "raw_dt_nonpositive": 0,
+      "raw_max_dt_s": 0.408319,
+      "raw_dz_m": 4.686733,
+      "gravity_samples": 5452,
+      "gravity_dt_nonpositive": 0,
+      "gravity_max_dt_s": 0.408319,
+      "gravity_dz_m": 13.022493,
+      "global_pcd": "786c2abf2b123b77f76725007052e11c68adc941b7f599f1b5525fe90a1ea57e",
+      "places_bin": "cc7c68b24e66ca15282a4cf176b4fd69f592b655b525fc5b836a24e87c1639df",
+      "review_flags": "empty_window",
+      "max_publishers": {
+        "lidar": 1,
+        "imu": 1
+      },
+      "active_cpu": {
+        "seconds": 1109,
+        "mean_cores_percent": 15.045,
+        "peak_cores_percent": 114.632,
+        "seconds_ge_95": 4,
+        "longest_ge_95_s": 1,
+        "largest_sampling_gap_s": 0.35
+      },
+      "raw_log_intervals": {
+        "n": 5451,
+        "valid": 5418,
+        "nonpositive": 33,
+        "min_signed_ms": -1353.603,
+        "p99_ms": 310.592,
+        "max_ms": 450.809,
+        "over_500ms": 0
+      },
+      "player_p99_ms": 2.450806,
+      "player_max_ms": 99.795293,
+      "flags": [
+        "empty_window",
+        "wall_clock_nonpositive"
+      ]
+    }
+  ]
+}

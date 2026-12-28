@@ -1,0 +1,32 @@
+{
+  "version": "v1.75.0-rc1",
+  "source": "captured output of real_reject.py (unexpected return 0). Full console in refined/real-reject.gz. Scratch cleaned by context manager.",
+  "test": "drop6_early55",
+  "variant": "translated-mask",
+  "mask": "81a674a4f7aae19d74cab493eadb47f50aa0b54fcf3ea271606f758577d85db8",
+  "counts": {
+    "1": 2392,
+    "2": 47501
+  },
+  "exe": "ae34eae73c612ee45702d7b395c8355d39e148e671146d3c7c10d81a1da8dd32",
+  "library": "17ab573926c81b6cdd1efffc965d038bea570c3ecee1a62452d44edb8f826524",
+  "config": "655aeedf6c737a1b45bf84255b4d0a8c49b1eb18049bd212d6a1861fe39d5120",
+  "status": 0,
+  "events": [
+    "I1228 16:06:49.152338  5027 slam.cc:347] Integrity arc 68779.4 chord 398.69 gravity 0 missing 118.192 duration 356.601 verified_dz 0"
+  ],
+  "files": [
+    "map/keyframe_heights.csv",
+    "map/sensor_counts.csv",
+    "map/places.bin",
+    "map/global.pcd",
+    "map/251.pcd",
+    "map/315.pcd",
+    "map/249.pcd",
+    "map/52.pcd",
+    "map/98.pcd",
+    "map/248.pcd"
+  ],
+  "tmp_removed": true,
+  "rejected": false
+}

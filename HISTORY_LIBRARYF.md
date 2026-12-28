@@ -2,6 +2,16 @@
 
 以下为旧版本说明，仅供追溯。当前版本与复现步骤见 [README](README.md)。v1.66 和 v1.67 的丢包面板使用 M20 Pro 室外闭环录包。
 
+## v1.75.0-rc2 · 断流恢复与地图隔离
+
+本地复测候选，基于 `v1.74.0-rc1`。恢复有争议时增加空间核验，限制短时 IMU 滑行的倾角误差，拒绝不可信的建图会话，支持停机后回退到已复核的同源地图。[结果与限制](submission/libraryf/v175/README.md) · [复现与回滚](submission/libraryf/v175/REPRODUCE.md)
+
+**停用 v1.75.0-rc1。** 漏加载参数时曾放行异常里程，保留标签仅供复查。rc2 重新执行回放。尚无正式实机验收结果。
+
+## v1.74.0-rc1 · 本次对照基线
+
+基线提交 `62333c0584a65680ca2f8873641a7e302dc8a165`。新旧比较使用相同录包与同一测试方法，见 [v1.75 对照表](submission/libraryf/v175/README.md)。更早的送测版本见 [v1.73](submission/libraryf/v173/README.md)。
+
 ## v1.72.0-rc1 · 竖向外推与回环修正
 
 本地基线提交 `483a6b0f56aafac034f8e825eaf3aa3d8351c8d5`。限制断流前异常竖向速度的影响，增加间歇雷达条件下的重力反馈，按缺测情况分配已验证回环的姿态修正。[旧版记录](submission/libraryf/v172/README.md) · [从新版本还原基线](submission/libraryf/v173/REPRODUCE.md)

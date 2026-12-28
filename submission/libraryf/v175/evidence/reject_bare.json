@@ -1,0 +1,23 @@
+{
+  "mode": "bare",
+  "test": "drop6_early55",
+  "variant": "translated-mask",
+  "mask": "81a674a4f7aae19d74cab493eadb47f50aa0b54fcf3ea271606f758577d85db8",
+  "counts": {
+    "1": 2392,
+    "2": 47501
+  },
+  "exe": "ae34eae73c612ee45702d7b395c8355d39e148e671146d3c7c10d81a1da8dd32",
+  "library": "25d4343066eccac50782380c7149d80fe04765844d3a25e07899519dcea79149",
+  "config": "655aeedf6c737a1b45bf84255b4d0a8c49b1eb18049bd212d6a1861fe39d5120",
+  "status": 1,
+  "events": [
+    "ERROR: Map export blocked by quarantine implausible-motion. Restoring graph poses",
+    " Mapping offline | stopped | 30 s | Hz (wall): LiDAR 119.3 | IMU 2379.0 | LIO 53.7   received 2392/47501 | LIO updates 1121 | keyframes 737 | points 3481 / matched 0 | LIO xyz -11252.03 -17031.34 -61441.73 m | warnings 2165 | errors 478 | ERROR: Map export blocked by quarantine implausible-motion. Restoring graph poses",
+    "I1228 16:16:29.224574  5747 slam.cc:347] Integrity arc 68779.4 chord 398.69 gravity 0 missing 118.192 duration 356.601 verified_dz 0",
+    "E1228 16:16:29.224612  5747 slam.cc:352] Map export blocked by quarantine implausible-motion. Restoring graph poses"
+  ],
+  "files": [],
+  "tmp_removed": true,
+  "rejected": true
+}

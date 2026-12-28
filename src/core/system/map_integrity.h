@@ -64,6 +64,10 @@ struct MapIntegrity {
             !std::isfinite(gravity_error_m) || !std::isfinite(missing_s) ||
             !std::isfinite(elapsed_s) || !std::isfinite(verified_vertical_change_m) ||
             elapsed_s < 0. || arc_m < 0. || chord_error_m < 0. || missing_s < 0.) return "invalid";
+        // Reject a runaway estimate before using path length as an error
+        // budget. This must also work without the deployment environment.
+        // Generous M20 envelope with 5 m of startup / measurement slack.
+        if (arc_m > 5. + 10. * elapsed_s) return "implausible-motion";
         const bool degraded = missing_s > std::max(3., .08 * elapsed_s);
         if (chord_error_m > 2. + (degraded ? .01 : .02) * arc_m) return "horizontal-deformation";
         const double limit = std::max(3., 1. + .01 * arc_m);
