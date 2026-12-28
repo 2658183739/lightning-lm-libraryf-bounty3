@@ -1,8 +1,8 @@
 # 云深处赛道三 · Lightning-LM
 
-**[本地复测候选 v1.76.0-rc1](submission/libraryf/v176/README.md)**　基于 [v1.75.0-rc2](submission/libraryf/v175/README.md)。24 秒双传感器断流后，用两处历史关键帧校验恢复高度。新增倾斜与变形联合检查，拦截一例旧版误放的地图。最长等待仍超过 230 秒，重度 IMU 缺测时原始前端高度漂移仍在。仅限离线复测，尚未进行实机验收。
+**[本地复测候选 v1.77.0-rc1](submission/libraryf/v177/README.md)**　基于 [v1.76.0-rc1](submission/libraryf/v176/README.md)。重度 IMU 缺测时延后证据不足的重力校验，首次存图增加形变检查。21 组中 13 组后半程倾角偏差下降，12 组航向偏差增大。全局搜索内核耗时下降，最慢仍需 232.4 秒才解除保护。尚未进行 ARM64 或 M20 实机验收。
 
-[本版结果和限制](submission/libraryf/v176/README.md) · [构建、回放和回滚](submission/libraryf/v176/REPRODUCE.md) · [运行时文件清单](submission/libraryf/v176/runtime.sha256) · [版本历史](HISTORY_LIBRARYF.md)
+[本版结果和限制](submission/libraryf/v177/README.md) · [构建、回放和回滚](submission/libraryf/v177/REPRODUCE.md) · [运行时文件清单](submission/libraryf/v177/runtime.sha256) · [版本历史](HISTORY_LIBRARYF.md)
 
 ## 历史送测版本 v1.73
 

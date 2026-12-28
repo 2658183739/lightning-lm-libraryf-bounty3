@@ -25,6 +25,21 @@ int main() {
     MapIntegrity check{400., 1., 1., 80., 300.};
     MapIntegrity runaway{68779.4, 398.69, 0., 118.192, 356.601};
     assert(std::string(runaway.Reject()) == "implausible-motion");
+    MapIntegrity warped{400., 3.9, .2, 96., 350., -4., .035};
+    assert(std::string(warped.Reject()) == "coupled-deformation");
+    for (double missing : {0., 24., 70.}) {
+        warped.missing_s = missing;
+        assert(!warped.Reject());
+    }
+    for (double sign : {-1., 1.}) {
+        MapIntegrity partial{400., 2.5, sign * 4., 96., 350., -sign * 2.3, .062};
+        assert(std::string(partial.Reject()) == "unresolved-tilt");
+        partial.verified_vertical_change_m = -sign * 4.;
+        assert(!partial.Reject());
+        partial.chord_error_m = 0.;
+        partial.verified_vertical_change_m = sign * 5.;
+        assert(!partial.Reject());
+    }
     MapIntegrity conflicting{480., 4.82, 1.59, 114., 356., -2.85, .10};
     assert(std::string(conflicting.Reject()) == "tilt-and-deformation");
     conflicting.missing_s = 0.;

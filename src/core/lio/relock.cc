@@ -288,48 +288,56 @@ View refine(const View &v, const SearchField &field, const Cloud &rays, bool fin
                               (SearchField::n + 1) * SearchField::n / 2);
         }
         if (offsets.size() < total / 3) continue;
-        for (int z = -extent; z <= extent; z += step)
-            for (int y = -extent; y <= extent; y += step) {
-                const int shift = SearchField::index({-extent, y, z});
-                int sums[5]{};
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-                // Each of the four lanes accumulates at most 4 * 1099. The
-                // fifth sample ends exactly at +extent, including border cells.
-                uint64_t lanes = 0;
-                int last = 0;
-                if (fine) {
-                    for (const int offset : offsets) {
-                        const auto *p = field.density.data() + (offset + shift);
+        for (int z = -extent; z <= extent; z += step) {
+            int sums[5][5]{};
+            const int shift = SearchField::index({-extent, -extent, z});
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            uint64_t lanes[5]{};
+            int last[5]{};
+            // Group neighbouring rows. Each 16-bit lane accumulates at
+            // most 4 * 1099 and the final load stays inside the field.
+            if (fine) {
+                for (const int offset : offsets) {
+                    const auto *line = field.density.data() + (offset + shift);
+                    for (int j = 0; j < 5; ++j) {
+                        const auto *p = line + j * SearchField::n;
                         uint32_t w;
                         std::memcpy(&w, p, sizeof w);
-                        lanes += (w & 0xff00ffu) | (uint64_t(w & 0xff00ff00u) << 24);
-                        last += p[4];
+                        lanes[j] += (w & 0xff00ffu) | (uint64_t(w & 0xff00ff00u) << 24);
+                        last[j] += p[4];
                     }
-                    sums[1] = uint16_t(lanes >> 32);
-                    sums[2] = uint16_t(lanes >> 16);
-                } else {
-                    for (const int offset : offsets) {
-                        const auto *p = field.density.data() + (offset + shift);
+                }
+            } else {
+                for (const int offset : offsets) {
+                    const auto *line = field.density.data() + (offset + shift);
+                    for (int j = 0; j < 5; ++j) {
+                        const auto *p = line + j * 2 * SearchField::n;
                         uint64_t w;
                         std::memcpy(&w, p, sizeof w);
-                        lanes += w & 0x00ff00ff00ff00ffULL;
-                        last += p[8];
+                        lanes[j] += w & 0x00ff00ff00ff00ffULL;
+                        last[j] += p[8];
                     }
-                    sums[1] = uint16_t(lanes >> 16);
-                    sums[2] = uint16_t(lanes >> 32);
-                }
-                sums[0] = uint16_t(lanes);
-                sums[3] = uint16_t(lanes >> 48);
-                sums[4] = last;
-#else
-                for (const int offset : offsets)
-                    for (int i = 0; i < 5; ++i) sums[i] += field.density[offset + shift + i * step];
-#endif
-                for (int i = 0; i < 5; ++i) {
-                    const float fit = .25f * sums[i] / total;
-                    if (fit > best.fit) best = {v.cell + Cell(i * step - extent, y, z), yaw, fit};
                 }
             }
+            for (int j = 0; j < 5; ++j) {
+                sums[j][0] = uint16_t(lanes[j]);
+                sums[j][1] = uint16_t(lanes[j] >> (fine ? 32 : 16));
+                sums[j][2] = uint16_t(lanes[j] >> (fine ? 16 : 32));
+                sums[j][3] = uint16_t(lanes[j] >> 48);
+                sums[j][4] = last[j];
+            }
+#else
+            for (const int offset : offsets)
+                for (int j = 0; j < 5; ++j)
+                    for (int i = 0; i < 5; ++i)
+                        sums[j][i] += field.density[offset + shift + (j * SearchField::n + i) * step];
+#endif
+            for (int j = 0; j < 5; ++j)
+                for (int i = 0; i < 5; ++i) {
+                    const float fit = .25f * sums[j][i] / total;
+                    if (fit > best.fit) best = {v.cell + Cell(i * step - extent, j * step - extent, z), yaw, fit};
+                }
+        }
     }
     return best;
 }

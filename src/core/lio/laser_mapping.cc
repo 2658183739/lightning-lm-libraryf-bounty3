@@ -1361,7 +1361,18 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         const bool before = tilt_evidence_.evaluated;
         const bool mature = elapsed >= 160. ||
             (lidar_end_time_ - first_lidar_time_ >= 165. && tilt_evidence_.distance >= 30. && elapsed >= .15);
-        if (!interrupted) tilt_evidence_.Observe(previous.pos_, mature);
+        if (!interrupted) {
+            // During prolonged IMU loss the first mature segment may be a
+            // straight approach. Keep collecting observed travel until a
+            // turn constrains tilt. Never reopen an already settled vote.
+            // Interrupted scans rebase 'last' below without adding mileage.
+            const bool sparse_imu = mature && !before && tilt_evidence_.distance >= 30. &&
+                lidar_gap_seconds_ < .45 &&
+                p_imu_->TotalCoastSeconds() > .18 * (lidar_end_time_ - first_lidar_time_);
+            const bool straight = sparse_imu &&
+                (tilt_evidence_.last - tilt_evidence_.first).head<2>().norm() > .75 * tilt_evidence_.distance;
+            tilt_evidence_.Observe(previous.pos_, mature && !straight);
+        }
         if (!before && tilt_evidence_.evaluated)
             LOG(INFO) << "Tilt evidence path " << tilt_evidence_.distance
                       << " chord " << (tilt_evidence_.last-tilt_evidence_.first).head<2>().norm()

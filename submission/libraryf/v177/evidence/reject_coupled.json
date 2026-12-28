@@ -1,0 +1,23 @@
+{
+  "mode": "coupled",
+  "test": "lidar6_early90",
+  "variant": "translated-mask",
+  "mask": "b051286c7398d189d71548b7848871911fca2d9841aa4de8127ca86edf783143",
+  "counts": {
+    "1": 2392,
+    "2": 71464
+  },
+  "exe": "ae34eae73c612ee45702d7b395c8355d39e148e671146d3c7c10d81a1da8dd32",
+  "library": "89568ea74e60b2de05e45afddd1bd444a72877f02e1de45602295d7afd6c0b8e",
+  "config": "655aeedf6c737a1b45bf84255b4d0a8c49b1eb18049bd212d6a1861fe39d5120",
+  "status": 1,
+  "events": [
+    "ERROR: Map export blocked by quarantine coupled-deformation. Restoring graph poses",
+    "Lightning-LM | Mapping offline | stopped | 31 s | Hz (wall): LiDAR 31.1 | IMU 618.5 | LIO 14.3   received 2392/71464 | LIO updates 1166 | keyframes 222 | points 3200 / matched 2965 | LIO xyz -2.69 4.29 4.86 m | warnings 27 | errors 121 | ERROR: Map export blocked by quarantine coupled-deformation. Restoring graph poses",
+    "I1228 23:17:21.966930  8888 slam.cc:348] Integrity arc 482.946 chord 5.53508 gravity 0.423905 missing 116.5 duration 356.401 verified_dz -6.82504 tilt_delta 0.0645099",
+    "E1228 23:17:21.966944  8888 slam.cc:354] Map export blocked by quarantine coupled-deformation. Restoring graph poses"
+  ],
+  "files": [],
+  "tmp_removed": true,
+  "rejected": true
+}

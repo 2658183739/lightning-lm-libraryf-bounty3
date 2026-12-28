@@ -76,6 +76,19 @@ struct MapIntegrity {
         // even though the in-flight vertical and map geometry disagree.
         if (degraded && tilt_change > .075 && chord_error_m > std::max(2., .0075 * arc_m))
             return "tilt-and-deformation";
+        // Under sustained loss a revisit can close the endpoint despite
+        // deformation in the interior. Require independent horizontal and
+        // vertical evidence. A climb or a large correction alone is valid.
+        if (missing_s > std::max(3., .20 * elapsed_s)) {
+            const double lift = std::abs(verified_vertical_change_m);
+            if (chord_error_m > std::max(3., .009 * arc_m) && lift > std::max(3., .008 * arc_m))
+                return "coupled-deformation";
+            if (tilt_change > .05 && chord_error_m > std::max(2., .005 * arc_m) &&
+                std::abs(gravity_error_m) > std::max(3., .0075 * arc_m) &&
+                lift > std::max(2., .005 * arc_m) &&
+                gravity_error_m * verified_vertical_change_m < 0. && lift < std::abs(gravity_error_m))
+                return "unresolved-tilt";
+        }
         const double limit = std::max(3., 1. + .01 * arc_m);
         if (degraded && std::abs(gravity_error_m) > limit) {
             // A separately verified revisit may explain a moderate conflict.

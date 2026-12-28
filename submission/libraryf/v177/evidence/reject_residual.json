@@ -1,0 +1,23 @@
+{
+  "mode": "residual",
+  "test": "lidar6_early41",
+  "variant": "translated-mask",
+  "mask": "0a1817f1083e7bfd7a5adb924ff671ceb04c568499fc0c845bef95e3736c555d",
+  "counts": {
+    "1": 2392,
+    "2": 71464
+  },
+  "exe": "ae34eae73c612ee45702d7b395c8355d39e148e671146d3c7c10d81a1da8dd32",
+  "library": "89568ea74e60b2de05e45afddd1bd444a72877f02e1de45602295d7afd6c0b8e",
+  "config": "655aeedf6c737a1b45bf84255b4d0a8c49b1eb18049bd212d6a1861fe39d5120",
+  "status": 1,
+  "events": [
+    "ERROR: Map export blocked by quarantine unresolved-tilt. Restoring graph poses",
+    "Lightning-LM | Mapping offline | stopped | 30 s | Hz (wall): LiDAR 0.0 | IMU 0.0 | LIO 0.0   received 2392/71464 | LIO updates 1165 | keyframes 226 | points 3202 / matched 2989 | LIO xyz -2.19 -2.00 4.51 m | warnings 16 | errors 115 | ERROR: Map export blocked by quarantine unresolved-tilt. Restoring graph poses",
+    "I1228 23:17:58.226285  8988 slam.cc:348] Integrity arc 476.335 chord 2.66287 gravity 3.96301 missing 115.71 duration 356.401 verified_dz -3.16118 tilt_delta 0.0505388",
+    "E1228 23:17:58.226342  8988 slam.cc:354] Map export blocked by quarantine unresolved-tilt. Restoring graph poses"
+  ],
+  "files": [],
+  "tmp_removed": true,
+  "rejected": true
+}
