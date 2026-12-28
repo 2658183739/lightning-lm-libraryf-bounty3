@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Fail-closed publication and recovery tests. All maps here are synthetic fixtures."""
+from pathlib import Path
+import gzip
+import json
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from map_store import HERE, digest, operate
+
+
+class RegistryTest(unittest.TestCase):
+    def setUp(self):
+        context = tempfile.TemporaryDirectory()
+        self.addCleanup(context.cleanup)
+        self.tmp = Path(context.name).resolve()
+        self.registry = self.tmp / "site"
+        self.old = self.fixture("old")
+        self.new = self.fixture("new")
+        self.assertEqual(operate(self.registry, "promote", self.old), self.old / "map")
+
+    def fixture(self, name):
+        run = self.tmp / name
+        folder = run / "map"
+        folder.mkdir(parents=True)
+        for filename in ("places.bin", "global.pcd", "4.pcd"):
+            (folder / filename).write_text(name + filename)
+        (folder / "index.txt").write_text("0 0 0\n4 -1 0 4.pcd\n#\n")
+        runtime = run / "runtime.sha256"
+        runtime.write_bytes((HERE / "runtime.sha256").read_bytes())
+        data = dict(case="offline", exit=0, loop_closing=True, input_counts=[12, 135], original_sha256="b" * 64,
+                    source=dict(revision="v1.75.0-rc1", commit="runtime-sha256-" + digest(runtime)))
+        (run / "run.json").write_text(json.dumps(data))
+        (run / "summary.json").write_text(json.dumps(dict(input_counts=[12, 135], received=[12, 135],
+                    worker=[12, 135], evicted=[0, 0], overflow_events=0, zero_matches=0)))
+        (run / "mapped.sha").write_text("a" * 64 + "  /install/liblightning.libs.so\n")
+        (run.parent / "lib.sha256").write_bytes((run / "mapped.sha").read_bytes())
+        (run / "output.sha").write_text("".join(digest(folder / f) + "  " + str(folder / f) + "\n"
+                                                  for f in ("places.bin", "global.pcd")))
+        with gzip.open(run / "details.gz", "wt") as f:
+            f.write("Wide coast 0 lidar gaps 0 elapsed 20\n")
+            f.write("Integrity arc 30 chord 0 gravity 0 missing 0 duration 20 verified_dz 0\n")
+            f.write(f"map saved: {folder}\n")
+        return run
+
+    def test_reject_other_recording(self):
+        info = self.new / "run.json"
+        data = json.loads(info.read_text())
+        data["original_sha256"] = "c" * 64
+        info.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "different reference recording"):
+            operate(self.registry, "promote", self.new)
+        self.assertEqual(operate(self.registry, "current"), self.old / "map")
+
+    def test_reject_different_loaded_library(self):
+        (self.new / "mapped.sha").write_text("f" * 64 + "  /install/liblightning.libs.so\n")
+        with self.assertRaisesRegex(ValueError, "loaded library"):
+            operate(self.registry, "promote", self.new)
+        self.assertEqual(operate(self.registry, "current"), self.old / "map")
+
+    def test_publication_interrupted_before_rename(self):
+        with patch("map_store.os.replace", side_effect=OSError("simulated interrupt")):
+            with self.assertRaises(OSError):
+                operate(self.registry, "promote", self.new)
+        self.assertEqual(operate(self.registry, "current"), self.old / "map")
+        self.assertEqual({f.name for f in self.registry.iterdir()}, {"state.json", ".lock"})
+
+    def test_missing_tile(self):
+        (self.new / "map/4.pcd").unlink()
+        with self.assertRaises(ValueError):
+            operate(self.registry, "promote", self.new)
+        self.assertEqual(operate(self.registry, "current"), self.old / "map")
+
+    def test_quarantine(self):
+        with gzip.open(self.new / "details.gz", "at") as f:
+            f.write("Map export blocked by quarantine\n")
+        with self.assertRaises(ValueError):
+            operate(self.registry, "promote", self.new)
+        self.assertEqual(operate(self.registry, "current"), self.old / "map")
+
+    def test_can_recover_from_corrupt_active_and_cannot_repromote(self):
+        operate(self.registry, "promote", self.new)
+        tile = self.new / "map/4.pcd"
+        before = tile.read_bytes()
+        tile.write_bytes(b"wrong tile")
+        with self.assertRaises(ValueError):
+            operate(self.registry, "current")
+        self.assertEqual(operate(self.registry, "rollback"), self.old / "map")
+        tile.write_bytes(before)
+        with self.assertRaises(ValueError):
+            operate(self.registry, "promote", self.new)
+        self.assertEqual(operate(self.registry, "current"), self.old / "map")
+
+    def test_do_not_restore_invalid_previous(self):
+        operate(self.registry, "promote", self.new)
+        (self.old / "map/global.pcd").write_bytes(b"broken")
+        with self.assertRaises(ValueError):
+            operate(self.registry, "rollback")
+        self.assertEqual(operate(self.registry, "current"), self.new / "map")
+
+
+if __name__ == "__main__":
+    unittest.main()

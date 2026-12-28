@@ -58,14 +58,23 @@ public:
 struct MapIntegrity {
     double arc_m = 0., chord_error_m = 0., gravity_error_m = 0.;
     double missing_s = 0., elapsed_s = 0.;
+    double verified_vertical_change_m = 0.;
     const char* Reject() const {
         if (!std::isfinite(arc_m) || !std::isfinite(chord_error_m) ||
             !std::isfinite(gravity_error_m) || !std::isfinite(missing_s) ||
-            !std::isfinite(elapsed_s) || elapsed_s < 0.) return "invalid";
-        if (chord_error_m > 2. + .02 * arc_m) return "horizontal-deformation";
-        if (missing_s > std::max(3., .08 * elapsed_s) &&
-            std::abs(gravity_error_m) > std::max(3., 1. + .01 * arc_m))
-            return "gravity-disagreement";
+            !std::isfinite(elapsed_s) || !std::isfinite(verified_vertical_change_m) ||
+            elapsed_s < 0. || arc_m < 0. || chord_error_m < 0. || missing_s < 0.) return "invalid";
+        const bool degraded = missing_s > std::max(3., .08 * elapsed_s);
+        if (chord_error_m > 2. + (degraded ? .01 : .02) * arc_m) return "horizontal-deformation";
+        const double limit = std::max(3., 1. + .01 * arc_m);
+        if (degraded && std::abs(gravity_error_m) > limit) {
+            // A separately verified revisit may explain a moderate conflict.
+            // Never use an arbitrary absolute endpoint height as evidence.
+            const double corrected = std::abs(gravity_error_m + verified_vertical_change_m);
+            if (std::abs(gravity_error_m) > 2. * limit || chord_error_m > .01 * arc_m ||
+                corrected > limit || corrected > .67 * std::abs(gravity_error_m))
+                return "gravity-disagreement";
+        }
         return nullptr;
     }
 };

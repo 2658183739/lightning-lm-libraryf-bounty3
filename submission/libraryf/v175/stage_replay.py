@@ -7,7 +7,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PREV = HERE.parent / "v173"
 PREV_HASH = "7b5822094eb77e5ba6c4c3a0dca78959f006af42c72aae6b2c80911714f36814"
-CURRENT_HASH = "8b5b99e9fc5d5c00ae9ce029c66751fa240b3c2267e388bbe1266d877a2d605b"
+CURRENT_HASH = "a2df067fe058c73e9ccbfb4329b86c008679a40ddee81d2271c3f7c05bbcd032"
 TOOLS = """bench.sh replay.sh prepare.py qualification.py inspect_replay.py measure.py
 watch_pose.py timing.py timebase.py cpu_sample.py deploy.py check_qualification.py
 maps.py global_init.py stair.py prefetch.py score.py outage.py cloud.cc""".split()

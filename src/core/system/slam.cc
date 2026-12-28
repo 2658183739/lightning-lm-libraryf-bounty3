@@ -341,10 +341,12 @@ bool SlamSystem::SaveMap(const std::string& path) try {
         if (level.stamp > 0. && std::abs(level.stamp - state.timestamp_) < .001) {
             const Vec3d up = -head->GetState().grav_.vec_.normalized();
             test.gravity_error_m = (state.pos_ - start).dot(up) - level.position.z();
+            test.verified_vertical_change_m = up.z() * ((tail->GetOptPose().translation().z() - fixed.z()) -
+                                                       (pre_revisit_z_.back() - pre_revisit_z_.front()));
         }
         LOG(INFO) << "Integrity arc " << test.arc_m << " chord " << test.chord_error_m
                   << " gravity " << test.gravity_error_m << " missing " << test.missing_s
-                  << " duration " << test.elapsed_s;
+                  << " duration " << test.elapsed_s << " verified_dz " << test.verified_vertical_change_m;
         if (const char* reason = test.Reject()) {
             lio_->QuarantineExport();
             LOG(ERROR) << "Map export blocked by quarantine " << reason << ". Restoring graph poses";

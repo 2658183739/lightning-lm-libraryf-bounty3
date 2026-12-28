@@ -49,6 +49,8 @@ def snapshot(run):
             "only successful offline reference runs with loop closing")
     require(meta["source"]["revision"] == "v1.75.0-rc1" and hashes["runtime.sha256"] == runtime
             and meta["source"]["commit"] == "runtime-sha256-" + runtime, "source mismatch")
+    recording = meta["original_sha256"]
+    require(re.fullmatch(r"[a-f0-9]{64}", recording), "missing recording provenance")
     counts = meta["input_counts"]
     require(len(counts) == 2 and all(type(n) is int and n > 0 for n in counts)
             and counts == report["input_counts"] == report["received"] == report["worker"]
@@ -56,6 +58,8 @@ def snapshot(run):
             "incomplete run or dropped data")
     require(re.fullmatch(r"[0-9a-f]{64}  \S.*liblightning\.libs\.so", (run / "mapped.sha").read_text().strip()),
             "no mapped library evidence")
+    declared = run.parent / "lib.sha256"
+    require(digest(declared) == hashes["mapped.sha"], "loaded library differs from suite manifest")
     log = run / "details.gz"
     require(inspect_route(log)["status"] == "NO_ALERT", "sensor or loop review required")
     checks = saves = 0
@@ -64,7 +68,7 @@ def snapshot(run):
             require("Map export blocked" not in line and "Quarantine " not in line, "quarantined")
             if "Integrity arc " in line:
                 parts = line.split("Integrity arc ", 1)[1].split()
-                require(len(parts) == 9 and parts[1::2] == ["chord", "gravity", "missing", "duration"]
+                require(len(parts) == 11 and parts[1::2] == ["chord", "gravity", "missing", "duration", "verified_dz"]
                         and all(math.isfinite(float(n)) for n in parts[::2]), "incomplete integrity check")
                 checks += 1
             if "map saved: " in line:
@@ -90,7 +94,7 @@ def snapshot(run):
         tiles.add(m[2])
     require(tiles and tiles == {p.name for p in folder.glob("*.pcd") if p.name != "global.pcd"},
             "missing or unindexed tile")
-    return dict(run=str(run), hashes=hashes)
+    return dict(run=str(run), recording=recording, hashes=hashes)
 
 
 def verified(record):
@@ -136,6 +140,7 @@ def operate(root, command, run=None):
             require(record["run"] not in state["rejected"], "rolled-back directory, use a fresh run")
             if active:
                 verified(active)
+                require(record["recording"] == active["recording"], "different reference recording")
                 require(record["run"] != active["run"], "already active")
             state.update(active=record, previous=active)
             dest = Path(record["run"]) / "map"

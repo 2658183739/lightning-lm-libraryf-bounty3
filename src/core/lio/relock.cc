@@ -1834,7 +1834,7 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
         // A legitimate later fix cannot reconstruct an unobserved route.
         // Keep tracking, but never commit this disconnected session as a
         // complete map. Use the hold time, not time between keyframes.
-        if (r.outage && lidar_end_time_ - r.since > 45.) {
+        if (lidar_end_time_ - r.since > 45.) {
             r.export_quarantined = true;
             LOG(WARNING) << "Quarantine disconnected route " << lidar_end_time_ - r.since;
         }
