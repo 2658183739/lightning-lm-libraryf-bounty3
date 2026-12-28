@@ -13,6 +13,7 @@
 #include <set>
 
 #include "core/background_budget.h"
+#include "core/loop_closing/revisit_validation.h"
 
 namespace lightning {
 namespace {
@@ -114,23 +115,73 @@ bool Fit(const Tree &tree, const CloudPtr &src, SE3 &t, bool correct_reflection=
     }
     return t.matrix().allFinite();
 }
-double Support(const Tree &tree,const CloudPtr &src,const SE3 &t) {
+double Support(const Tree &tree,const CloudPtr &src,const SE3 &t,
+               double* width=nullptr, double* core=nullptr, double* bias=nullptr) {
     std::vector<int> ids(1);
     std::vector<float> dist(1);
-    size_t total=0, inliers=0, high=0, walls=0;
+    size_t total=0, inliers=0, high=0, walls=0, close=0;
+    Vec3d offset=Vec3d::Zero();
     Grid cells;
     for (const auto &p : *src) {
         ++total;
         high+=p.z>.35;
-        if (!tree.nearestKSearch(Point(t*XYZ(p)),1,ids,dist) || dist[0]>.32*.32) continue;
+        const auto q=Point(t*XYZ(p));
+        if (!tree.nearestKSearch(q,1,ids,dist) || dist[0]>.32*.32) continue;
         ++inliers;
+        if (bias) offset+=XYZ((*tree.getInputCloud())[ids[0]])-XYZ(q);
         if (p.z>.35) {
             ++walls;
+            close+=dist[0]<=.16*.16;
             cells.emplace(std::floor(p.x/3),std::floor(p.y/3));
         }
     }
+    if (width) *width=revisit::Width(cells);
+    if (core) *core=walls ? double(close)/walls : 0.;
+    if (bias) *bias=inliers ? offset.norm()/inliers : 1.;
     if (high<100 || cells.size()<8 || walls<80) return 0.;
     return std::min(double(inliers)/total,double(walls)/high);
+}
+// Express each accelerometer up direction in the graph's frame. Integrating
+// local inclinations avoids treating an endpoint tilt as a linear drift
+// along the entire route. No assumption on the vehicle's altitude or slope.
+bool InteriorGravity(const Frames& f, int a, int b, bool raw_pose,
+                     const std::vector<double>& s, std::vector<Vec3d>& angle) {
+    if (b-a < 8 || s[b]-s[a] < 60.) return false;
+    std::vector<Vec3d> tilt(f.size());
+    Vec3d home;
+    for (int i=a; i<=b; ++i) {
+        const auto& state=f[i]->GetState();
+        const Vec3d gravity=state.grav_.vec_;
+        if (!(gravity.norm()>8. && gravity.norm()<12. && state.ba_.norm()<.8)) return false;
+        const SO3 rot=(raw_pose ? f[i]->GetLIOPose() : f[i]->GetOptPose()).so3();
+        const Vec3d up=(rot*(state.ba_-state.rot_.inverse()*gravity)).normalized();
+        if (i==a) home=up;
+        if (!(up.dot(home)>.99)) return false;
+        tilt[i]=up.cross(home);
+    }
+    auto trial=angle;
+    for (int i=a+1; i<b; ++i) {
+        Vec3d mean=Vec3d::Zero();
+        double sum=0.;
+        for (int j=std::max(a,i-12); j<=std::min(b,i+12); ++j) {
+            const double d=(s[j]-s[i])/4.;
+            if (std::abs(d)>3.) continue;
+            const double w=std::exp(-.5*d*d);
+            mean+=w*tilt[j];
+            sum+=w;
+        }
+        mean/=sum;
+        const double blend=std::min(1.,std::min(s[i]-s[a],s[b]-s[i])/30.);
+        trial[i].head<2>()+=blend*(mean-angle[i]).head<2>();
+        // A single high-tilt segment must not switch the entire route back
+        // to endpoint interpolation. Bound the correction at each sample.
+        const Vec3d change=trial[i]-angle[i];
+        const double magnitude=change.norm();
+        if (!(magnitude<=.14)) return false;
+        if (magnitude>.09) trial[i]=angle[i]+(.09/magnitude)*change;
+    }
+    angle.swap(trial);
+    return true;
 }
 // A long IMU outage during a turn can invalidate the assumption of
 // uniform yaw drift. Assign more variance to unobserved heading changes.
@@ -139,7 +190,7 @@ bool RedistributeYaw(const Frames &f, int a, int b, const std::vector<Vec3d> &x,
                      const std::vector<double> &u, std::vector<Vec3d> &angle,
                      const Vec3d &target) {
     const double yaw=angle[b].z();
-    if (std::abs(yaw)<.1 || f[b]->imu_coast_seconds_-f[a]->imu_coast_seconds_<5.) return false;
+    const bool interrupted=std::abs(yaw)>=.1 && f[b]->imu_coast_seconds_-f[a]->imu_coast_seconds_>=5.;
     std::vector<double> weight(f.size(),0.);
     double sum=0.;
     for (int i=a+1;i<=b;++i) {
@@ -148,7 +199,7 @@ bool RedistributeYaw(const Frames &f, int a, int b, const std::vector<Vec3d> &x,
         if (!(dt>0.) || !(missing>=0.)) return false;
         if (u[i]<=u[i-1]) continue;
         const double turn=std::abs((f[i-1]->GetLIOPose().so3().inverse()*f[i]->GetLIOPose().so3()).log().z());
-        weight[i]=(.02+turn)*std::min(1.,missing/dt);
+        weight[i]=interrupted ? (.02+turn)*std::min(1.,missing/dt) : u[i]-u[i-1];
         sum+=weight[i];
     }
     if (!(sum>.05)) return false;
@@ -158,7 +209,7 @@ bool RedistributeYaw(const Frames &f, int a, int b, const std::vector<Vec3d> &x,
         trial[i].z()=trial[i-1].z()+yaw*weight[i];
     }
     // One damped least-squares step. Center lever arms so the total
-    // heading change stays fixed. Pitch/roll remain distance-weighted.
+    // heading change stays fixed. Preserve independent tilt estimates.
     std::vector<Vec3d> jac(f.size());
     Vec3d tail=Vec3d::Zero(), mean=Vec3d::Zero();
     for (int i=b;i>a;--i) {
@@ -290,6 +341,7 @@ static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose)
     const auto seeds=Vote(p.walls,q.walls);
     SE3 best;
     double score=0.;
+    std::vector<std::pair<SE3,double>> fits;
     // Score both directions on training data. Reserve odd scans exclusively
     // for validation of the selected transform, never for model selection.
     BackgroundBudget budget;
@@ -298,14 +350,29 @@ static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose)
         auto t=seeds[i].transform;
         if (seeds[i].votes<25 || !Fit(fit,q.fit,t)) continue;
         const double trial=std::min(Support(fit,q.fit,t),Support(back,p.fit,t.inverse()));
+        fits.emplace_back(t,trial);
         if (trial>score) {score=trial;best=t;}
     }
     budget.Checkpoint();
     if (score==0.) {LOG(INFO)<<"Wide revisit: no fit "<<a<<" "<<b;return false;}
-    const double after=check(valid,reverse,p,q,best);
+    double alternative=0., fw=0., rw=0.;
+    for (const auto& [pose,quality]:fits) {
+        if (revisit::Distinct((pose.translation()-best.translation()).norm(),
+                              (pose.so3().inverse()*best.so3()).log().norm()))
+            alternative=std::max(alternative,quality);
+    }
+    double fc=0., rc=0., fb=0., rb=0.;
+    const double forward=Support(valid,q.test,best,&fw,&fc,&fb);
+    const double backward=Support(reverse,p.test,best.inverse(),&rw,&rc,&rb);
+    const double after=std::min(forward,backward);
+    const char* invalid=revisit::Check(score,alternative,before,forward,backward,std::min(fw,rw),
+                                       std::min(fc,rc),std::max(fb,rb));
+    LOG(INFO)<<"Wide holdout "<<a<<" "<<b<<" fits "<<fits.size()<<" runner "<<alternative
+             <<" forward "<<forward<<" reverse "<<backward<<" width_m "<<fw<<" "<<rw
+             <<" core_fraction "<<fc<<" "<<rc<<" bias_m "<<fb<<" "<<rb;
     const Vec3d corr=best.translation()-prior.translation();
     const Vec3d omega=best.so3().log();
-    const char* reason = !(after>.29) ? "support" : !(after>before+.14) ? "gain" :
+    const char* reason = invalid ? invalid :
         !(corr.norm()<.055*span) ? "translation" : !(omega.head<2>().norm()<.16) ? "tilt" :
         !(std::abs(omega.z())<.52) ? "yaw" : nullptr;
     const bool accept = reason == nullptr;
@@ -317,6 +384,8 @@ static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose)
         u[i]=std::clamp((s[i]-s[a])/span,0.,1.);
         angle[i]=u[i]*omega;
     }
+    const bool local_tilt=accept && InteriorGravity(frames,a,b,raw_pose,s,angle);
+    const auto before_yaw=angle;
     auto integrate=[&]() -> Vec3d {
         pos[0]=x[0];
         for (int i=1;i<n;++i)
@@ -330,7 +399,7 @@ static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose)
         LOG(INFO)<<"Gap yaw: uniform_m "<<residual.norm()<<" trial_m "<<trial.norm()<<" used "<<improve;
         if (improve) residual=trial;
         else {
-            for (int i=0;i<n;++i) angle[i]=u[i]*omega;
+            angle=before_yaw;
             residual=integrate();
         }
     }
@@ -343,7 +412,8 @@ static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose)
               << " prior_dz_m " << prior.translation().z() << " measured_dz_m " << best.translation().z()
               << " integrated_residual_m " << residual.transpose();
     if (!applied) return false;
-    if (!raw_pose && std::abs(residual.z())>.002*span)
+    LOG(INFO)<<"Wide interior gravity "<<local_tilt;
+    if (!local_tilt && !raw_pose && std::abs(residual.z())>.002*span)
         FitInteriorTilt(frames,a,b,u,pos,angle,residual);
     for (int i=0;i<n;++i)
         output.emplace_back(SO3::exp(angle[i])*(raw_pose ? frames[i]->GetLIOPose() : frames[i]->GetOptPose()).so3(), pos[i]+u[i]*residual);

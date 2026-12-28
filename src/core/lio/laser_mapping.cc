@@ -3096,6 +3096,15 @@ bool LaserMapping::PrepareGravityRows(NavState &s, ESKF::CustomObservationModel 
             }
         }
     }
+    // Sparse scans make the lidar plane constraints less reliable. Only
+    // increase tilt feedback under sustained loss and continuous IMU.
+    // Reuse the coast transition band; short interruptions get no boost.
+    if (!walls && lidar_gap_seconds_ > 0. && coast_seconds < 2.) {
+        const double interval = std::max(1., ref.timestamp_ - first_lidar_time_);
+        const double scans = std::clamp((lidar_gap_seconds_ / interval - .12) / .06, 0., 1.);
+        const double coast = std::clamp(coast_seconds / 2., 0., 1.);
+        err *= 1. + .75 * scans * (1. - coast);
+    }
     const double lever = 15. * std::sqrt(effect_feat_num_) * conf * trust;
     const int n = effect_feat_num_;
     obs.h_x_.resize(n + 3, 12);
