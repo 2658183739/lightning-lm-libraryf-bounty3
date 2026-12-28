@@ -95,8 +95,10 @@ class LaserMapping {
 
     /// 获取激光的状态
     NavState GetState() const { return state_point_; }
+    void QuarantineExport();
+    bool ExportQuarantined() const;
     bool CanExport() const {
-        return export_health_.CanSave(witness_.Active() || recovery_.samples != 0 || RelockPending());
+        return !ExportQuarantined() && export_health_.CanSave(witness_.Active() || recovery_.samples != 0 || RelockPending());
     }
     const GravityOdometry& GravityPose() const { return gravity_pose_; }
 

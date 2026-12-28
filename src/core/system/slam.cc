@@ -3,11 +3,13 @@
 //
 
 #include <cstdlib>
+#include <limits>
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
 #include "core/system/slam.h"
 #include "core/system/map_transaction162.h"
+#include "core/system/map_integrity.h"
 #include "core/lio/compact_pcd.h"
 #include "core/g2p5/g2p5.h"
 #include "core/lio/laser_mapping.h"
@@ -256,6 +258,10 @@ void SlamSystem::SaveMap(const SaveMapService::Request::SharedPtr request,
 bool SlamSystem::SaveMap(const std::string& path) try {
     sensor_queue_.WaitUntilIdle();
     if (lc_) lc_->WaitUntilIdle();
+    if (lio_->ExportQuarantined()) {
+        LOG(ERROR) << "Map export blocked by prior quarantine. Restart with a fresh mapping session";
+        return false;
+    }
     if (!lio_->CanExport()) {
         LOG(ERROR) << "Map export blocked by unresolved tracking or invalid motion";
         return false;
@@ -305,7 +311,46 @@ bool SlamSystem::SaveMap(const std::string& path) try {
         for (const auto& kf : graph) snapshot.push_back(kf->GetOptPose().translation().z());
         pre_revisit_z_.swap(snapshot);
     }
-    if (lc_) lc_->FinalizeVerifiedRevisits();
+    deploy::PoseTransaction<std::vector<Keyframe::Ptr>, SE3> rollback(graph);
+    auto vertices = LoopClosing::BeginSave(lc_.get());
+    {
+        if (lc_) lc_->FinalizeVerifiedRevisits();
+        deploy::MapIntegrity test;
+        const auto& head = graph.front();
+        const auto& tail = graph.back();
+        const Vec3d start = head->GetLIOPose().translation();
+        const Vec3d fixed = head->GetOptPose().translation();
+        Vec3d previous = start;
+        for (const auto& frame : graph) {
+            const auto raw = frame->GetLIOPose(), opt = frame->GetOptPose();
+            if (!raw.matrix().allFinite() || !opt.matrix().allFinite()) {
+                test.arc_m = std::numeric_limits<double>::infinity();
+                break;
+            }
+            test.arc_m += (raw.translation() - previous).norm();
+            previous = raw.translation();
+            const double change = (opt.translation() - fixed).head<2>().norm() -
+                                  (previous - start).head<2>().norm();
+            test.chord_error_m = std::max(test.chord_error_m, std::abs(change));
+        }
+        test.elapsed_s = tail->GetState().timestamp_ - head->GetState().timestamp_;
+        test.missing_s = std::max(tail->imu_coast_seconds_ - head->imu_coast_seconds_,
+                                  tail->lidar_gap_seconds_ - head->lidar_gap_seconds_);
+        const auto& level = lio_->GravityPose();
+        const auto state = lio_->GetState();
+        if (level.stamp > 0. && std::abs(level.stamp - state.timestamp_) < .001) {
+            const Vec3d up = -head->GetState().grav_.vec_.normalized();
+            test.gravity_error_m = (state.pos_ - start).dot(up) - level.position.z();
+        }
+        LOG(INFO) << "Integrity arc " << test.arc_m << " chord " << test.chord_error_m
+                  << " gravity " << test.gravity_error_m << " missing " << test.missing_s
+                  << " duration " << test.elapsed_s;
+        if (const char* reason = test.Reject()) {
+            lio_->QuarantineExport();
+            LOG(ERROR) << "Map export blocked by quarantine " << reason << ". Restoring graph poses";
+            return false;
+        }
+    }
     // auto global_map_no_loop = lio_->GetGlobalMap(true);
     const auto frames = lio_->ExportKeyframes();
 #if defined(__GLIBC__)
@@ -400,6 +445,8 @@ bool SlamSystem::SaveMap(const std::string& path) try {
         return false;
     }
     tx.Commit();
+    vertices.Accept();
+    rollback.Accept();
     console::Event("map saved: " + destination);
     return true;
 } catch (const std::exception& e) {

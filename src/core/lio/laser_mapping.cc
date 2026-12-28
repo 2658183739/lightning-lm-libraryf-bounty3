@@ -1464,7 +1464,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         // can already be repaired by the IEKF.
         if (pass) {
             scan_down_world_->resize(cur_pts);
-            nearest_points_.resize(cur_pts);
+            if (nearest_points_.size() < cur_pts) nearest_points_.resize(cur_pts);
             residuals_.resize(cur_pts, 0);
             point_selected_surf_.resize(cur_pts, 1);
             plane_coef_.resize(cur_pts, Vec4f::Zero());
@@ -1542,7 +1542,9 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
             <<reseeded<<" "<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tic).count()<<" "<<pass<<" "<<seen<<" "<<old;
     }
     scan_down_world_->resize(cur_pts);
-    nearest_points_.resize(cur_pts);
+    // Only [0,cur_pts) is read. Keep small neighbour buffers across
+    // scan-size oscillations, releasing a large tail after a dense scan.
+    if (nearest_points_.size() < cur_pts || nearest_points_.size() > 8192) nearest_points_.resize(cur_pts);
 
     Timer::Evaluate(
         [&, this]() {
@@ -2269,8 +2271,11 @@ bool LaserMapping::SyncPackages() {
 }
 
 void LaserMapping::MapIncremental(IVoxType *scratch) {
-    PointVector points_to_add;
-    PointVector point_no_need_downsample;
+    // Sequential pass. Reuse bounded scratch per calling thread, also
+    // clearing on entry in case an earlier insertion was interrupted.
+    thread_local PointVector points_to_add, point_no_need_downsample;
+    points_to_add.clear();
+    point_no_need_downsample.clear();
 
     size_t cur_pts = scan_down_body_->size();
     points_to_add.reserve(cur_pts);
@@ -2310,7 +2315,7 @@ void LaserMapping::MapIncremental(IVoxType *scratch) {
             }
 
             if (need_add) {
-                points_to_add.emplace_back(point_world);  // FIXME 这并发可能有点问题
+                points_to_add.emplace_back(point_world);
             }
         } else {
             points_to_add.emplace_back(point_world);
@@ -2329,6 +2334,10 @@ void LaserMapping::MapIncremental(IVoxType *scratch) {
             grid->AddPoints(point_no_need_downsample, parent);
         },
         "    IVox Add Points");
+    for (auto *buffer : {&points_to_add, &point_no_need_downsample}) {
+        buffer->clear();
+        if (buffer->capacity() > 8192) PointVector{}.swap(*buffer);
+    }
 }
 
 /**
@@ -2998,14 +3007,23 @@ bool LaserMapping::PrepareGravityRows(NavState &s, ESKF::CustomObservationModel 
     const double stable = measures_.lidar_end_time_ - std::max(last_lidar_gap_, witness_.imu_gap);
     const auto& ref = predicted_tilt_;
     const double dt = ref.timestamp_ - gravity_pose_.BasisTime();
-    if (!tilt_evidence_.allow || dt < 0. || dt >= .6) return false;
+    // A short IMU coast interrupts the normal continuity gate. A recent
+    // gravity basis is still usable if LiDAR stayed continuous and the
+    // path already provided heading diversity. Never constrain elevation.
+    const double age = ref.timestamp_ - gravity_pose_.stamp;
+    const bool bridge = p_imu_->Coasted() && !p_imu_->RecoveringLongCoast(lidar_end_time_) &&
+        !robust_coast_ && lidar_gap_seconds_ < .45 && coast_streak_ >= 1 &&
+        !recovery_.samples && !RelockPending() && dt >= 0. && dt < .25 && age >= -.001 && age < .25 &&
+        tilt_evidence_.distance >= 30. &&
+        (tilt_evidence_.last - tilt_evidence_.first).head<2>().norm() <= .75 * tilt_evidence_.distance;
+    if (!bridge && (!tilt_evidence_.allow || dt < 0. || dt >= .6)) return false;
     const Vec3d home = -all_keyframes_.front()->GetState().grav_.vec_.normalized();
     Vec3d up = gravity_pose_.up;
     double trust = 1.;
     double walls = 0.;
     // During extended IMU outages the propagated gravity can follow the
     // tilted submap. Use independent geometry only after a change of heading.
-    if (!recovery_.samples && dt <= .4 &&
+    if (!bridge && !recovery_.samples && dt <= .4 &&
         p_imu_->TotalCoastSeconds() > .18 * (ref.timestamp_ - first_lidar_time_)) {
         WallVertical fit;
         for (int i = 0; i < effect_feat_num_; ++i) {
@@ -3019,8 +3037,15 @@ bool LaserMapping::PrepareGravityRows(NavState &s, ESKF::CustomObservationModel 
             trust = .8;
         }
     }
-    if (!walls && stable < .15) return false;
-    if (!walls && stable < 160.) {
+    if (bridge) {
+        if (coast_streak_ > 24 || ref.ba_.norm() > .8) return false;
+        const Vec3d sensed = ref.rot_ * ref.ba_ - ref.grav_.vec_;
+        if (!(sensed.norm() > 8. && sensed.norm() < 12.)) return false;
+        const double disagreement = (sensed.normalized() - up).norm();
+        if (!(disagreement < .045)) return false;
+        trust = .40 * (1. - disagreement / .045);
+    } else if (!walls && stable < .15) return false;
+    if (!bridge && !walls && stable < 160.) {
         if (!gravity_pose_.refreshed || dt > .35 || ref.ba_.norm() > .8) return false;
         const Vec3d sensed = ref.rot_ * ref.ba_ - ref.grav_.vec_;
         if (!(sensed.norm() > 8. && sensed.norm() < 12.)) return false;
@@ -3060,7 +3085,7 @@ bool LaserMapping::PrepareGravityRows(NavState &s, ESKF::CustomObservationModel 
     const double coast_seconds = p_imu_->TotalCoastSeconds();
     const bool brief_coast = coast_seconds > .3 && !p_imu_->RecoveringLongCoast(lidar_end_time_) &&
                              coast_seconds < .18 * std::max(1., ref.timestamp_ - first_lidar_time_);
-    if (!walls && stable < 160. && (brief_coast || lidar_gap_seconds_ > .45)) {
+    if (!bridge && !walls && stable < 160. && (brief_coast || lidar_gap_seconds_ > .45)) {
         // A short outage can be bridged by a stable gravity estimate.
         // With sustained IMU coasting the same estimate is less reliable.
         const double coast = p_imu_->TotalCoastSeconds() / std::max(1.,ref.timestamp_-first_lidar_time_);

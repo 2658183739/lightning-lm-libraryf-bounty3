@@ -190,14 +190,19 @@ struct Survey {
         }
     }
 
-    template <int dx = 18, int dz = 5>
-    void sweep(const Cloud &rays, float yaw, std::vector<View> &out) const {
+    template <int dz>
+    static std::vector<int> project(const Cloud &rays, float yaw) {
         const float c = std::cos(rad * yaw), s = std::sin(rad * yaw);
         std::vector<int> pix;
+        pix.reserve(209);
         for (size_t j = 0; j < rays.size(); j += std::max<size_t>(1, rays.size() / 105)) {
             const auto q = (spin(rays[j], c, s).array() + .5f).floor().cast<int>().eval();
             if (std::abs(q.z()) < depth / 2 - dz) pix.push_back(idx(n / 2 + q.x(), n / 2 + q.y(), depth / 2 + q.z()));
         }
+        return pix;
+    }
+    template <int dx, int dz>
+    void sweep(const std::vector<int> &pix, float yaw, std::vector<View> &out) const {
         if (pix.size() < 60) return;
         constexpr int width = 2 * dx + 1;
         for (int z = -dz; z <= dz; ++z)
@@ -487,7 +492,7 @@ Match locate(Cloud points, const Cloud &scan, const Bounds &limits) {
     for (auto &p : points) p -= center;
     std::vector<View> peaks;
     Survey grid(points);
-    for (int k = -180; k < 180; k += 6) grid.sweep(rays, k, peaks);
+    for (int k = -180; k < 180; k += 6) grid.sweep<18, 5>(Survey::project<5>(rays, k), k, peaks);
     // Prune unreachable peaks *before* truncation so that strong but
     // distant repetitions cannot remove the correct bay from the shortlist.
     auto prune = [&](std::vector<View> &v, float slack) {
@@ -654,22 +659,29 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
         if (q.allFinite() && q.squaredNorm() > 4.f && q.squaredNorm() < 625.f) rays.push_back(q);
     if (count < 3 || rays.size() < 240) return out;
     const Sight sight(scan);
+    // Reuse only live-ray offsets. All 60 headings, rival scores and
+    // independent anchor volumes are still evaluated for every place.
+    std::vector<std::vector<int>> headings;
+    headings.reserve(60);
+    for (int k = -180; k < 180; k += 6) headings.push_back(Survey::project<2>(rays, k));
     std::vector<Vec3f> used;
     const int stride = std::max(1, (count + 191) / 192);
+    Cloud points;
+    std::vector<View> peaks;
     for (int j = 0; j < count && used.size() < 26; j += stride) {
         const Vec3f c = center(j);
         if (!c.allFinite() ||
             std::any_of(used.begin(), used.end(), [&](const Vec3f &p) { return (p - c).squaredNorm() < 121.f; }))
             continue;
         used.push_back(c);
-        Cloud points;
+        points.clear();
         for (int k = std::max(0, j - 11); k < std::min(count, j + 12); ++k) {
             if ((center(k) - c).squaredNorm() < 225.f) fetch(k, c, points);
         }
         if (points.size() < 1600) continue;
-        std::vector<View> peaks;
+        peaks.clear();
         Survey grid(points);
-        for (int k = -180; k < 180; k += 6) grid.sweep<7, 2>(rays, k, peaks);
+        for (int k = -180; k < 180; k += 6) grid.sweep<7, 2>(headings[(k + 180) / 6], k, peaks);
         auto selected = distinct(peaks, 54, 5.5f, 9.f);
         if (selected.empty()) continue;
         SearchField field(points);
@@ -696,6 +708,7 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
 
 }  // namespace
 struct LaserMapping::RelockState {
+    bool export_quarantined = false;
     // Only the provisional branch may consume evidence collected since
     // this particular landing. A retry must not inherit these observations.
     struct LandingGravity {
@@ -706,10 +719,15 @@ struct LaserMapping::RelockState {
         double window() const { return required ? 3.2 + grace : 1.8; }
     } gravity;
     bool missing_motion = false, outage = false, disputed = false;
-    Vec3d landing = Vec3d::Zero();
+    Vec3d landing = Vec3d::Zero(), approach = Vec3d::Zero();
+    // The keyframe log can be several seconds apart. Retain a short,
+    // fixed-size trace of *trusted* observations for pre-gap velocity.
+    struct Sample { double t = 0.; Vec3d p = Vec3d::Zero(); };
+    std::array<Sample, 12> approach_trace{};
+    std::size_t trace_next = 0;
     Vec3d forecast = Vec3d::Zero(), integrated_velocity = Vec3d::Zero();
     double integrated = 0.;
-    bool chord_checked = false, incomplete = false;
+    bool chord_checked = false, incomplete = false, turn_candidate = false;
     bool hold = false, seeded = false, survey = false;
     double since = 0., last = 0., output = 0., good = 0., attempt = 0.;
     double fit = 0., rival = 0., cost = 0.;
@@ -732,6 +750,13 @@ struct LaserMapping::RelockState {
 };
 
 bool LaserMapping::RelockPending() const { return relock_ && relock_->hold; }
+
+void LaserMapping::QuarantineExport() {
+    if (!relock_) relock_ = std::make_shared<RelockState>();
+    relock_->export_quarantined = true;
+}
+
+bool LaserMapping::ExportQuarantined() const { return relock_ && relock_->export_quarantined; }
 
 LaserMapping::IVoxType *LaserMapping::QuarantinedLayer(bool keep) {
     if (!relock_) return nullptr;
@@ -766,6 +791,8 @@ void LaserMapping::RememberFix(double support) {
     r.velocity = state_point_.vel_;
     if (!r.hold && !witness_.Active() && !recovery_.samples && support > .4) {
         r.good = r.output;
+        r.approach_trace[r.trace_next] = {r.good, r.position};
+        r.trace_next = (r.trace_next + 1) % r.approach_trace.size();
         r.healthy = kf_.GetP();
         r.reliable = r.position;
         r.travel = r.velocity;
@@ -790,7 +817,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
     // Add at most one mid-interval probe, preserving the original deadline
     // and all place, rival and independent confirmation requirements.
     const bool extra = r.hold && !r.seeded && !scheduled && r.revisit_due > 0. &&
-                       lidar_end_time_ >= r.revisit_due && lidar_end_time_ - r.attempt <= 2.6;
+                       lidar_end_time_ >= r.revisit_due && lidar_end_time_ - r.attempt <= 2.9;
     const bool retry = scheduled || extra;
     // Short gaps with usable inertial data keep the existing chord estimate.
     // A long interval with neither stream needs independent verification.
@@ -817,6 +844,17 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         // a truncated queue. Keep a usable turn prior, but demand an
         // independent geometric check for any long unobserved segment.
         r.incomplete = r.missing_motion;
+        r.approach.setZero();
+        if (r.outage && r.missing_motion) {
+            const auto n = r.approach_trace.size();
+            for (std::size_t i = 1; i <= n; ++i) {
+                const auto& obs = r.approach_trace[(r.trace_next + n - i) % n];
+                const double dt = r.good - obs.t;
+                if (dt < .55) continue;
+                if (obs.t > 0. && dt < 1.1) r.approach = (r.reliable - obs.p) / dt;
+                break;
+            }
+        }
         if (r.outage && !r.missing_motion && span > 2.5) {
             double stamp = lidar_end_time_ - span;
             for (const auto &imu : measures_.imu_) {
@@ -835,6 +873,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
     }
     if (r.disputed && lidar_end_time_ - r.good <= 20.) return false;
     const bool pending = r.hold && r.gravity.required;
+    r.turn_candidate = false;
     r.gravity = {};
     r.gravity.required = pending;
     r.hold = true;
@@ -986,7 +1025,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         // heading. Compare the two neighbourhoods in their own tangent
         // frames and transform the winning full 3D hypothesis back.
         Mat3f local, map;
-        const bool paired = !steep && r.missing_motion && limits.age < 11.f &&
+        const bool paired = !global && !steep && r.missing_motion && limits.age < 11.f &&
                             supportPlane(rays, Vec3f::Zero(), local) && supportPlane(recent, limits.last, map);
         if (paired) {
             for (auto &p : rays) p = local * p;
@@ -996,6 +1035,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         if (!paired && !steep && r.missing_motion && limits.age <= 6.6f && prior.rot_.matrix()(2, 2) < std::cos(.12))
             limits.validate = true;
         Match m;
+        bool boundary = false;
         if (global) {
             // No trustworthy displacement bound. Query pre-gap keyframes
             // directly. They can lie well outside the iVox eviction radius.
@@ -1032,6 +1072,14 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
                     }
                 }
                 m = {q.position, q.yaw, q.overlap, q.overlap - gap, q.visible};
+                // A place near either end of the atlas may first be seen
+                // through a narrow field of view. An extra survey cannot
+                // authorize a pose or relax independent confirmation.
+                const auto c = center(q.id);
+                boundary = q.visible > .48f && q.overlap > .38f &&
+                           std::min((c - center(0)).norm(), (c - center(count - 1)).norm()) < 22.f;
+                LOG(INFO) << "RecoveryCheck " << std::setprecision(16) << lidar_end_time_ << " " << q.id << " "
+                          << gap << " " << q.visible << " " << q.overlap;
                 // Test distinctiveness relative to the complete hypothesis, not
                 // just an absolute score. Repeated ramp bays can each match
                 // almost every high return and still be mutually ambiguous.
@@ -1074,6 +1122,24 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
                 alternative.fit > alternative.rival + .014f) {
                 prior.rot_ = level;
                 m = alternative;
+            }
+        }
+        // A repeated bay may match the floor and still contradict the
+        // direction of travel. Challenge only a candidate that would have
+        // been vetoed. The second search ranks free space before pruning.
+        if (!global && paired && !retry && limits.validate && limits.age >= 6.6 && m.sight < .53f &&
+            m.fit - m.rival < .05f && (m.position - limits.last).norm() < .9f * limits.age) {
+            auto other = limits;
+            other.fallback = true;
+            const auto challenger = locate(recent, rays, other);
+            LOG(INFO) << "RecoveryCheck bay " << challenger.position.transpose() << " "
+                      << challenger.fit << " " << challenger.rival << " " << challenger.sight;
+            const float separation = challenger.fit - challenger.rival;
+            const bool visible = challenger.sight > std::max(.5f, m.sight + .12f) ||
+                (challenger.sight > .60f && challenger.sight > m.sight + .08f && separation > .08f);
+            if (visible && challenger.fit > .20f && separation > .04f) {
+                m = challenger;
+                limits.fallback = true;
             }
         }
         if (!global && limits.validate && limits.age >= 11. && !retry && m.fit <= .174f) {
@@ -1119,6 +1185,8 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         if (paired) m.position = limits.last + map.transpose() * (m.position - limits.last);
         r.fit = m.fit;
         r.rival = m.rival;
+        r.turn_candidate = paired && !retry && limits.validate && m.sight > .54f &&
+                           m.fit > .30f && m.fit - m.rival > .075f;
         r.cost = std::chrono::duration<double, std::milli>(Clock::now() - tic).count();
         const bool far = r.outage && (limits.age > 6.6f || (!r.incomplete && limits.age > 5.65f));
         const bool clear_view =
@@ -1176,6 +1244,8 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
             if (r.promising && promising && std::cos(m.yaw - r.last_heading) > .88 &&
                 lidar_end_time_ - r.since > 8.6)
                 r.revisit_due = lidar_end_time_ + 2.20;
+            if (boundary && !r.seeded && r.outage && limits.age > 20.f && r.revisit_due == 0.)
+                r.revisit_due = lidar_end_time_ + (m.fit > .50f && m.sight > .55f ? 1.05 : 2.05);
             r.promising = promising;
             r.last_heading = m.yaw;
         } else {
@@ -1513,6 +1583,21 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
         const double mismatch = (chord - .5 * (r.travel + exit)).norm();
         LOG(INFO) << "GapChord " << gap << " " << mismatch << " " << exit.transpose();
         bool bends = false;
+        // The turn need not be halfway through a blackout. Fit the unknown
+        // turn time, but only to an independently identified, level landing.
+        if (r.turn_candidate && gap <= 8. && r.integrated == 0. && r.votes >= 3 && fit > .25 && support > .55 &&
+            exit.norm() > .5 && r.approach.norm() > .5 && std::abs(chord.z()) < .15 &&
+            r.approach.normalized().dot(exit.normalized()) < .95) {
+            double miss = chord.norm();
+            for (int i = 1; i <= 20; ++i) {
+                const Vec3d v = exit + (.05 * i) * (r.approach - exit);
+                if (v.squaredNorm() < .25) continue;
+                const double scale = std::clamp(v.dot(chord) / v.squaredNorm(), .8, 1.4);
+                miss = std::min(miss, (chord - scale * v).norm());
+            }
+            LOG(INFO) << "GapBend " << miss << " " << r.approach.transpose();
+            bends = miss < .20 && gap * miss < 1.5;
+        }
         if (r.integrated > 0.) {
             const Vec3d inertial = r.forecast + .5 * r.integrated * (exit - r.integrated_velocity) - r.landing;
             const Vec3d avg = .5 * gap * (r.travel + exit) + r.reliable - r.landing;
@@ -1746,6 +1831,13 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
         witness_.last_safe = lidar_end_time_;
         pending_scans_.clear();
         if (far) r.reentry = lidar_end_time_ + 1.25;
+        // A legitimate later fix cannot reconstruct an unobserved route.
+        // Keep tracking, but never commit this disconnected session as a
+        // complete map. Use the hold time, not time between keyframes.
+        if (r.outage && lidar_end_time_ - r.since > 45.) {
+            r.export_quarantined = true;
+            LOG(WARNING) << "Quarantine disconnected route " << lidar_end_time_ - r.since;
+        }
         r.gravity = {};
         r.hold = false;
         jumped = true;

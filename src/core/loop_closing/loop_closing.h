@@ -12,6 +12,7 @@
 
 #include "core/graph/optimizer.h"
 #include "core/types/edge_se3.h"
+#include "core/system/map_integrity.h"
 
 namespace lightning {
 
@@ -56,6 +57,11 @@ class LoopClosing {
     /// 向回环中添加一个关键帧
     void AddKF(Keyframe::Ptr kf);
     void FinalizeVerifiedRevisits();
+    // Call with both input queues idle. A null backend is a valid LIO-only save.
+    static auto BeginSave(LoopClosing* lc) {
+        return deploy::VertexTransaction<decltype(kf_vert_), SE3>(
+            lc ? &lc->kf_vert_ : nullptr, lc ? &lc->verified_revisit_keyframes_ : nullptr);
+    }
     void WaitUntilIdle() { kf_thread_.WaitUntilIdle(); }
 
     /// 如果检测到新地回环并发生了优化，则调用回调
