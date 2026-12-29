@@ -530,6 +530,19 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         if (bridge_yaw == 0. && coast_streak_ >= 4 && measures_.imu_.empty() && silence < .14 &&
             coast_rate_time_ == previous.timestamp_ && std::abs(coast_yaw_rate_) > .35)
             find_turn(true);
+        // At the onset of another IMU dropout a sparse scan can flip
+        // the yaw rate in a single frame. Re-test that direction with
+        // spatially balanced, time-resolved returns before propagation.
+        // Once sustained coasting owns the prediction, leave it alone.
+        if (!sustained_coast_ && measures_.imu_.empty() && coast_rate_time_ == previous.timestamp_ &&
+            p_imu_->TotalCoastSeconds() > 2. && lidar_gap_seconds_ < .45) {
+            const double rate = bridge_yaw / silence;
+            if (std::abs(rate) > .88 && rate * coast_yaw_rate_ < 0. &&
+                std::abs(rate - coast_yaw_rate_) > 1.25) {
+                bridge_yaw = 0.;
+                find_turn(true);
+            }
+        }
     }
     // A turn model about vertical alone cannot explain transient body tilt.
     // Score relative to the chosen yaw and use independent points for acceptance.

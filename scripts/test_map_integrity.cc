@@ -19,6 +19,39 @@ struct Node {
 };
 
 int main() {
+    LevelAudit ramp;
+    ramp.arc = 250.;
+    for (int i = 0; i <= 100; ++i) {
+        // Same stair motion in both estimates, with different origins.
+        const double z = (i / 4) * .18;
+        ramp.samples.push_back({double(i), (z + 8.) - z});
+    }
+    assert(!ramp.Reject());
+    for (double sign : {-1., 1.}) {
+        auto bowed = ramp, drifting = ramp;
+        for (int i = 0; i <= 100; ++i) {
+            if (i >= 20 && i < 35) bowed.samples[i].delta += sign * 2.2;
+            drifting.samples[i].delta += sign * .031 * i;
+        }
+        assert(std::string(bowed.Reject()) == "interior-height");
+        assert(std::string(drifting.Reject()) == "paired-height-drift");
+        bowed.arc = drifting.arc = 500.;
+        assert(!bowed.Reject() && !drifting.Reject());
+    }
+    auto lost = ramp;
+    lost.samples.erase(lost.samples.begin() + 8, lost.samples.begin() + 24);
+    assert(std::string(lost.Reject()) == "level-coverage");
+    lost = ramp;
+    lost.samples[14].time = lost.samples[13].time;
+    assert(std::string(lost.Reject()) == "level-coverage");
+    lost = ramp;
+    lost.samples[14].delta = std::numeric_limits<double>::quiet_NaN();
+    assert(std::string(lost.Reject()) == "level-invalid");
+    lost = ramp;
+    for (int i = 0; i < 5; ++i) lost.samples[i+5].delta += 6.;
+    assert(!lost.Reject());
+    lost.samples[10].delta += 6.;
+    assert(std::string(lost.Reject()) == "interior-height");
     Node a{1, 2}, b{3, 4};
     std::vector<Node*> graph{&a, &b};
     std::size_t verified = 4;

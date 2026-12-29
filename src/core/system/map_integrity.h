@@ -102,4 +102,38 @@ struct MapIntegrity {
     }
 };
 
+// Compare the actual export (including projected intermediate scans) with
+// level odometry at exactly the same timestamps. No constant-floor prior.
+// This is a consistency test. Common-mode drift cannot be detected here.
+struct LevelAudit {
+    struct Sample { double time, delta; };
+    std::vector<Sample> samples;
+    double arc = 0., p95 = 0., drift = 0.;
+    const char* Reject() {
+        if (samples.size() < 12) return "level-coverage";
+        const auto first = samples.front(), last = samples.back();
+        const double duration = last.time - first.time;
+        drift = last.delta - first.delta;
+        if (!(duration > 0.) || !std::isfinite(duration) || !std::isfinite(drift) ||
+            !std::isfinite(arc) || arc < 0. || arc > 5. + 10. * duration) return "level-invalid";
+        std::vector<double> errors;
+        errors.reserve(samples.size());
+        double previous = first.time;
+        for (const auto& s : samples) {
+            const double e = std::abs(s.delta - first.delta - drift * ((s.time - first.time) / duration));
+            if (!std::isfinite(e)) return "level-invalid";
+            if (!errors.empty() && (s.time <= previous || s.time - previous > duration / 8.))
+                return "level-coverage";
+            previous = s.time;
+            errors.push_back(e);
+        }
+        const auto nth = errors.begin() + (errors.size() - 1 - errors.size() / 20);
+        std::nth_element(errors.begin(), nth, errors.end());
+        p95 = *nth;
+        if (p95 > std::max(2., .005 * arc)) return "interior-height";
+        if (std::abs(drift) > std::max(3., .0075 * arc)) return "paired-height-drift";
+        return nullptr;
+    }
+};
+
 }  // namespace lightning::deploy

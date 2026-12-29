@@ -102,6 +102,7 @@ class LaserMapping {
     }
     const GravityOdometry& GravityPose() const { return gravity_pose_; }
     double MaxLevelTilt() const;
+    bool LevelHeight(double stamp, double& height) const;
 
     /// 获取IMU状态
     NavState GetIMUState() const;

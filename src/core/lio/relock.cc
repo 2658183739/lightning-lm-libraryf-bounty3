@@ -718,6 +718,8 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
 struct LaserMapping::RelockState {
     bool export_quarantined = false;
     std::vector<GravityOdometry::Anchor> anchors;
+    // Two doubles per published level sample. No scans or external reference.
+    std::vector<std::pair<double, double>> levels;
     double tilt = 0.;
     int pending_anchor = -1;
     // Only the provisional branch may consume evidence collected since
@@ -752,6 +754,21 @@ struct LaserMapping::RelockState {
     Vec3f first_place = Vec3f::Zero();
     bool preview = false;
     std::shared_ptr<IVoxType> patch, reference;
+    // Local coordinates only. No atlas lookups, keyframes, public poses
+    // or export until a separate historical landing has been confirmed.
+    struct Island {
+        std::unique_ptr<IVoxType> grid;
+        struct Slice { SE3 sensor; Cloud rays; };
+        std::array<Slice, 8> slices;
+        size_t next = 0;
+        int tracked = 0;
+        double saved = 0., stamp = 0.;
+        SE3 local_at_seed, world_from_local;
+        bool aligned = false;
+    } island;
+    // Already in the global frame, never used to validate their own landing.
+    PointVector reintegration;
+    int followups = 0;
     std::unique_ptr<IVoxType> scratch;
     ESKF::CovType healthy = ESKF::CovType::Identity();
     Vec3d velocity = Vec3d::Zero();
@@ -784,6 +801,8 @@ LaserMapping::IVoxType *LaserMapping::QuarantinedLayer(bool keep) {
 LaserMapping::IVoxType *LaserMapping::QuarantinedLayer() const { return relock_ ? relock_->scratch.get() : nullptr; }
 
 LaserMapping::IVoxType *LaserMapping::TrackingTarget() const {
+    if (relock_ && relock_->hold && !relock_->seeded && relock_->island.grid)
+        return relock_->island.grid.get();
     if (relock_ && relock_->patch && (relock_->hold || lidar_end_time_ < relock_->reentry - .65))
         return relock_->patch.get();
     if (relock_ && relock_->hold && relock_->reference) return relock_->reference.get();
@@ -793,6 +812,16 @@ LaserMapping::IVoxType *LaserMapping::TrackingTarget() const {
 
 double LaserMapping::MaxLevelTilt() const { return relock_ ? relock_->tilt : 0.; }
 
+bool LaserMapping::LevelHeight(double stamp, double& height) const {
+    if (!relock_) return false;
+    const auto& v = relock_->levels;
+    const auto it = std::lower_bound(v.begin(), v.end(), stamp,
+                                     [](const auto& p, double t) { return p.first < t; });
+    if (it == v.end() || it->first != stamp) return false;
+    height = it->second;
+    return true;
+}
+
 bool LaserMapping::UpdateLevel(bool trusted) {
     const auto& s = state_point_;
     const auto* anchor = relock_ && relock_->pending_anchor >= 0 ?
@@ -800,6 +829,13 @@ bool LaserMapping::UpdateLevel(bool trusted) {
     if (!gravity_pose_.Update(s.timestamp_, s.pos_, s.rot_, s.grav_.vec_, s.ba_, trusted, anchor))
         return false;
     if (anchor) relock_->pending_anchor = -1;
+    if (!relock_) relock_ = std::make_shared<RelockState>();
+    auto& v = relock_->levels;
+    if (v.empty() || v.back().first < s.timestamp_) {
+        v.emplace_back(s.timestamp_, gravity_pose_.position.z());
+    } else {
+        QuarantineExport();
+    }
     return true;
 }
 
@@ -807,6 +843,22 @@ void LaserMapping::RememberFix(double support) {
     if (!relock_) relock_ = std::make_shared<RelockState>();
     auto &r = *relock_;
     if (r.patch && !r.hold && lidar_end_time_ >= r.reentry - .65) r.patch.reset();
+    if (!r.reintegration.empty()) {
+        // Do not commit a disconnected traversal. After the five historical
+        // votes, wait for ordinary, published observations against history
+        // without the temporary tracker. Drop the batch on any new fault.
+        const bool invalid = r.hold || r.export_quarantined || witness_.Active() || recovery_.samples ||
+                             r.scratch || !r.reference || lidar_end_time_ > r.reentry + .40;
+        const bool independent = !r.patch && support > .55 && !r.levels.empty() &&
+                                 r.levels.back().first == lidar_end_time_;
+        if (!invalid && independent) ++r.followups;
+        if (invalid || lidar_end_time_ >= r.reentry) {
+            const bool commit = !invalid && independent && r.followups >= 3;
+            if (commit) ivox_->AddPoints(r.reintegration);
+            LOG(INFO) << "RecoveryCheck commit " << r.followups << " " << (commit ? r.reintegration.size() : 0);
+            PointVector().swap(r.reintegration);
+        }
+    }
     if (!r.hold && lidar_end_time_ >= r.reentry) r.reference.reset();
     r.output = state_point_.timestamp_;
     r.position = state_point_.pos_;
@@ -859,7 +911,23 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
     const bool sliding = span >= 2.6 && span <= 5. && measures_.imu_.size() > span * 120. &&
                          previous.vel_.norm() > .60 &&
                          (propagated.vel_ - propagated.rot_ * (previous.rot_.inverse() * previous.vel_)).norm() > .55;
-    if (r.hold ? !retry : (span <= 5. && !sliding && !blind && !discontinuity)) return false;
+    auto start_island = [&] {
+        if (!r.hold || !r.outage || r.seeded || r.good <= 0. || r.since - r.good <= 20.) return;
+        if (span > .45 || r.island.aligned) r.island = {};
+        if (r.island.grid) return;
+        auto bounded = ivox_options_;
+        bounded.capacity_ = std::min<size_t>(bounded.capacity_, 8192);
+        r.island.grid = std::make_unique<IVoxType>(bounded);
+        auto local = kf_.GetX();
+        local.pos_.setZero();
+        local.vel_.setZero();
+        kf_.ChangeX(local);
+        kf_.ChangeP(r.healthy);
+    };
+    if (r.hold ? !retry : (span <= 5. && !sliding && !blind && !discontinuity)) {
+        if (r.hold) start_island();
+        return false;
+    }
     if (!r.hold) {
         r.promising = false;
         r.adjacent_fits = 0;
@@ -904,6 +972,9 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
     r.turn_candidate = false;
     r.gravity = {};
     r.gravity.required = pending;
+    // Never take a rejected landing (or a second blackout) back into
+    // the local tracker as a valid relative-motion constraint.
+    if (r.seeded || span > .45 || r.island.aligned) r.island = {};
     r.hold = true;
     r.seeded = false;
     r.patch.reset();
@@ -1271,9 +1342,10 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
                                    m.fit > .50f && m.sight > .48f;
             if (r.promising && promising && std::cos(m.yaw - r.last_heading) > .88 &&
                 lidar_end_time_ - r.since > 8.6)
-                r.revisit_due = lidar_end_time_ + 2.20;
+                r.revisit_due = lidar_end_time_ + (r.island.tracked >= 6 && boundary ? .85 : 2.20);
             if (boundary && !r.seeded && r.outage && limits.age > 20.f && r.revisit_due == 0.)
-                r.revisit_due = lidar_end_time_ + (m.fit > .50f && m.sight > .55f ? 1.05 : 2.05);
+                r.revisit_due = lidar_end_time_ + (m.fit > .50f && m.sight > .55f ? 1.05 :
+                                                   r.island.tracked >= 6 && m.fit > .45f ? 1.45 : 2.05);
             r.promising = promising;
             r.last_heading = m.yaw;
         } else {
@@ -1287,7 +1359,15 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
                        SO3(Eigen::Quaterniond(local.cast<double>()).normalized());
             prior.pos_ = m.position.cast<double>();
             prior.rot_ = spin * prior.rot_;
-            if (r.outage) prior.vel_ = prior.rot_ * body;
+            if (global && r.island.grid && r.island.tracked >= 6 && span > .04 && span < .35 &&
+                kf_.GetX().vel_.norm() < 3.8) {
+                auto &island = r.island;
+                island.local_at_seed = kf_.GetX().GetPose();
+                island.world_from_local = prior.GetPose() * island.local_at_seed.inverse();
+                island.aligned = true;
+                prior.vel_ = island.world_from_local.so3() * kf_.GetX().vel_;
+                island.grid.reset();
+            } else if (r.outage) prior.vel_ = prior.rot_ * body;
             else
                 prior.vel_ = spin * prior.vel_;
             if (prior.vel_.norm() > 4.5) prior.vel_.setZero();
@@ -1313,6 +1393,8 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
             }
             kf_.ChangeX(prior);
         }
+        if (r.seeded && !r.island.aligned) r.island = {};
+        if (global) start_island();
         LOG(INFO) << "GapSurvey " << std::setprecision(16) << lidar_end_time_ << " " << r.fit << " " << r.rival << " "
                   << r.seeded << " " << m.position.transpose() << " " << m.yaw << " " << r.cost << " " << paired << " "
                   << m.sight;
@@ -1466,7 +1548,7 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
     if (r.hold) {
         // Without a surveyed place there is no absolute reference for velocity.
         // Bound the private propagation used by the next scan's deskew.
-        if (!r.seeded && r.good > 0. && lidar_end_time_ - r.good > 20.) {
+        if (!r.seeded && !r.island.grid && r.good > 0. && lidar_end_time_ - r.good > 20.) {
             if (state_point_.vel_.squaredNorm() > 16.) state_point_.vel_.setZero();
             kf_.ChangeX(state_point_);
             kf_.ChangeP(r.healthy);
@@ -1483,6 +1565,46 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
             lidar_end_time_ - r.good > 20.) {
             r.adjacent_fits = 0;
             r.votes = 0;
+            auto &local = r.island;
+            if (local.grid) {
+                const auto &s = state_point_;
+                const bool initial = local.stamp == 0.;
+                const bool smooth = span > .04 && span < .35 &&
+                                    (s.pos_ - r.position).norm() < .20 + 3.8 * span &&
+                                    (s.rot_.inverse() * r.orientation).log().norm() < .10 + 3.5 * span;
+                if ((!smooth && !initial) || scan_down_body_->size() < 300 || !(s.vel_.norm() < 4.) ||
+                    (!initial && support <= .22 && lidar_end_time_ - local.stamp > .3)) {
+                    local = {};
+                    kf_.ChangeP(r.healthy);
+                } else if (initial || support > .22) {
+                    const SE3 sensor = s.GetPose() * SE3(s.offset_R_lidar_, s.offset_t_lidar_);
+                    const Mat3f R = sensor.so3().matrix().cast<float>();
+                    const Vec3f t = sensor.translation().cast<float>();
+                    PointVector points;
+                    points.reserve(scan_down_body_->size());
+                    for (auto pt : *scan_down_body_) {
+                        pt.getVector3fMap() = R * pt.getVector3fMap() + t;
+                        if (pt.getVector3fMap().allFinite()) points.push_back(pt);
+                    }
+                    local.grid->AddPoints(points);
+                    local.stamp = lidar_end_time_;
+                    if (!initial) ++local.tracked;
+                    if (local.tracked >= 2 && local.stamp - local.saved > .34) {
+                        auto &slice = local.slices[local.next++ % local.slices.size()];
+                        slice.sensor = sensor;
+                        slice.rays.clear();
+                        const auto stride = (scan_down_body_->size() + 639) / 640;
+                        for (size_t i = 0; i < scan_down_body_->size(); i += stride) {
+                            const Vec3f p = (*scan_down_body_)[i].getVector3fMap();
+                            if (p.squaredNorm() > 4.f && p.squaredNorm() < 625.f) slice.rays.push_back(p);
+                        }
+                        local.saved = local.stamp;
+                    }
+                    if (initial || local.tracked % 50 == 0)
+                        LOG(INFO) << "RecoveryCheck local " << std::setprecision(16) << lidar_end_time_
+                                  << " " << local.tracked << " " << support << " " << s.pos_.transpose();
+                }
+            }
             LOG(INFO) << "GapAwait " << std::setprecision(16) << lidar_end_time_ << " " << support << " "
                       << (lidar_end_time_ - r.attempt);
             return true;
@@ -1512,6 +1634,8 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
     }
     const double age = lidar_end_time_ - r.attempt;
     if (r.survey && r.seeded && age == 0.) jumped = true;
+    if (r.seeded && r.island.aligned && age == 0.)
+        r.island.world_from_local = state_point_.GetPose() * r.island.local_at_seed.inverse();
     // Classify the blackout at reacquisition, not at the current frame.
     // Crossing the threshold later must not manufacture an uninitialized landing.
     const bool long_gap =
@@ -1873,6 +1997,37 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
             LOG(INFO) << "History level witness " << (point - nearest.raw).norm() << " "
                       << nearest.Project(point).transpose();
         }
+        // The frozen witness has now voted on five *new* scans. Fuse
+        // only recent slices supported on both partitions into the
+        // disposable tracker first. Never back-fill the trajectory or graph.
+        if (r.island.aligned && r.reference && r.patch) {
+            PointVector inliers;
+            int accepted = 0;
+            for (const auto &slice : r.island.slices) {
+                const auto &rays = slice.rays;
+                if (rays.size() < 160) continue;
+                const auto pose = r.island.world_from_local * slice.sensor;
+                const Mat3f R = pose.so3().matrix().cast<float>();
+                const Vec3f t = pose.translation().cast<float>();
+                if (SupportScore(rays, t, R, 0, .16f, r.reference.get()) <= .36 * ((rays.size() + 1) / 2) ||
+                    SupportScore(rays, t, R, 1, .16f, r.reference.get()) <= .36 * (rays.size() / 2)) continue;
+                ++accepted;
+                for (const auto &p : rays) {
+                    PointType hit{};
+                    hit.getVector3fMap() = R * p + t;
+                    if (r.reference->CappedSquaredDistance(hit, .04f, nullptr) < .04f) inliers.push_back(hit);
+                }
+            }
+            if (accepted >= 2) r.patch->AddPoints(inliers);
+            LOG(INFO) << "RecoveryCheck merge " << r.island.tracked << " " << accepted << " "
+                      << (accepted >= 2 ? inliers.size() : 0);
+            if (far && accepted >= 2 && inliers.size() >= 96 && lidar_end_time_ - r.since <= 45. &&
+                !r.export_quarantined && !r.scratch) {
+                r.reintegration = std::move(inliers);
+                r.followups = 0;
+            }
+        }
+        r.island = {};
         witness_ = {};
         witness_.last_safe = lidar_end_time_;
         pending_scans_.clear();

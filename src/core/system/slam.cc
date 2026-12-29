@@ -313,6 +313,7 @@ bool SlamSystem::SaveMap(const std::string& path) try {
     }
     deploy::PoseTransaction<std::vector<Keyframe::Ptr>, SE3> rollback(graph);
     auto vertices = LoopClosing::BeginSave(lc_.get());
+    bool audit_levels = false;
     {
         if (lc_) lc_->FinalizeVerifiedRevisits();
         deploy::MapIntegrity test;
@@ -338,6 +339,7 @@ bool SlamSystem::SaveMap(const std::string& path) try {
                                   tail->lidar_gap_seconds_ - head->lidar_gap_seconds_);
         const auto& level = lio_->GravityPose();
         test.tilt_change = lio_->MaxLevelTilt();
+        audit_levels = test.missing_s > std::max(3., .08 * test.elapsed_s) && level.stamp > 0.;
         const auto state = lio_->GetState();
         if (level.stamp > 0. && std::abs(level.stamp - state.timestamp_) < .001) {
             const Vec3d up = -head->GetState().grav_.vec_.normalized();
@@ -357,6 +359,32 @@ bool SlamSystem::SaveMap(const std::string& path) try {
     }
     // auto global_map_no_loop = lio_->GetGlobalMap(true);
     const auto frames = lio_->ExportKeyframes();
+    if (audit_levels) {
+        deploy::LevelAudit audit;
+        audit.samples.reserve(frames.size());
+        Vec3d previous = Vec3d::Zero();
+        const char* reason = nullptr;
+        for (const auto& f : frames) {
+            const double time = f->GetState().timestamp_;
+            const Vec3d pos = (options_.with_loop_closing_ ? f->GetOptPose() : f->GetLIOPose()).translation();
+            double height;
+            if (!lio_->LevelHeight(time, height) || !pos.allFinite()) {
+                reason = "missing-level";
+                break;
+            }
+            if (!audit.samples.empty()) audit.arc += (pos - previous).norm();
+            previous = pos;
+            audit.samples.push_back({time, pos.z() - height});
+        }
+        if (!reason) reason = audit.Reject();
+        LOG(INFO) << "Paired heights samples " << audit.samples.size() << " arc " << audit.arc
+                  << " p95 " << audit.p95 << " drift " << audit.drift;
+        if (reason) {
+            lio_->QuarantineExport();
+            LOG(ERROR) << "Map export blocked by quarantine " << reason << ". Restoring graph poses";
+            return false;
+        }
+    }
 #if defined(__GLIBC__)
     if (!options_.final_save_) ::malloc_trim(0);
 #endif
