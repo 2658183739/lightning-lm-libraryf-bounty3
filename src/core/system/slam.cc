@@ -259,6 +259,7 @@ bool SlamSystem::SaveMap(const std::string& path) try {
     sensor_queue_.WaitUntilIdle();
     if (lc_) lc_->WaitUntilIdle();
     if (lio_->ExportQuarantined()) {
+        lio_->QuarantineExport();
         LOG(ERROR) << "Map export blocked by prior quarantine. Restart with a fresh mapping session";
         return false;
     }
@@ -316,6 +317,11 @@ bool SlamSystem::SaveMap(const std::string& path) try {
     bool audit_levels = false;
     {
         if (lc_) lc_->FinalizeVerifiedRevisits();
+        if (!lio_->AlignRecoveredFrames()) {
+            lio_->QuarantineExport();
+            LOG(ERROR) << "Map export blocked by quarantine inconsistent re-entry. Restoring graph poses";
+            return false;
+        }
         deploy::MapIntegrity test;
         const auto& head = graph.front();
         const auto& tail = graph.back();

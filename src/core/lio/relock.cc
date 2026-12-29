@@ -1,5 +1,6 @@
 #include "laser_mapping.h"
 #include "island_coverage.h"
+#include "recovery_seal.h"
 
 #include <algorithm>
 #include <chrono>
@@ -180,12 +181,18 @@ bool sameView(const View &a, const View &b, float radius, float angle) {
 Vec3f spin(const Vec3f &p, float c, float s) { return {c * p.x() - s * p.y(), s * p.x() + c * p.y(), p.z()}; }
 
 constexpr float rad = .01745329252f;
+#if !defined(LIGHTNING_RELOCK_SCALAR) && (defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)) && \
+    defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && \
+    ((defined(__GNUC__) && __GNUC__ >= 10) || (defined(__clang__) && __clang_major__ >= 12))
+#define LIGHTNING_RELOCK_VECTORS 1
+#endif
+
 struct Survey {
     static constexpr int n = 96, depth = 32;
     std::vector<uint8_t> field;
     static int idx(int x, int y, int z) { return (z * n + y) * n + x; }
 
-    explicit Survey(const Cloud &points) : field(n * n * depth) {
+    explicit Survey(const Cloud &points) : field(n * n * depth + 1) {
         for (const Vec3f &p : points) {
             if (!p.allFinite() || p.cwiseAbs().maxCoeff() > 48.f) continue;
             const auto d = (p.array() + .5f).floor().cast<int>().eval();
@@ -223,39 +230,67 @@ struct Survey {
                 uint16_t row[width] = {};
                 const auto *base = field.data();
                 const int shift = idx(-dx, y, z);
-#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-                // Sampling with stride max(1, rays.size()/105) takes at most
-                // 209 rays. Each 16-bit lane therefore holds at most 209 * 4.
-                static_assert(width >= 8, "sweep requires at least eight columns");
-                constexpr int groups = (width + 7) / 8;
-                constexpr uint64_t mask = 0x00ff00ff00ff00ffULL;
-                uint64_t even[groups]{}, odd[groups]{};
-                for (int p : pix) {
-                    const auto *v = base + (p + shift);
-                    for (int g = 0; g < groups; ++g) {
-                        // Overlap the final word with the previous one. Never
-                        // read past the last scalar sample, even at a border.
-                        const int first = std::min(8 * g, width - 8);
-                        uint64_t word;
-                        std::memcpy(&word, v + first, sizeof word);
-                        even[g] += word & mask;
-                        odd[g] += (word >> 8) & mask;
+#if defined(LIGHTNING_RELOCK_VECTORS)
+                if constexpr (width == 15) {
+                    // Field has one trailing byte of padding. Ignore lane
+                    // 15. Widen every 63 samples, before 4 * 64 can wrap.
+                    using Bytes = uint8_t __attribute__((vector_size(16)));
+                    using Half = uint8_t __attribute__((vector_size(8)));
+                    using Words = uint16_t __attribute__((vector_size(16)));
+                    Words lo{}, hi{};
+                    for (size_t first = 0; first < pix.size(); first += 63) {
+                        Bytes sum{};
+                        const size_t end = std::min(first + 63, pix.size());
+                        for (size_t i = first; i != end; ++i) {
+                            Bytes v;
+                            std::memcpy(&v, base + (pix[i] + shift), sizeof v);
+                            sum += v;
+                        }
+                        Half a, b;
+                        std::memcpy(&a, &sum, sizeof a);
+                        std::memcpy(&b, reinterpret_cast<const uint8_t *>(&sum) + sizeof a, sizeof b);
+                        lo += __builtin_convertvector(a, Words);
+                        hi += __builtin_convertvector(b, Words);
                     }
-                }
-                for (int g = 0; g < groups; ++g) {
-                    const int first = std::min(8 * g, width - 8);
-                    for (int k = 0; k < 4; ++k) {
-                        // Repeated columns have identical sums. Assign, never add.
-                        row[first + 2 * k] = uint16_t(even[g] >> (16 * k));
-                        row[first + 2 * k + 1] = uint16_t(odd[g] >> (16 * k));
-                    }
-                }
-#else
-                for (int p : pix) {
-                    const auto *v = base + (p + shift);
-                    for (int x = 0; x < width; ++x) row[x] += v[x];
-                }
+                    std::memcpy(row, &lo, sizeof lo);
+                    std::memcpy(row + 8, &hi, 7 * sizeof(uint16_t));
+                } else
 #endif
+                {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                    // Sampling with stride max(1, rays.size()/105) takes at most
+                    // 209 rays. Each 16-bit lane therefore holds at most 209 * 4.
+                    static_assert(width >= 8, "sweep requires at least eight columns");
+                    constexpr int groups = (width + 7) / 8;
+                    constexpr uint64_t mask = 0x00ff00ff00ff00ffULL;
+                    uint64_t even[groups]{}, odd[groups]{};
+                    for (int p : pix) {
+                        const auto *v = base + (p + shift);
+                        for (int g = 0; g < groups; ++g) {
+                            // Overlap the final word with the previous one. Never
+                            // read past the last scalar sample, even at a border.
+                            const int first = std::min(8 * g, width - 8);
+                            uint64_t word;
+                            std::memcpy(&word, v + first, sizeof word);
+                            even[g] += word & mask;
+                            odd[g] += (word >> 8) & mask;
+                        }
+                    }
+                    for (int g = 0; g < groups; ++g) {
+                        const int first = std::min(8 * g, width - 8);
+                        for (int k = 0; k < 4; ++k) {
+                            // Repeated columns have identical sums. Assign, never add.
+                            row[first + 2 * k] = uint16_t(even[g] >> (16 * k));
+                            row[first + 2 * k + 1] = uint16_t(odd[g] >> (16 * k));
+                        }
+                    }
+#else
+                    for (int p : pix) {
+                        const auto *v = base + (p + shift);
+                        for (int x = 0; x < width; ++x) row[x] += v[x];
+                    }
+#endif
+                }
                 // Suppress adjacent samples along x before ranking.
                 for (int x = 0; x < width; ++x) {
                     if ((x && row[x - 1] >= row[x]) || (x + 1 < width && row[x + 1] > row[x])) continue;
@@ -280,7 +315,88 @@ std::vector<View> distinct(std::vector<View> &peaks, int count, float radius, fl
     return out;
 }
 
-View refine(const View &v, const SearchField &field, const Cloud &rays, bool fine) {
+#if defined(LIGHTNING_RELOCK_VECTORS)
+// The search window has five rows per plane. Load each row once,
+// widening before any byte can saturate. The caller verifies that even
+// the unused lanes in the last vector are within the allocated field.
+template <int Step>
+void scorePlane(const std::vector<int> &offsets, const uint8_t *field, int shift, int (&sums)[5][5]) {
+    using Bytes = uint8_t __attribute__((vector_size(16)));
+    using Half = uint8_t __attribute__((vector_size(8)));
+    using Words = uint16_t __attribute__((vector_size(16)));
+    Words total[5]{};
+    for (size_t first = 0; first < offsets.size(); first += 63) {
+        Bytes acc[5]{};
+        const size_t end = std::min(first + 63, offsets.size());
+        for (size_t i = first; i < end; ++i) {
+            const auto *line = field + (offsets[i] + shift);
+            for (int j = 0; j < 5; ++j) {
+                Bytes v;
+                std::memcpy(&v, line + j * Step * SearchField::n, sizeof v);
+                acc[j] += v;
+            }
+        }
+        for (int j = 0; j < 5; ++j) {
+            if constexpr (Step == 1) {
+                Half a;
+                std::memcpy(&a, acc + j, sizeof a);
+                total[j] += __builtin_convertvector(a, Words);
+            } else {
+                Words w;
+                std::memcpy(&w, acc + j, sizeof w);
+                total[j] += w & uint16_t(255);
+            }
+        }
+    }
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) sums[j][i] = total[j][i];
+}
+#endif
+
+// Refinement and structure repeatedly visit the same sensor-frame
+// heading at different places. Cache only quantised rays, never votes,
+// poses or map data. The cache dies with the current scan.
+struct HeadingCache {
+    struct Ray {
+        int8_t x, y, z;
+        Cell cell() const { return {x, y, z}; }
+    };
+    // Input to revisit() is strictly within 25 m (100 cells). All search
+    // headings lie on the quarter-degree grid. Unusual inputs fall back
+    // to projection in the caller, without truncating or skipping rays.
+    static constexpr size_t budget = 2u << 20;
+    std::array<std::vector<Ray>, 1505> bins;
+    size_t bytes = 0;
+
+    const Cloud *source = nullptr;
+
+    explicit HeadingCache(const Cloud &input) {
+        if (input.empty() || input.size() > budget / sizeof(Ray)) return;
+        for (const auto &p : input)
+            if (!p.allFinite() || p.squaredNorm() > 900.f) return;
+        source = &input;
+    }
+
+    const Ray *get(const Cloud &rays, float yaw) {
+        if (&rays != source) return nullptr;
+        if (!(yaw >= -188.f && yaw <= 188.f)) return nullptr;
+        const int i = int(yaw * 4.f);
+        if (.25f * i != yaw) return nullptr;
+        auto &bin = bins[i + 752];
+        if (!bin.empty()) return bin.data();
+        if (rays.size() > (budget - bytes) / sizeof(Ray)) return nullptr;
+        bytes += rays.size() * sizeof(Ray);
+        const float c = std::cos(rad * yaw), s = std::sin(rad * yaw);
+        bin.reserve(rays.size());
+        for (const auto &q : rays) {
+            const Cell p = SearchField::cell(spin(q, c, s));
+            bin.push_back({int8_t(p.x()), int8_t(p.y()), int8_t(p.z())});
+        }
+        return bin.data();
+    }
+};
+
+View refine(const View &v, const SearchField &field, const Cloud &rays, bool fine, HeadingCache *cache = nullptr) {
     View best;
     const int step = fine ? 1 : 2, extent = step * 2;
     const size_t stride = std::max<size_t>(1, rays.size() / (fine ? 550 : 150));
@@ -290,61 +406,76 @@ View refine(const View &v, const SearchField &field, const Cloud &rays, bool fin
     offsets.reserve(total);
     for (int k = -2; k <= 2; ++k) {
         const float yaw = v.yaw + k * spacing;
-        const float c = std::cos(rad * yaw), s = std::sin(rad * yaw);
+        const auto *bin = cache ? cache->get(rays, yaw) : nullptr;
+        const float c = bin ? 0.f : std::cos(rad * yaw), s = bin ? 0.f : std::sin(rad * yaw);
         offsets.clear();
         for (size_t j = 0; j < rays.size(); j += stride) {
-            const Cell p = SearchField::cell(spin(rays[j], c, s)) + v.cell;
+            const Cell p = (bin ? bin[j].cell() : SearchField::cell(spin(rays[j], c, s))) + v.cell;
             if (std::abs(p.x()) >= SearchField::n / 2 - extent || std::abs(p.y()) >= SearchField::n / 2 - extent ||
                 std::abs(p.z()) >= SearchField::depth / 2 - extent)
                 continue;
             offsets.push_back(SearchField::index(p) + int(field.density.size() / 2) +
                               (SearchField::n + 1) * SearchField::n / 2);
         }
-        if (offsets.size() < total / 3) continue;
+        if (offsets.empty() || offsets.size() < total / 3) continue;
+#if defined(LIGHTNING_RELOCK_VECTORS)
+        const int limit = int(field.density.size()) - 16 - SearchField::index({-extent, extent, extent});
+        const bool wide = *std::max_element(offsets.begin(), offsets.end()) <= limit;
+#endif
         for (int z = -extent; z <= extent; z += step) {
             int sums[5][5]{};
             const int shift = SearchField::index({-extent, -extent, z});
-#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-            uint64_t lanes[5]{};
-            int last[5]{};
-            // Group neighbouring rows. Each 16-bit lane accumulates at
-            // most 4 * 1099 and the final load stays inside the field.
-            if (fine) {
-                for (const int offset : offsets) {
-                    const auto *line = field.density.data() + (offset + shift);
-                    for (int j = 0; j < 5; ++j) {
-                        const auto *p = line + j * SearchField::n;
-                        uint32_t w;
-                        std::memcpy(&w, p, sizeof w);
-                        lanes[j] += (w & 0xff00ffu) | (uint64_t(w & 0xff00ff00u) << 24);
-                        last[j] += p[4];
-                    }
-                }
-            } else {
-                for (const int offset : offsets) {
-                    const auto *line = field.density.data() + (offset + shift);
-                    for (int j = 0; j < 5; ++j) {
-                        const auto *p = line + j * 2 * SearchField::n;
-                        uint64_t w;
-                        std::memcpy(&w, p, sizeof w);
-                        lanes[j] += w & 0x00ff00ff00ff00ffULL;
-                        last[j] += p[8];
-                    }
-                }
-            }
-            for (int j = 0; j < 5; ++j) {
-                sums[j][0] = uint16_t(lanes[j]);
-                sums[j][1] = uint16_t(lanes[j] >> (fine ? 32 : 16));
-                sums[j][2] = uint16_t(lanes[j] >> (fine ? 16 : 32));
-                sums[j][3] = uint16_t(lanes[j] >> 48);
-                sums[j][4] = last[j];
-            }
-#else
-            for (const int offset : offsets)
-                for (int j = 0; j < 5; ++j)
-                    for (int i = 0; i < 5; ++i)
-                        sums[j][i] += field.density[offset + shift + (j * SearchField::n + i) * step];
+#if defined(LIGHTNING_RELOCK_VECTORS)
+            if (wide) {
+                if (fine)
+                    scorePlane<1>(offsets, field.density.data(), shift, sums);
+                else
+                    scorePlane<2>(offsets, field.density.data(), shift, sums);
+            } else
 #endif
+            {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                uint64_t lanes[5]{};
+                int last[5]{};
+                // Group neighbouring rows. Each 16-bit lane accumulates at
+                // most 4 * 1099 and the final load stays inside the field.
+                if (fine) {
+                    for (const int offset : offsets) {
+                        const auto *line = field.density.data() + (offset + shift);
+                        for (int j = 0; j < 5; ++j) {
+                            const auto *p = line + j * SearchField::n;
+                            uint32_t w;
+                            std::memcpy(&w, p, sizeof w);
+                            lanes[j] += (w & 0xff00ffu) | (uint64_t(w & 0xff00ff00u) << 24);
+                            last[j] += p[4];
+                        }
+                    }
+                } else {
+                    for (const int offset : offsets) {
+                        const auto *line = field.density.data() + (offset + shift);
+                        for (int j = 0; j < 5; ++j) {
+                            const auto *p = line + j * 2 * SearchField::n;
+                            uint64_t w;
+                            std::memcpy(&w, p, sizeof w);
+                            lanes[j] += w & 0x00ff00ff00ff00ffULL;
+                            last[j] += p[8];
+                        }
+                    }
+                }
+                for (int j = 0; j < 5; ++j) {
+                    sums[j][0] = uint16_t(lanes[j]);
+                    sums[j][1] = uint16_t(lanes[j] >> (fine ? 32 : 16));
+                    sums[j][2] = uint16_t(lanes[j] >> (fine ? 16 : 32));
+                    sums[j][3] = uint16_t(lanes[j] >> 48);
+                    sums[j][4] = last[j];
+                }
+#else
+                for (const int offset : offsets)
+                    for (int j = 0; j < 5; ++j)
+                        for (int i = 0; i < 5; ++i)
+                            sums[j][i] += field.density[offset + shift + (j * SearchField::n + i) * step];
+#endif
+            }
             for (int j = 0; j < 5; ++j)
                 for (int i = 0; i < 5; ++i) {
                     const float fit = .25f * sums[j][i] / total;
@@ -480,11 +611,13 @@ class Sight {
     }
 };
 
-float structure(const View &v, const SearchField &field, const Cloud &rays) {
-    const float a = rad * v.yaw, ca = std::cos(a), sa = std::sin(a);
+float structure(const View &v, const SearchField &field, const Cloud &rays, HeadingCache *cache = nullptr) {
+    const auto *bin = cache ? cache->get(rays, v.yaw) : nullptr;
+    const float a = rad * v.yaw, ca = bin ? 0.f : std::cos(a), sa = bin ? 0.f : std::sin(a);
     float hit = 0.f, weight = 0.f;
-    for (const auto &q : rays) {
-        const Cell d = SearchField::cell(spin(q, ca, sa)) + v.cell;
+    for (size_t j = 0; j != rays.size(); ++j) {
+        const auto &q = rays[j];
+        const Cell d = (bin ? bin[j].cell() : SearchField::cell(spin(q, ca, sa))) + v.cell;
         if (std::abs(d.x()) >= SearchField::n / 2 || std::abs(d.y()) >= SearchField::n / 2 ||
             std::abs(d.z()) >= SearchField::depth / 2)
             continue;
@@ -706,6 +839,7 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
     std::vector<View> peaks;
     Cloud points;
     points.reserve(23 * 1200);
+    HeadingCache projection(rays);
     SearchField field;
     for (int j = 0; j < count && used.size() < AtlasSamples::limit; j += stride) {
         const Vec3f c = center(j);
@@ -732,13 +866,13 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
         field.build(points);
 
         for (auto &p : selected) {
-            p = refine(p, field, rays, false);
-            p.fit += structure(p, field, rays);
+            p = refine(p, field, rays, false, &projection);
+            p.fit += structure(p, field, rays, &projection);
         }
         selected = distinct(selected, 12, 4.f, 7.f);
         for (auto &p : selected) {
-            p = refine(p, field, rays, true);
-            p.fit = structure(p, field, rays) + .2f * p.fit;
+            p = refine(p, field, rays, true, &projection);
+            p.fit = structure(p, field, rays, &projection) + .2f * p.fit;
         }
         for (const auto &p : distinct(selected, 6, 4.f, 6.f)) {
             if (p.fit < AtlasPeak::rival_floor) continue;
@@ -754,6 +888,18 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
 }  // namespace
 struct LaserMapping::RelockState {
     bool export_quarantined = false;
+    // Once a disconnected branch lands, keep the last proven grid and
+    // its graph prefix immutable. Only the transactional export sees both.
+    std::unique_ptr<IVoxType> layer;
+    bool branched = false;
+    size_t prefix = 0, retained = 0, cells = 0;
+    size_t anchor = 0;
+    Vec3d landing_origin = Vec3d::Zero();
+    bool surveyed = false, bridge = false;
+    Vec3d bridge_velocity = Vec3d::Zero();
+    RecoverySeal seal;
+    double checked_stamp = 0., checked_fit = 0.;
+    uint64_t version = 0;
     std::vector<GravityOdometry::Anchor> anchors;
     // Body coordinates are common to the live and optimized poses at t.
     // An anchor transfer is a new integration segment, never a measured step.
@@ -835,12 +981,101 @@ void LaserMapping::ObserveIslandIMU(bool coasted) {
     }
 }
 
+size_t LaserMapping::HistorySize() const {
+    return relock_ && relock_->branched ? relock_->prefix : all_keyframes_.size();
+}
+
+Keyframe::Ptr LaserMapping::GetKeyframe() const {
+    // Do not send provisional vertices to loop closure or the live occupancy map.
+    if (relock_ && relock_->branched) return relock_->prefix ? all_keyframes_[relock_->prefix - 1] : nullptr;
+    return last_kf_;
+}
+
+LaserMapping::IVoxType *LaserMapping::RecoveryLayer() const {
+    return relock_ ? relock_->layer.get() : nullptr;
+}
+
+void LaserMapping::ReleaseRecoveryLayer() {
+    if (!RecoveryLayer()) return;
+    auto &r = *relock_;
+    LOG(INFO) << "RecoveryLayer discard " << r.layer->NumValidGrids() << " " << r.cells << " "
+              << ivox_->NumValidGrids() << " " << r.version << " " << ivox_->Generation() << " "
+              << r.prefix << " " << all_keyframes_.size();
+    r.layer.reset();
+    r.scratch.reset();
+    PointVector().swap(r.reintegration);
+}
+
 void LaserMapping::QuarantineExport() {
     if (!relock_) relock_ = std::make_shared<RelockState>();
     relock_->export_quarantined = true;
+    if (relock_->branched) {
+        auto &r = *relock_;
+        ReleaseRecoveryLayer();
+        // The optimizer only owns the prefix. A failed transaction restores
+        // its poses separately. Remove every suffix owner, including details.
+        all_keyframes_.resize(r.prefix);
+        if (detail_scans_.size() > r.prefix) detail_scans_.resize(r.prefix);
+        if (upper_scans_.size() > r.prefix) upper_scans_.resize(r.prefix);
+        if (export_tilt_.size() > r.prefix) export_tilt_.resize(r.prefix);
+        recovered_map_.resize(r.retained);
+        pending_scans_.clear();
+        last_kf_ = r.prefix ? all_keyframes_.back() : nullptr;
+        LOG(INFO) << "RecoveryLayer rollback " << r.prefix;
+    }
 }
 
 bool LaserMapping::ExportQuarantined() const { return relock_ && relock_->export_quarantined; }
+
+bool LaserMapping::RecoveryReady() const {
+    if (!relock_ || !relock_->branched) return true;
+    const auto &r = *relock_;
+    // The terminal exporter releases both indices together. While tracking,
+    // any mutation of the frozen parent invalidates the original votes.
+    return r.seal.Ready() && (!r.layer || (ivox_ && ivox_->Generation() == r.version &&
+                                           ivox_->NumValidGrids() == r.cells));
+}
+
+bool LaserMapping::AlignRecoveredFrames() {
+    if (!relock_ || !relock_->branched) return true;
+    const auto &r = *relock_;
+    if (!r.seal.Ready() || r.anchor >= r.prefix || r.prefix >= all_keyframes_.size()) return false;
+    // Transfer the correction at re-entry. Only a short local bridge with
+    // agreement on both sides may extrapolate the last graph correction.
+    const auto &anchor = all_keyframes_[r.anchor];
+    const SE3 rigid = anchor->GetOptPose() * anchor->GetLIOPose().inverse();
+    if (!rigid.matrix().allFinite() || !r.landing_origin.allFinite()) return false;
+    const Vec3d target = rigid * r.landing_origin;
+    unsigned votes = 0, local_votes = 0;
+    const Vec3d base = anchor->GetLIOPose().translation();
+    for (size_t i = 0; i < r.prefix; ++i) {
+        const auto &p = all_keyframes_[i];
+        const Vec3d location = p->GetLIOPose().translation();
+        const double range2 = (location - base).squaredNorm();
+        if (!location.allFinite()) return false;
+        if (range2 < 1.) continue;
+        // On a bridge use ALL nearby corrections as vetoes, including other
+        // floors. Only observations near the trusted side count as support.
+        if ((location - r.landing_origin).squaredNorm() > (r.bridge ? 400. : 100.) &&
+            !(r.bridge && range2 <= 36.)) continue;
+        const SE3 other = p->GetOptPose() * p->GetLIOPose().inverse();
+        if (!other.matrix().allFinite() ||
+            (other * r.landing_origin - target).norm() > (r.bridge ? .12 : .45) ||
+            (rigid.so3().inverse() * other.so3()).log().norm() > (r.bridge ? .025 : .08)) return false;
+        if (range2 <= 36.) ++local_votes;
+        ++votes;
+    }
+    if ((!votes && r.surveyed) || (r.bridge && local_votes < 2)) return false;
+    for (size_t i = r.prefix; i < all_keyframes_.size(); ++i) {
+        const auto &kf = all_keyframes_[i];
+        const SE3 pose = rigid * kf->GetLIOPose();
+        if (!pose.matrix().allFinite()) return false;
+        kf->SetOptPose(pose);
+    }
+    LOG(INFO) << "RecoveryLayer align " << r.anchor << " " << votes << " "
+              << all_keyframes_.size() - r.prefix << " " << (target - r.landing_origin).norm();
+    return true;
+}
 
 LaserMapping::IVoxType *LaserMapping::QuarantinedLayer(bool keep) {
     if (!relock_) return nullptr;
@@ -863,6 +1098,7 @@ LaserMapping::IVoxType *LaserMapping::TrackingTarget() const {
         return relock_->patch.get();
     if (relock_ && relock_->hold && relock_->reference) return relock_->reference.get();
     if (relock_ && !relock_->hold && relock_->scratch) return relock_->scratch.get();
+    if (relock_ && !relock_->hold && relock_->layer) return relock_->layer.get();
     return ivox_.get();
 }
 
@@ -906,6 +1142,27 @@ void LaserMapping::RememberFix(double support) {
     if (!relock_) relock_ = std::make_shared<RelockState>();
     auto &r = *relock_;
     if (r.patch && !r.hold && lidar_end_time_ >= r.reentry - .65) r.patch.reset();
+    if (r.branched && r.seal.Waiting() && !r.export_quarantined) {
+        const bool clean = !r.hold && !witness_.Active() && !recovery_.samples && !r.scratch &&
+                           support > .40 && r.checked_stamp == lidar_end_time_;
+        r.seal.Observe(lidar_end_time_, clean ? r.checked_fit : 0.);
+        LOG(INFO) << "RecoveryLayer proof " << r.seal.Elapsed(lidar_end_time_) << " "
+                  << (clean ? r.checked_fit : 0.) << " " << r.seal.Count();
+        if (r.seal.Ready() && r.bridge) {
+            // Use the displacement over the independent observations. A
+            // single, freshly reset IMU velocity is not a departure estimate.
+            const double dt = r.seal.Elapsed(lidar_end_time_);
+            const Vec3d departure = (state_point_.pos_ - r.landing_origin) / dt;
+            if (!departure.allFinite() || (departure - r.bridge_velocity).norm() > .35 * r.bridge_velocity.norm()) {
+                LOG(WARNING) << "Quarantine inconsistent departure";
+                QuarantineExport();
+            }
+        }
+        if (r.seal.Expired()) {
+            LOG(WARNING) << "Quarantine missing independent post-gap support";
+            QuarantineExport();
+        }
+    }
     if (!r.reintegration.empty()) {
         // Do not commit a disconnected traversal. After the five historical
         // votes, wait for ordinary, published observations against history
@@ -916,13 +1173,15 @@ void LaserMapping::RememberFix(double support) {
                                  r.levels.back().stamp == lidar_end_time_;
         if (!invalid && independent) ++r.followups;
         if (invalid || lidar_end_time_ >= r.reentry) {
-            const bool commit = !invalid && independent && r.followups >= 3;
-            if (commit) ivox_->AddPoints(r.reintegration);
-            LOG(INFO) << "RecoveryCheck commit " << r.followups << " " << (commit ? r.reintegration.size() : 0);
+            const bool commit = !invalid && independent && r.followups >= 3 && r.seal.Ready();
+            if (commit && r.layer) r.layer->AddPoints(r.reintegration, ivox_.get());
+            LOG(INFO) << "RecoveryLayer staged " << r.followups << " "
+                      << (commit && r.layer ? r.reintegration.size() : 0);
             PointVector().swap(r.reintegration);
         }
     }
-    if (!r.hold && lidar_end_time_ >= r.reentry) r.reference.reset();
+    if (!r.hold && lidar_end_time_ >= r.reentry &&
+        (r.export_quarantined || !r.seal.InWindow(lidar_end_time_))) r.reference.reset();
     r.output = state_point_.timestamp_;
     r.position = state_point_.pos_;
     r.orientation = state_point_.rot_;
@@ -931,8 +1190,8 @@ void LaserMapping::RememberFix(double support) {
         r.good = r.output;
         if (gravity_pose_.stamp == r.good && gravity_pose_.refreshed && !all_keyframes_.empty() &&
             all_keyframes_.back()->GetState().timestamp_ == r.good) {
-            r.anchors.push_back({r.position, gravity_pose_.position, gravity_pose_.up});
-            r.tilt = std::max(r.tilt, (gravity_pose_.up - r.anchors.front().up).norm());
+            if (!r.branched) r.anchors.push_back({r.position, gravity_pose_.position, gravity_pose_.up});
+            if (!r.anchors.empty()) r.tilt = std::max(r.tilt, (gravity_pose_.up - r.anchors.front().up).norm());
         }
         r.approach_trace[r.trace_next] = {r.good, r.position};
         r.trace_next = (r.trace_next + 1) % r.approach_trace.size();
@@ -997,6 +1256,11 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         r.disputed = false;
         r.preview = false;
         r.outage = span > 5. || blind || sliding;
+        if (r.outage && r.branched && !r.export_quarantined) {
+            // A second unknown transform cannot share the first branch.
+            LOG(WARNING) << "Quarantine unresolved second outage";
+            QuarantineExport();
+        }
         r.missing_motion =
             !discontinuity && (measures_.imu_.size() < span * 40. || (span > 10. && r.travel.head<2>().norm() < .45));
         // Count alone cannot distinguish a full stream from the tail of
@@ -1202,7 +1466,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
         if (global) {
             // No trustworthy displacement bound. Query pre-gap keyframes
             // directly. They can lie well outside the iVox eviction radius.
-            const int count = int(all_keyframes_.size());
+            const int count = int(HistorySize());
             auto center = [&](int i) -> Vec3f { return all_keyframes_[i]->GetLIOPose().translation().cast<float>(); };
             auto collect = [&](int i, const Vec3f &origin, Cloud &cloud, size_t limit, Vec3f *offset = nullptr) {
                 const auto &view = all_keyframes_[i];
@@ -1622,7 +1886,12 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
             }
         }
     }
-    const bool emerging = !r.hold && fresh && !stale && !witness_.Active() && lidar_end_time_ <= r.reentry &&
+    // Evaluate the first clean scan straddling the re-entry deadline, too.
+    // Its held-out fit may seal the map but cannot extend pose continuation.
+    const bool proving = r.branched && r.seal.InWindow(lidar_end_time_) &&
+                         !r.export_quarantined && !r.patch && (!r.surveyed || r.reference);
+    const bool emerging = !r.hold && fresh && !stale && !witness_.Active() &&
+                          (lidar_end_time_ <= r.reentry || proving) &&
                           span < .35 && support > .19 && (state_point_.pos_ - predicted_tilt_.pos_).norm() < .22 &&
                           (state_point_.rot_.inverse() * predicted_tilt_.rot_).log().norm() < .055;
     if (!r.hold && !emerging) return false;
@@ -1719,6 +1988,11 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
         }
     }
     if (emerging) {
+        if (proving) {
+            r.checked_stamp = lidar_end_time_;
+            r.checked_fit = fit;
+        }
+        if (lidar_end_time_ > r.reentry) return false;
         continuation = fit > .14;
         if (!continuation) r.reentry = 0.;
         return false;
@@ -2087,6 +2361,45 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
             r.pending_anchor = best;
             LOG(INFO) << "History level witness " << (point - nearest.raw).norm() << " "
                       << nearest.Project(point).transpose();
+        }
+        if (far && !r.branched) {
+            auto options = ivox_options_;
+            options.capacity_ = std::min<size_t>(options.capacity_, 65536);
+            r.layer = std::make_unique<IVoxType>(options);
+            r.branched = true;
+            r.prefix = all_keyframes_.size();
+            r.retained = recovered_map_.size();
+            r.cells = ivox_->NumValidGrids();
+            r.version = ivox_->Generation();
+            r.landing_origin = state_point_.pos_;
+            r.anchor = r.prefix;
+            double closest = r.pending_anchor >= 0 ? 1.e-6 : 100.;
+            const Vec3d &origin = r.pending_anchor >= 0 ? r.anchors[r.pending_anchor].raw : r.landing_origin;
+            for (size_t i = 0; i < r.prefix; ++i) {
+                const double d = (origin - all_keyframes_[i]->GetLIOPose().translation()).squaredNorm();
+                if (d < closest) { r.anchor = i; closest = d; }
+            }
+            r.surveyed = r.reference != nullptr;
+            // A short, straight, local outage can finish outside the previous
+            // trajectory's radius. Do not select a more distant floor by
+            // growing that radius. Check both approach and departure against
+            // the missing chord and verify the frozen graph at export time.
+            const double elapsed = lidar_end_time_ - r.good;
+            if (!r.surveyed && r.pending_anchor < 0 && r.anchor == r.prefix && r.prefix >= 3 &&
+                r.outage && r.good > 0. && elapsed > 0. && elapsed <= 10.) {
+                const Vec3d chord = (r.landing_origin - r.reliable) / elapsed;
+                const double speed = chord.norm();
+                const auto& last = all_keyframes_[r.prefix - 1];
+                if (speed > .5 && speed <= 2.5 && (chord - r.approach).norm() <= .35 * speed &&
+                    (last->GetLIOPose().translation() - r.reliable).norm() <= 3.) {
+                    r.anchor = r.prefix - 1;
+                    r.bridge_velocity = chord;
+                    r.bridge = true;
+                    LOG(INFO) << "RecoveryLayer bridge " << elapsed << " " << speed;
+                }
+            }
+            r.seal.Start(lidar_end_time_, r.surveyed);
+            LOG(INFO) << "RecoveryLayer begin " << r.prefix << " " << r.cells << " " << r.version;
         }
         // The frozen witness has now voted on five *new* scans. Fuse
         // only recent slices supported on both partitions into the

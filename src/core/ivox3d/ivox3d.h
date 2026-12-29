@@ -239,6 +239,13 @@ class IVox {
 
     /// get number of valid grids
     size_t NumValidGrids() const;
+    uint64_t Generation() const { return generation_; }
+
+    // Stable iteration order for offline verification, with no mutable iterators.
+    template <class Visitor>
+    void VisitCells(Visitor visit) const {
+        for (const auto& cell : grids_cache_) visit(cell.first, cell.second);
+    }
 
     /// get statistics of the points
     std::vector<float> StatGridPoints() const;
@@ -262,7 +269,15 @@ class IVox {
         uint64_t hash = 0;
         Cell cell{};
     };
-    std::vector<Slot> slots_ = std::vector<Slot>(256);
+    // A scan must not walk the entire LRU when the index grows. Upper bits
+    // select a small table, lower bits probe within it. Only the touched
+    // table grows, without invalidating a cached node or changing LRU order.
+    struct Shard {
+        std::vector<Slot> slots = std::vector<Slot>(4);
+        size_t used = 0;
+    };
+    std::array<Shard, 64> shards_{};
+    Shard& Table(uint64_t hash) { return shards_[hash >> 58]; }
     uint64_t generation_ = 0;
     // The linear part is additive modulo 2^64 even for negative grid
     // offsets. Fold and remap zero only after adding the stencil offset.
@@ -276,15 +291,16 @@ class IVox {
         return h ? h : 1;
     }
     static uint64_t Hash(const KeyType& k) { return FoldHash(RawHash(k)); }
-    size_t Locate(const KeyType& key, uint64_t hash) const {
-        const size_t mask = slots_.size() - 1;
+    static size_t Locate(const std::vector<Slot>& slots, const KeyType& key, uint64_t hash) {
+        const size_t mask = slots.size() - 1;
         size_t i = hash & mask;
-        while (slots_[i].hash && (slots_[i].hash != hash || slots_[i].cell->first != key))
+        while (slots[i].hash && (slots[i].hash != hash || slots[i].cell->first != key))
             i = (i + 1) & mask;
         return i;
     }
     Cell FindHashed(const KeyType& key, uint64_t hash) {
-        const auto& slot = slots_[Locate(key, hash)];
+        const auto& slots = Table(hash).slots;
+        const auto& slot = slots[Locate(slots, key, hash)];
         return slot.hash ? slot.cell : grids_cache_.end();
     }
     Cell Find(const KeyType& key) { return FindHashed(key, Hash(key)); }
@@ -295,28 +311,42 @@ class IVox {
         const auto back = parent->FindHashed(key, hash);
         return back == parent->grids_cache_.end() ? nullptr : &back->second;
     }
-    void Index(Cell cell) {
-        const auto hash = Hash(cell->first);
-        slots_[Locate(cell->first, hash)] = {hash, cell};
+    static void InsertSlot(std::vector<Slot>& table, Slot entry) {
+        const size_t mask = table.size() - 1;
+        size_t pos = entry.hash & mask;
+        while (table[pos].hash) pos = (pos + 1) & mask;
+        table[pos] = entry;
     }
     void IndexFront() {
-        if (grids_cache_.size() * 5 <= slots_.size() * 3) return Index(grids_cache_.begin());
-        slots_ = std::vector<Slot>(slots_.size() * 2);
-        for (auto it = grids_cache_.begin(); it != grids_cache_.end(); ++it) Index(it);
+        const auto hash = Hash(grids_cache_.front().first);
+        auto& shard = Table(hash);
+        if ((shard.used + 1) * 5 > shard.slots.size() * 3) {
+            std::vector<Slot> larger(shard.slots.size() * 2);
+            for (const auto& slot : shard.slots)
+                if (slot.hash) InsertSlot(larger, slot);
+            shard.slots.swap(larger);
+        }
+        // AddPoints already established that this exact signed key is absent.
+        InsertSlot(shard.slots, {hash, grids_cache_.begin()});
+        ++shard.used;
     }
     void EvictBack() {
         const auto& key = grids_cache_.back().first;
-        size_t hole = Locate(key, Hash(key));
-        const size_t mask = slots_.size() - 1;
+        const auto hash = Hash(key);
+        auto& shard = Table(hash);
+        auto& slots = shard.slots;
+        --shard.used;
+        size_t hole = Locate(slots, key, hash);
+        const size_t mask = slots.size() - 1;
         // Close a gap only if it lies on the next cell's probe path.
-        for (size_t j = (hole + 1) & mask; slots_[j].hash; j = (j + 1) & mask) {
-            const size_t home = slots_[j].hash & mask;
+        for (size_t j = (hole + 1) & mask; slots[j].hash; j = (j + 1) & mask) {
+            const size_t home = slots[j].hash & mask;
             if (((hole - home) & mask) < ((j - home) & mask)) {
-                slots_[hole] = slots_[j];
+                slots[hole] = slots[j];
                 hole = j;
             }
         }
-        slots_[hole] = {};
+        slots[hole] = {};
         grids_cache_.pop_back();
     }
     std::vector<KeyType> nearby_grids_;                    // nearbys
@@ -406,11 +436,11 @@ bool IVox<dim, node_type, PointType>::GetClosestPoint(const PointType& pt, Point
         size_t filled = 0;
 #if defined(__GNUC__) || defined(__clang__)
         if (cells && nearby_grids_.size() >= 19 && nearby_grids_.size() <= hashes.size()) {
-            const size_t mask = slots_.size() - 1;
             while (filled < nearby_grids_.size()) {
                 const auto hash = FoldHash(raw + delta_hashes_[filled]);
                 hashes[filled++] = hash;
-                __builtin_prefetch(&slots_[hash & mask], 0, 1);
+                const auto& slots = Table(hash).slots;
+                __builtin_prefetch(&slots[hash & (slots.size() - 1)], 0, 1);
             }
         }
 #endif

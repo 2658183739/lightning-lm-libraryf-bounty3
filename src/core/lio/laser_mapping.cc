@@ -1420,7 +1420,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         auto seed = kf_.GetX();
         trust166::Surface grid;
         int used=0;
-        for (auto it=all_keyframes_.rbegin();it!=all_keyframes_.rend() && used<8;++it) {
+        for (auto it=std::make_reverse_iterator(all_keyframes_.begin() + HistorySize());it!=all_keyframes_.rend() && used<8;++it) {
             const auto &view=*it;
             const auto &past=view->GetState();
             if (past.timestamp_>previous.timestamp_+.001) continue;
@@ -1593,7 +1593,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
                 PointVector support;
                 support.reserve(8192);
                 int views = 0;
-                for (auto it = all_keyframes_.rbegin(); it != all_keyframes_.rend() && views < 4; ++it) {
+                for (auto it = std::make_reverse_iterator(all_keyframes_.begin() + HistorySize()); it != all_keyframes_.rend() && views < 4; ++it) {
                     const auto &view = *it;
                     if (view->GetState().timestamp_ >= recovery_.start) continue;
                     const auto scan = view->GetCloud();
@@ -1767,8 +1767,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     // completes a real interpolation bracket. Attach delayed returns to KF0
     // before inserting this scan, so it cannot vote for its own support.
     const bool anchor_created = adaptive_input_ && !last_kf_;
-    if (anchor_created) MakeKF();
-    if (adaptive_input_ && trusted_output) CheckDelayedScans(previous);
+    if (anchor_created && !ExportQuarantined()) MakeKF();
+    if (adaptive_input_ && trusted_output && !ExportQuarantined()) CheckDelayedScans(previous);
     // During a short hold, keep scan-to-scan support in a disposable
     // overlay. Never promote it, even on successful recovery. All
     // independent votes and delayed scans read the trusted map alone.
@@ -1780,10 +1780,11 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
     // the bounded overlay only inside the existing recovery window.
     const bool carry_overlay = QuarantinedLayer() && !history_jump && !RelockPending() &&
                                (protect || lidar_end_time_ < lidar_recovery_until_);
-    auto *scratch = QuarantinedLayer(provisional || carry_overlay);
-    if (trusted_output) {
+    auto *scratch = QuarantinedLayer(provisional || carry_overlay ||
+                                     (ExportQuarantined() && !RecoveryLayer() && !RelockPending()));
+    if (trusted_output && (!ExportQuarantined() || RecoveryLayer())) {
         Timer::Evaluate([&, this]() { MapIncremental(); }, "    Incremental Mapping");
-    } else if (scratch && provisional) {
+    } else if (scratch && (provisional || trusted_output)) {
         MapIncremental(scratch);
     }
 
@@ -1791,8 +1792,8 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
               << " Map grid num: " << ivox_->NumValidGrids() << " effect num : " << effect_feat_num_;
     /// keyframes
     if (last_kf_ == nullptr) {
-        MakeKF();
-    } else if (!anchor_created && trusted_output) {
+        if (!ExportQuarantined()) MakeKF();
+    } else if (!anchor_created && trusted_output && !ExportQuarantined()) {
         SE3 last_pose = last_kf_->GetLIOPose();
         SE3 cur_pose = state_point_.GetPose();
         // In weak geometry a long stationary start followed by acceleration
@@ -2351,8 +2352,8 @@ void LaserMapping::MapIncremental(IVoxType *scratch) {
                 QuarantinedLayer()->FollowTrusted(points_to_add);
                 QuarantinedLayer()->FollowTrusted(point_no_need_downsample);
             }
-            auto *const grid = scratch ? scratch : ivox_.get();
-            auto *const parent = scratch ? ivox_.get() : nullptr;
+            auto *const grid = scratch ? scratch : (RecoveryLayer() ? RecoveryLayer() : ivox_.get());
+            auto *const parent = grid != ivox_.get() ? ivox_.get() : nullptr;
             grid->AddPoints(points_to_add, parent);
             grid->AddPoints(point_no_need_downsample, parent);
         },
@@ -2428,7 +2429,7 @@ LaserMapping::HistoryEvidence LaserMapping::CompareHistory(const NavState &state
     int views = 0;
     const SE3 pose = state.GetPose();
     const Vec3f origin = center.translation().cast<float>();
-    for (auto it=all_keyframes_.rbegin(); it!=all_keyframes_.rend() && views<5; ++it) {
+    for (auto it=std::make_reverse_iterator(all_keyframes_.begin() + HistorySize()); it!=all_keyframes_.rend() && views<5; ++it) {
         const auto &view = *it;
         const auto &past = view->GetState();
         if (past.timestamp_ >= cutoff) continue;
@@ -2544,7 +2545,7 @@ double LaserMapping::ViewSupport(const Keyframe::Ptr &view, const SE3 &relative)
 // the map. A later scan must reproduce its correction before reseeding.
 bool LaserMapping::ReacquireView(const NavState &previous) {
     if (!witness_.Active() || witness_.probation || witness_.wins) return false;
-    if (witness_.candidate >= int(all_keyframes_.size()) &&
+    if (witness_.candidate >= int(HistorySize()) &&
         (!witness_.weak || pending_scans_.empty())) witness_.candidate = -1;
     if (witness_.weak >= 2 || (witness_.weak && lidar_end_time_ == witness_.since) ||
         (witness_.candidate >= 0 && witness_.weak)) {
@@ -2553,8 +2554,8 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
         const SE3 sensor(state.offset_R_lidar_, state.offset_t_lidar_);
         const double elapsed = lidar_end_time_ - witness_.candidate_time;
         const int pending = witness_.candidate;
-        const int archived = int(all_keyframes_.size());
-        const int count = archived + int(!pending_scans_.empty());
+        const int archived = int(HistorySize());
+        const int count = archived + int(!RecoveryLayer() && !pending_scans_.empty());
         // The last verified intermediate scan is frozen during a hold. It can
         // compete with the archive but must never become a pose graph index.
         auto view_at = [&](int id) {
@@ -2869,7 +2870,7 @@ bool LaserMapping::ReacquireView(const NavState &previous) {
     int best=-1, checked=0;
     double score=0., rival=0.;
     std::vector<std::pair<int,double>> matches;
-    for (int i=0; i<int(all_keyframes_.size()) && checked<12; ++i) {
+    for (int i=0; i<int(HistorySize()) && checked<12; ++i) {
         const auto& view=all_keyframes_[i];
         const auto& past=view->GetState();
         if (past.timestamp_ > witness_.since-10. || past.vel_.norm()>.2 ||
@@ -2958,7 +2959,7 @@ bool LaserMapping::CheckHistory(double silence, double match_fraction, bool &his
     if (witness_.anchor >= 0) {
         // Use the actual post-update lidar pose, including extrinsics. The
         // pre-gap tail can face away from this view and is not a witness.
-        const auto view = witness_.anchor == int(all_keyframes_.size()) && !pending_scans_.empty()
+        const auto view = witness_.anchor == int(HistorySize()) && !pending_scans_.empty()
                           ? pending_scans_.back() : all_keyframes_.at(witness_.anchor);
         const auto &past=view->GetState();
         const SE3 target=view->GetLIOPose()*SE3(past.offset_R_lidar_,past.offset_t_lidar_);
@@ -3169,7 +3170,7 @@ void LaserMapping::ObsModel(NavState &s, ESKF::CustomObservationModel &obs) {
     const bool robust = (startup_.sparse >= 2 || startup_.walls >= 2) && !near_field_;
     int cnt_pts = scan_down_body_->size();
     auto *const target = TrackingTarget();
-    auto *const frozen = target == QuarantinedLayer() ? ivox_.get() : nullptr;
+    auto *const frozen = (target == QuarantinedLayer() || target == RecoveryLayer()) ? ivox_.get() : nullptr;
 
     const boost::counting_iterator<size_t> indices(0);
 

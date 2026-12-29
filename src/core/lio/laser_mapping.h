@@ -91,14 +91,16 @@ class LaserMapping {
     /// 获取关键帧
     void SetTrackingValid(bool valid) { tracking_valid_ = valid; }
     void SetLoadLevel(int level) { load_level_ = level; }
-    Keyframe::Ptr GetKeyframe() const { return last_kf_; }
+    Keyframe::Ptr GetKeyframe() const;
 
     /// 获取激光的状态
     NavState GetState() const { return state_point_; }
     void QuarantineExport();
     bool ExportQuarantined() const;
+    bool RecoveryReady() const;
+    bool AlignRecoveredFrames();
     bool CanExport() const {
-        return !ExportQuarantined() && export_health_.CanSave(witness_.Active() || recovery_.samples != 0 || RelockPending());
+        return !ExportQuarantined() && RecoveryReady() && export_health_.CanSave(witness_.Active() || recovery_.samples != 0 || RelockPending());
     }
     const GravityOdometry& GravityPose() const { return gravity_pose_; }
     double MaxLevelTilt() const;
@@ -128,6 +130,7 @@ class LaserMapping {
     // Only a drained, terminal mapping session may discard the live matching index.
     // Keyframes, detail views and delayed returns remain available for save retries.
     void ReleaseTrackingIndex() {
+        ReleaseRecoveryLayer();
         ivox_.reset();
         decltype(nearest_points_){}.swap(nearest_points_);
         decltype(neighborhoods_){}.swap(neighborhoods_);
@@ -309,6 +312,9 @@ class LaserMapping {
     bool RelockPending() const;
     void ObserveIslandIMU(bool coasted);
     IVoxType *TrackingTarget() const;
+    void ReleaseRecoveryLayer();
+    IVoxType *RecoveryLayer() const;
+    size_t HistorySize() const;
     void RememberFix(double support);
     bool UpdateLevel(bool trusted);
 
