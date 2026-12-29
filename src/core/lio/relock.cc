@@ -1343,9 +1343,14 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
             if (r.promising && promising && std::cos(m.yaw - r.last_heading) > .88 &&
                 lidar_end_time_ - r.since > 8.6)
                 r.revisit_due = lidar_end_time_ + (r.island.tracked >= 6 && boundary ? .85 : 2.20);
-            if (boundary && !r.seeded && r.outage && limits.age > 20.f && r.revisit_due == 0.)
-                r.revisit_due = lidar_end_time_ + (m.fit > .50f && m.sight > .55f ? 1.05 :
+            if (boundary && !r.seeded && r.outage && limits.age > 20.f && r.revisit_due == 0.) {
+                // Recheck a distinct partial view before it leaves the sensor's field.
+                // This changes the polling interval only. Landing still needs fresh votes.
+                const bool partial = r.island.tracked >= 6 && m.fit > .70f && m.sight > .50f &&
+                                     m.fit - m.rival > .08f;
+                r.revisit_due = lidar_end_time_ + ((m.fit > .50f && m.sight > .55f) || partial ? 1.05 :
                                                    r.island.tracked >= 6 && m.fit > .45f ? 1.45 : 2.05);
+            }
             r.promising = promising;
             r.last_heading = m.yaw;
         } else {
