@@ -3,13 +3,14 @@
 // platform starts and stops at the same position, orientation or altitude.
 #include "common/keyframe.h"
 #include "utils/pointcloud_utils.h"
-#include <pcl/kdtree/kdtree_flann.h>
+#include <flann/flann.hpp>
 #include <Eigen/SVD>
 #include <Eigen/Cholesky>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <set>
 
 #include "core/background_budget.h"
@@ -19,7 +20,50 @@ namespace lightning {
 namespace {
 using Frames = std::vector<Keyframe::Ptr>;
 using Grid = std::set<std::pair<int,int>>;
-using Tree = pcl::KdTreeFLANN<PointType>;
+// The scan fits need only one XYZ neighbour inside a known rejection
+// radius. Use the same FLANN single tree and leaf size as PCL, with a
+// bounded result set so empty space does not trigger an unbounded search.
+class Tree {
+    using Index = ::flann::KDTreeSingleIndex<::flann::L2_Simple<float>>;
+    struct Hit final : ::flann::ResultSet<float> {
+        explicit Hit(float limit) : distance(std::nextafter(limit,INFINITY)) {}
+        float distance;
+        int index=-1;
+        bool full() const override { return index>=0; }
+        float worstDist() const override { return distance; }
+        void addPoint(float d,size_t i) override {
+            if (d<distance) { distance=d; index=static_cast<int>(i); }
+        }
+    };
+    CloudPtr cloud_;
+    std::vector<float> xyz_;
+    std::unique_ptr<Index> index_;
+    const ::flann::SearchParams params_{-1,0.f};
+public:
+    void setInputCloud(const CloudPtr& cloud) {
+        index_.reset();
+        cloud_=cloud;
+        xyz_.clear();
+        if (!cloud || cloud->empty()) return;
+        xyz_.reserve(3*cloud->size());
+        for (const auto& p:*cloud) {
+            xyz_.push_back(p.x); xyz_.push_back(p.y); xyz_.push_back(p.z);
+        }
+        ::flann::Matrix<float> points(xyz_.data(),cloud->size(),3);
+        index_=std::make_unique<Index>(points,::flann::KDTreeSingleIndexParams(15));
+        index_->buildIndex();
+    }
+    const CloudPtr& getInputCloud() const { return cloud_; }
+    bool nearest(const PointType& p,double limit,int& id,float& d) const {
+        if (!index_ || !p.getVector3fMap().allFinite()) return false;
+        Hit hit(static_cast<float>(limit));
+        const float q[]{p.x,p.y,p.z};
+        index_->findNeighbors(hit,q,params_);
+        if (!hit.full() || hit.distance>limit) return false;
+        id=hit.index; d=hit.distance;
+        return true;
+    }
+};
 Vec3d XYZ(const PointType &p) { return p.getVector3fMap().cast<double>(); }
 PointType Point(const Vec3d &v) {
     PointType p{};
@@ -84,8 +128,8 @@ std::vector<Seed> Vote(const Grid &a, const Grid &b) {
     return seeds;
 }
 bool Fit(const Tree &tree, const CloudPtr &src, SE3 &t, bool correct_reflection=false) {
-    std::vector<int> ids(1);
-    std::vector<float> dist(1);
+    int id;
+    float dist;
     for (int iter=0;iter<36;++iter) {
         const double radius=iter<8?1.6:(iter<18?.85:.48);
         Mat3d cross=Mat3d::Zero();
@@ -93,9 +137,9 @@ bool Fit(const Tree &tree, const CloudPtr &src, SE3 &t, bool correct_reflection=
         double sum=0.;
         for (size_t k=0;k<src->size();k+=2) {
             const Vec3d q=t*XYZ((*src)[k]);
-            if (!tree.nearestKSearch(Point(q),1,ids,dist) || dist[0]>radius*radius) continue;
-            const Vec3d p=XYZ((*tree.getInputCloud())[ids[0]]);
-            const double w=1./(1.+dist[0]*4./(radius*radius));
+            if (!tree.nearest(Point(q),radius*radius,id,dist)) continue;
+            const Vec3d p=XYZ((*tree.getInputCloud())[id]);
+            const double w=1./(1.+dist*4./(radius*radius));
             a+=w*p; b+=w*q; cross.noalias()+=w*p*q.transpose(); sum+=w;
         }
         if (sum<70.) return false;
@@ -117,8 +161,8 @@ bool Fit(const Tree &tree, const CloudPtr &src, SE3 &t, bool correct_reflection=
 }
 double Support(const Tree &tree,const CloudPtr &src,const SE3 &t,
                double* width=nullptr, double* core=nullptr, double* bias=nullptr) {
-    std::vector<int> ids(1);
-    std::vector<float> dist(1);
+    int id;
+    float dist;
     size_t total=0, inliers=0, high=0, walls=0, close=0;
     Vec3d offset=Vec3d::Zero();
     Grid cells;
@@ -126,12 +170,12 @@ double Support(const Tree &tree,const CloudPtr &src,const SE3 &t,
         ++total;
         high+=p.z>.35;
         const auto q=Point(t*XYZ(p));
-        if (!tree.nearestKSearch(q,1,ids,dist) || dist[0]>.32*.32) continue;
+        if (!tree.nearest(q,.32*.32,id,dist)) continue;
         ++inliers;
-        if (bias) offset+=XYZ((*tree.getInputCloud())[ids[0]])-XYZ(q);
+        if (bias) offset+=XYZ((*tree.getInputCloud())[id])-XYZ(q);
         if (p.z>.35) {
             ++walls;
-            close+=dist[0]<=.16*.16;
+            close+=dist<=.16*.16;
             cells.emplace(std::floor(p.x/3),std::floor(p.y/3));
         }
     }
@@ -299,6 +343,55 @@ static bool FitInteriorTilt(const Frames &f, int a, int b, const std::vector<dou
     residual=left;
     return true;
 }
+// A validated loop may have a predominantly vertical closure residual even
+// after the low-frequency gravity correction. A translation ramp alone then
+// shears the map relative to the orientation of each local scan. Split the
+// residual between translation and a small, smooth along-track pitch mode.
+// End poses remain constrained by registration. No target floor or height.
+static bool FitTravelPitch(int a, int b, const std::vector<double>& arc,
+                           const std::vector<double>& u, std::vector<Vec3d>& pos,
+                           std::vector<Vec3d>& angle, Vec3d& residual) {
+    const double span=arc[b]-arc[a];
+    if (!(span>80. && std::abs(residual.z())>.005*span &&
+          std::abs(residual.z())<.012*span && residual.head<2>().norm()<.25)) return false;
+    std::vector<Vec3d> mode(b+1,Vec3d::Zero());
+    int lo=a, hi=a;
+    for (int i=a+1;i<b;++i) {
+        while (lo+1<i && arc[lo+1]<=arc[i]-3.) ++lo;
+        while (hi<b && arc[hi]<arc[i]+3.) ++hi;
+        const double length=arc[hi]-arc[lo];
+        if (length<1.) continue;
+        const double taper=std::min({1.,(arc[i]-arc[a])/8.,(arc[b]-arc[i])/8.});
+        mode[i]=taper*(pos[hi]-pos[lo]).cross(Vec3d::UnitZ())/length;
+    }
+    double lever=0.;
+    for (int i=a+1;i<=b;++i)
+        lever+=.5*(mode[i-1]+mode[i]).cross(pos[i]-pos[i-1]).z();
+    if (!(lever>.6*span)) return false;
+    const double scale=std::clamp(.5*residual.z()/lever,-.004,.004);
+    auto trial=pos;
+    for (int i=a+1;i<=b;++i) {
+        if (!mode[i].allFinite() || mode[i].norm()>1.01) return false;
+        trial[i]=trial[i-1]+SO3::exp(.5*scale*(mode[i-1]+mode[i]))*(pos[i]-pos[i-1]);
+    }
+    const Vec3d change=trial[b]-pos[b], left=residual-change;
+    if (!(std::abs(left.z())<.8*std::abs(residual.z()) && change.head<2>().norm()<.05)) return false;
+    double max_xy=0., max_z=0.;
+    for (int i=a+1;i<b;++i) {
+        const Vec3d delta=trial[i]-pos[i]-u[i]*change;
+        if (!delta.allFinite()) return false;
+        max_xy=std::max(max_xy,delta.head<2>().norm());
+        max_z=std::max(max_z,std::abs(delta.z()));
+    }
+    if (max_xy>.05 || max_z>.2) return false;
+    for (int i=b+1;i<int(pos.size());++i) trial[i]+=change;
+    for (int i=a+1;i<b;++i) angle[i]=(SO3::exp(scale*mode[i])*SO3::exp(angle[i])).log();
+    pos.swap(trial);
+    LOG(INFO)<<"TravelPitch scale_rad "<<scale<<" max_xy "<<max_xy<<" max_z "<<max_z
+             <<" residual_before "<<residual.transpose()<<" residual_after "<<left.transpose();
+    residual=left;
+    return true;
+}
 static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose) {
     const int n=frames.size();
     if (n<40) return false;
@@ -413,6 +506,8 @@ static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose)
               << " integrated_residual_m " << residual.transpose();
     if (!applied) return false;
     LOG(INFO)<<"Wide interior gravity "<<local_tilt;
+    if (local_tilt && after>.35 && std::abs(omega.z())<.05)
+        FitTravelPitch(a,b,s,u,pos,angle,residual);
     if (!local_tilt && !raw_pose && std::abs(residual.z())>.002*span)
         FitInteriorTilt(frames,a,b,u,pos,angle,residual);
     for (int i=0;i<n;++i)

@@ -1,0 +1,17 @@
+{
+  "samples": 5451,
+  "keyframes": 3900,
+  "max_dt_s": 0.0,
+  "raw_dz_m": 4.6831192090075815,
+  "map_dz_m": -5.678343724781223,
+  "level_dz_m": 13.01930421383342,
+  "map_minus_raw_m": -10.361462933788804,
+  "raw_minus_level_m": -8.33618500482584,
+  "native_peak_m": 18.701575986884542,
+  "initial_axis_peak_m": 20.006024025768593,
+  "integrated_raw_peak_m": 2.6645352591003757e-14,
+  "sampled_raw_peak_m": 0.006861028609620234,
+  "projected_map_m": 10.660520725187906,
+  "gravity_peak_m": 2.375568969088633,
+  "gravity_drift_m": -2.358783488645514
+}

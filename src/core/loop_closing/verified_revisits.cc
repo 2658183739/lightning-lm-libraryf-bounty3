@@ -357,10 +357,27 @@ bool TerrainSolve(const Vertices& v,std::vector<Constraint>& rows,Eigen::VectorX
         reg(i-1,i,-J,2.*Vec3d::UnitX()-J,4500.);
         for(int k=1;k<3;k++)reg(i-1,i,-Vec3d::Unit(k),Vec3d::Unit(k),75000.);
     }
+    // Many plane samples share the same pair of keyframes. Accumulate in
+    // observation order, keeping just one 3x3 block per directed pair.
+    // Map nodes keep stable addresses when more pairs are inserted.
+    struct Block {
+        double value[3][3]{};
+        bool used[3]{};
+    };
+    std::map<std::pair<size_t,size_t>,Block> blocks;
+    std::vector<std::array<Block*,4>> targets;
+    targets.reserve(rows.size());
+    for(const auto& r:rows)
+        targets.push_back({&blocks[{r.a,r.a}], &blocks[{r.a,r.b}],
+                           &blocks[{r.b,r.a}], &blocks[{r.b,r.b}]});
     for(int iter=0;iter<6;iter++){
+        for(auto& entry:blocks) entry.second=Block{};
         std::vector<Eigen::Triplet<double>> trip;
+        trip.reserve(9*blocks.size());
         Eigen::VectorXd rhs=Eigen::VectorXd::Zero(n*3);
+        size_t row=0;
         for(const auto& r:rows){
+            const auto& dst=targets[row++];
             double e=r.u.dot(x.segment<3>(3*r.a))+r.v.dot(x.segment<3>(3*r.b))-r.z;
             double w=r.w;
             if(r.scale>0.)w/=std::max(1.,std::abs(e)/r.scale);
@@ -369,10 +386,18 @@ bool TerrainSolve(const Vertices& v,std::vector<Constraint>& rows,Eigen::VectorX
                 const double t=w*(j<3?r.u:r.v)[j%3];
                 if(t==0.)continue;
                 rhs[a]+=t*r.z;
-                for(int k=0;k<6;k++)
-                    trip.emplace_back(a,3*(k<3?r.a:r.b)+k%3,t*(k<3?r.u:r.v)[k%3]);
+                for(int side=0;side<2;++side) {
+                    auto& block=*dst[(j/3)*2+side];
+                    block.used[j%3]=true;
+                    const auto& basis=side?r.v:r.u;
+                    for(int k=0;k<3;k++) block.value[j%3][k]+=t*basis[k];
+                }
             }
         }
+        for(const auto& [key,block]:blocks)
+            for(int j=0;j<3;j++) if(block.used[j])
+                for(int k=0;k<3;k++)
+                    trip.emplace_back(3*key.first+j,3*key.second+k,block.value[j][k]);
         Eigen::SparseMatrix<double> H(n*3,n*3);
         H.setFromTriplets(trip.begin(),trip.end());
         Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> solver(H);
@@ -921,6 +946,9 @@ void LoopClosing::FinalizeVerifiedRevisits() {
             facade::Refine(all_keyframes_, vertices, heading);
         }
     }
+    // Vertices and held-out observations have their own owners. Do not keep
+    // the optimizer's sparse workspaces live through the terrain solve.
+    graph.reset();
     std::vector<Vec6d> updates;
     double max_translation = 0.0;
     double max_rotation = 0.0;
@@ -1145,12 +1173,16 @@ void LoopClosing::FinalizeVerifiedRevisits() {
                                         Jacobian(p - b.translation(), n), z, scale * t.information, .09});
                     }
                 };
+                rows.reserve(rows.size()+revisit_surfaces.size()+surfaces.size()+6*count);
                 append_planes(revisit_surfaces, nominal ? 100. : 400.);
+                std::vector<TrainingPlane>().swap(revisit_surfaces);
                 append_planes(surfaces, 30.);
+                std::vector<TrainingPlane>().swap(surfaces);
                 Eigen::VectorXd x;
                 // Apply the same joint field we validate. A distance taper after
                 // solving can suppress earlier revisits and strain adjacent poses.
                 if(held.size()>100 && TerrainSolve(vertices,rows,x)){
+                    std::vector<Constraint>().swap(rows);
                     // Retry a shorter step from the same verified poses. Recheck
                     // every constraint and the independent projection on each trial.
                     const Eigen::VectorXd direction = x;

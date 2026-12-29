@@ -1,0 +1,6 @@
+suite,run,paired,max_pair_delta_ns,wall_span_s,host_span_s,sensor_span_s,wall_nonpositive,min_wall_dt_ms,same_index_host_nonpositive,same_index_sensor_nonpositive,same_index_max_host_ms,same_index_max_sensor_ms
+library-live,online-4,5452,512,1072.676163,1109.291269,1109.300024,32,-1422.222,0,0,301.944,300.59
+repeat1,online-1,1667,512,344.72663,356.748137,356.697587,10,-1440.37,0,0,331.136,303.233
+repeat4,online-4,1667,512,343.915625,356.720451,356.697587,11,-1328.511,0,0,314.385,300.025
+workstation,online-1,1667,512,343.900686,356.750157,356.697587,11,-1399.034,0,0,242.797,203.265
+workstation,online-4,1667,512,343.999555,356.720674,356.697587,10,-2165.137,0,0,312.689,303.233

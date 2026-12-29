@@ -1,0 +1,16 @@
+suite,case,marker,n,p50_ms,p95_ms,p99_ms,max_ms,over250,over500,log_dt_nonpositive,record_dt_nonpositive,at_max_record_gap_ms,p99_excess_ms,max_excess_ms,late_checked,late_accepted
+library-live,online-4,Gravity odometry,5452,199.995,238.717,319.652,514.23,234,1,32,0,200.04,52.423,314.19,191,191
+library-live,online-4,Odometry sample,5452,199.995,238.998,319.656,514.229,233,1,32,0,200.04,52.423,314.189,191,191
+library-live,online-4,[ mapping ]: In num:,5452,199.96,239.981,338.314,692.333,233,1,32,,,,,191,191
+repeat1,online-1,Gravity odometry,1667,201.065,318.956,407.077,433.905,256,0,10,0,400.072,86.791,209.252,238,238
+repeat1,online-1,Odometry sample,1667,201.05,318.953,407.076,433.906,256,0,10,0,400.072,86.823,209.255,238,238
+repeat1,online-1,[ mapping ]: In num:,1667,200.397,334.584,442.59,534.247,253,3,10,,,,,238,238
+repeat4,online-4,Gravity odometry,1667,200.288,306.378,401.265,414.271,212,0,11,0,400.072,31.67,55.836,238,238
+repeat4,online-4,Odometry sample,1667,200.284,306.388,401.265,414.27,212,0,11,0,400.072,31.64,55.852,238,238
+repeat4,online-4,[ mapping ]: In num:,1667,200.128,310.52,409.897,442.068,212,0,11,,,,,238,238
+workstation,online-1,Gravity odometry,1667,200.993,312.997,401.15,432.265,242,0,11,0,400.072,61.55,222.194,238,238
+workstation,online-1,Odometry sample,1667,200.994,312.962,401.161,432.27,242,0,11,0,400.072,61.54,222.193,238,238
+workstation,online-1,[ mapping ]: In num:,1667,200.513,327.487,419.139,491.434,242,0,11,,,,,238,238
+workstation,online-4,Gravity odometry,1667,200.266,306.325,400.306,418.137,211,0,10,0,400.072,28.703,69.02,238,238
+workstation,online-4,Odometry sample,1667,200.26,306.315,400.309,418.141,211,0,10,0,400.072,28.789,69.014,238,238
+workstation,online-4,[ mapping ]: In num:,1667,200.183,310.317,408.868,435.74,210,0,10,,,,,238,238

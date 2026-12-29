@@ -1248,7 +1248,9 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
                 // through a narrow field of view. An extra survey cannot
                 // authorize a pose or relax independent confirmation.
                 const auto c = center(q.id);
-                boundary = q.visible > .48f && q.overlap > .38f &&
+                const bool emerging = r.island.tracked >= 6 && q.visible > .40f &&
+                                      q.overlap > .50f && gap > .015f;
+                boundary = ((q.visible > .48f && q.overlap > .38f) || emerging) &&
                            std::min((c - center(0)).norm(), (c - center(count - 1)).norm()) < 22.f;
                 LOG(INFO) << "RecoveryCheck " << std::setprecision(16) << lidar_end_time_ << " " << q.id << " "
                           << gap << " " << q.visible << " " << q.overlap;
@@ -1415,13 +1417,13 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
                                    m.fit > .50f && m.sight > .48f;
             if (r.promising && promising && std::cos(m.yaw - r.last_heading) > .88 &&
                 lidar_end_time_ - r.since > 8.6)
-                r.revisit_due = lidar_end_time_ + (r.island.tracked >= 6 && boundary ? .85 : 2.20);
+                r.revisit_due = lidar_end_time_ + (r.island.tracked >= 6 && boundary ? .50 : 2.20);
             if (boundary && !r.seeded && r.outage && limits.age > 20.f && r.revisit_due == 0.) {
                 // Recheck a distinct partial view before it leaves the sensor's field.
                 // This changes the polling interval only. Landing still needs fresh votes.
                 const bool partial = r.island.tracked >= 6 && m.fit > .70f && m.sight > .50f &&
                                      m.fit - m.rival > .08f;
-                r.revisit_due = lidar_end_time_ + ((m.fit > .50f && m.sight > .55f) || partial ? 1.05 :
+                r.revisit_due = lidar_end_time_ + ((m.fit > .50f && m.sight > .55f) || partial ? .60 :
                                                    r.island.tracked >= 6 && m.fit > .45f ? 1.45 : 2.05);
             }
             r.promising = promising;
@@ -1663,15 +1665,19 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
                     kf_.ChangeP(r.healthy);
                 } else if (initial || support > .22) {
                     const SE3 sensor = s.GetPose() * SE3(s.offset_R_lidar_, s.offset_t_lidar_);
-                    const Mat3f R = sensor.so3().matrix().cast<float>();
-                    const Vec3f t = sensor.translation().cast<float>();
-                    PointVector points;
-                    points.reserve(scan_down_body_->size());
-                    for (auto pt : *scan_down_body_) {
-                        pt.getVector3fMap() = R * pt.getVector3fMap() + t;
-                        if (pt.getVector3fMap().allFinite()) points.push_back(pt);
+                    // Register every frame. After bootstrapping, reduce correlated
+                    // insertions and churn in the private, capacity-limited map.
+                    if (initial || local.tracked < 5 || local.tracked % 2 == 0) {
+                        const Mat3f R = sensor.so3().matrix().cast<float>();
+                        const Vec3f t = sensor.translation().cast<float>();
+                        PointVector points;
+                        points.reserve(scan_down_body_->size());
+                        for (auto pt : *scan_down_body_) {
+                            pt.getVector3fMap() = R * pt.getVector3fMap() + t;
+                            if (pt.getVector3fMap().allFinite()) points.push_back(pt);
+                        }
+                        local.grid->AddPoints(points);
                     }
-                    local.grid->AddPoints(points);
                     local.stamp = lidar_end_time_;
                     if (!initial) ++local.tracked;
                     if (local.tracked >= 2 && local.stamp - local.saved > .34) {

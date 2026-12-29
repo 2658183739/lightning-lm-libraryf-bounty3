@@ -1,0 +1,38 @@
+{
+  "revision": "v1.80.0-rc1",
+  "mode": "check",
+  "python": "3.10.12",
+  "syntax_checked": 20,
+  "binaries": {
+    "run_slam_online": "88e7910612ae0f574fa94631b585cf6afbf5bc0eeec7c51bd9cfd948b09d0e0d",
+    "run_slam_offline": "ae34eae73c612ee45702d7b395c8355d39e148e671146d3c7c10d81a1da8dd32",
+    "run_loc_online": "ff52624911f69dd591889feb07fa8b2c4c644a77ae90d0bacf9257d20dfc525a",
+    "run_loc_offline": "bede2da272c76df2280a73d4358fe9a8a2cae997b183e7839c955ae4c1e5291e"
+  },
+  "host": {
+    "machine": "x86_64",
+    "ubuntu": "22.04",
+    "ros": "humble",
+    "cpus": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "domain": 87,
+    "kernel": "6.18.33.2-microsoft-standard-WSL2",
+    "mode": "check",
+    "library": "91355356a64747f175356e184a0a80e3c996f1c32ad0070acc20c53552b0d2dd",
+    "runtime": "84d73b5d313c5f30377b4a55db026d124775c0a2e5b5b4ad0c0a28b1e5d1ef31"
+  }
+}
