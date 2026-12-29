@@ -1,0 +1,4 @@
+test,exact_count,exact_peak_m,peak_lead_to_gap_s,sensor_gap_s,longest_kf_interval_s,post_exact,post_bracket,post_bracket_max_m
+loss330,1110,3.188674,190.000025,24.296845,47.00004,0,17,0.154864
+loss349,1174,3.244392,209.096843,24.203181,28.396682,0,15,0.16802
+loss351,1184,3.262425,211.099994,24.200039,25.496763,0,16,0.103906

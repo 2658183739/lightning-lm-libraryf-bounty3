@@ -1,8 +1,8 @@
 # 云深处赛道三 · Lightning-LM
 
-**[本地复测候选 v1.78.0-rc1](submission/libraryf/v178/README.md)**　基于 [v1.77.0-rc1](submission/libraryf/v177/README.md)。长断流期间单独维护局部地图，只有经过历史观测复核的点才允许并回。首次导出增加高度一致性检查，交接时另查恢复后的观测跨度。29 组重度 IMU 缺测中，后段平均姿态偏差最差值从 11.31° 降到 3.73°，原始高度峰值的中位数从 2.35 m 升到 2.61 m。10 组长断流只有 2 组实际并回，最慢仍需约 231 秒才重新输出可信位姿。尚未进行 ARM64 或 M20 实机验收。
+**[本地复测候选 v1.79.0-rc1](submission/libraryf/v179/README.md)**　基于 [v1.78.0-rc1](submission/libraryf/v178/README.md)。统一高度检查的参考方向，独立子图按 IMU 覆盖证据延续跟踪，全局搜索复用历史采样。10 组长断流的局部建图次数从 74 降至 10，搜索累计耗时从 107.9 降至 56.3 秒。仅 2 组实际并回，最慢仍需约 234 秒才解除失锁。Library F 的 18.70 m 分歧包含两种高度定义和存图校正的差异，两版同轴复算仍有 2.38 m 峰值残差。尚未进行 ARM64 或 M20 实机验收。
 
-[本版结果和限制](submission/libraryf/v178/README.md) · [构建、回放和回滚](submission/libraryf/v178/REPRODUCE.md) · [运行时文件清单](submission/libraryf/v178/runtime.sha256) · [版本历史](HISTORY_LIBRARYF.md)
+[本版结果和限制](submission/libraryf/v179/README.md) · [构建、回放和回滚](submission/libraryf/v179/REPRODUCE.md) · [运行时文件清单](submission/libraryf/v179/runtime.sha256) · [版本历史](HISTORY_LIBRARYF.md)
 
 ## 历史送测版本 v1.73
 

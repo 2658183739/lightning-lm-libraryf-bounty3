@@ -1,5 +1,6 @@
 #include "core/system/map_integrity.h"
 #include "core/system/map_transaction162.h"
+#include "core/lio/island_coverage.h"
 
 #include <cassert>
 #include <filesystem>
@@ -19,6 +20,42 @@ struct Node {
 };
 
 int main() {
+    // An intervening prediction-only frame does not break inertial coverage.
+    for (int mode = 0; mode != 5; ++mode) {
+        lightning::IslandCoverage history;
+        for (int i = 0; i <= 80; ++i) {
+            if (mode == 1 && i >= 30 && i < 40) continue;
+            double t = 10. + .005 * i;
+            if (mode == 2 && i == 40) t = std::numeric_limits<double>::quiet_NaN();
+            if (mode == 3 && i == 40) t -= .02;
+            history.Observe(t, !(mode == 4 && i == 40));
+        }
+        assert(history.Covers(10., 10.4) == (mode == 0));
+        assert(!history.Covers(9.9, 10.4));
+        assert(!history.Covers(10., 10.43));
+    }
+    // Same ramp under a changing 3D basis. A true vertical warp must
+    // remain detectable; do not absorb it by fitting a trajectory.
+    LevelTravel matched, warped_travel;
+    double native = 0.;
+    for (int i = 0; i <= 100; ++i) {
+        const double a = .05 + .001 * i, c = std::cos(a), s = std::sin(a);
+        const double dx = c - s * .18, dz = s + c * .18;
+        if (i) native += dz - .18;
+        const double proj = -s * dx + c * dz;
+        assert(matched.Add(i, 8. + .18 * i, 0, std::hypot(dx, dz), proj, c*c + s*s));
+        assert(warped_travel.Add(i, .18 * i, 0, std::hypot(1., .22), proj + .04, 1.));
+    }
+    assert(native > 9. && !matched.audit.Reject() && matched.audit.peak < 1.e-10);
+    assert(std::string(warped_travel.audit.Reject()) == "paired-height-drift");
+    assert(matched.Add(101., -30., 1, 500., 200., 1.));
+    assert(matched.Add(102., -31., 1, 1., -1., 1.));
+    assert(matched.transfers == 1 && std::abs(matched.residual) < 1.e-10);
+    assert(!matched.Add(103., 0., 0, 1., 0., 1.));
+    assert(!matched.Add(102., 0., 1, 1., 0., 1.));
+    assert(!matched.Add(103., 0., 1, 1., 0., .1));
+    assert(!matched.Add(103., 0., 1, 1., 2., 1.));
+    assert(!matched.Add(103., 0., 1, 1., NAN, 1.));
     LevelAudit ramp;
     ramp.arc = 250.;
     for (int i = 0; i <= 100; ++i) {

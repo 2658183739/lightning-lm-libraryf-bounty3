@@ -102,7 +102,7 @@ class LaserMapping {
     }
     const GravityOdometry& GravityPose() const { return gravity_pose_; }
     double MaxLevelTilt() const;
-    bool LevelHeight(double stamp, double& height) const;
+    bool LevelHeight(double stamp, double& height, Vec3d& body_up, unsigned& segment) const;
 
     /// 获取IMU状态
     NavState GetIMUState() const;
@@ -307,6 +307,7 @@ class LaserMapping {
     bool ProbeRelock(const NavState &previous, double span, double coverage);
     bool GuardRelock(double span, double support, bool &jumped, bool &continuation);
     bool RelockPending() const;
+    void ObserveIslandIMU(bool coasted);
     IVoxType *TrackingTarget() const;
     void RememberFix(double support);
     bool UpdateLevel(bool trusted);

@@ -359,27 +359,46 @@ bool SlamSystem::SaveMap(const std::string& path) try {
     }
     // auto global_map_no_loop = lio_->GetGlobalMap(true);
     const auto frames = lio_->ExportKeyframes();
-    if (audit_levels) {
+    if (lio_->GravityPose().stamp > 0.) {
         deploy::LevelAudit audit;
+        deploy::LevelTravel travel;
         audit.samples.reserve(frames.size());
+        travel.audit.samples.reserve(frames.size());
         Vec3d previous = Vec3d::Zero();
         const char* reason = nullptr;
         for (const auto& f : frames) {
             const double time = f->GetState().timestamp_;
-            const Vec3d pos = (options_.with_loop_closing_ ? f->GetOptPose() : f->GetLIOPose()).translation();
+            const auto pose = options_.with_loop_closing_ ? f->GetOptPose() : f->GetLIOPose();
+            const Vec3d pos = pose.translation();
             double height;
-            if (!lio_->LevelHeight(time, height) || !pos.allFinite()) {
+            Vec3d body_up;
+            unsigned segment;
+            if (!lio_->LevelHeight(time, height, body_up, segment) || !pos.allFinite()) {
                 reason = "missing-level";
                 break;
             }
-            if (!audit.samples.empty()) audit.arc += (pos - previous).norm();
+            const Vec3d up = pose.so3() * body_up;
+            if (audit.samples.empty()) previous = pos;
+            const Vec3d delta = pos - previous;
+            if (!travel.Add(time, height, segment, delta.norm(), delta.dot(up), up.squaredNorm())) {
+                reason = "invalid-level-frame";
+                break;
+            }
+            audit.arc += delta.norm();
             previous = pos;
             audit.samples.push_back({time, pos.z() - height});
         }
+        // Retain the original severe-outage gate, even across an anchor
+        // transfer. Frame transport adds a veto, never rescues a rejection.
+        const char* projection = travel.audit.Reject();
         if (!reason) reason = audit.Reject();
+        if (!reason) reason = projection;
         LOG(INFO) << "Paired heights samples " << audit.samples.size() << " arc " << audit.arc
-                  << " p95 " << audit.p95 << " drift " << audit.drift;
-        if (reason) {
+                  << " p95 " << audit.p95 << " drift " << audit.drift << " native_peak " << audit.peak
+                  << " gravity_peak " << travel.audit.peak << " gravity_drift " << travel.audit.drift
+                  << " gravity_p95 " << travel.audit.p95 << " transfers " << travel.transfers
+                  << " enforced " << audit_levels << " status " << (reason ? reason : "consistent");
+        if (reason && audit_levels) {
             lio_->QuarantineExport();
             LOG(ERROR) << "Map export blocked by quarantine " << reason << ". Restoring graph poses";
             return false;

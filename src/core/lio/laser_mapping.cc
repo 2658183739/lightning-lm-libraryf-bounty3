@@ -323,6 +323,7 @@ bool LaserMapping::RunSynchronized(const MeasureGroup& input) {
         measures_.scan_ && !measures_.scan_->empty() &&
         (!measures_.imu_.empty() || std::getenv("LF_EXPERIMENT_GAP_COAST"));
     p_imu_->Process(measures_, kf_, scan_undistort_, prediction_only);
+    if (RelockPending()) ObserveIslandIMU(p_imu_->Coasted());
     if (prediction_only && !p_imu_->Coasted()) {
         ++skip_lidar_cnt_;
         return false;

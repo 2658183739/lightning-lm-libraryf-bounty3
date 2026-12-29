@@ -1,4 +1,5 @@
 #include "laser_mapping.h"
+#include "island_coverage.h"
 
 #include <algorithm>
 #include <chrono>
@@ -6,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iomanip>
+#include <map>
 #include <vector>
 
 namespace lightning {
@@ -29,7 +31,16 @@ struct SearchField {
     static int index(const Cell &d) { return (d.z() * n + d.y()) * n + d.x(); }
     static Cell cell(const Vec3f &p) { return (p.array() * scale + .5f).floor().cast<int>(); }
 
-    explicit SearchField(const std::vector<Vec3f> &points) : density(n * n * depth) {
+    int first_plane = depth, last_plane = -1;
+    SearchField() : density(n * n * depth) {}
+    explicit SearchField(const std::vector<Vec3f> &points) : SearchField() { build(points); }
+    void build(const std::vector<Vec3f> &points) {
+        // Reuse the allocation across places. A stamp never reaches more
+        // than two planes above/below its centre (also in the SIMD path).
+        if (last_plane >= first_plane)
+            std::fill(density.begin() + first_plane * n * n, density.begin() + (last_plane + 1) * n * n, 0);
+        first_plane = depth;
+        last_plane = -1;
         for (const auto &p : points) {
             if (!p.allFinite() || p.cwiseAbs().maxCoeff() > 32.f) continue;
             const auto d = cell(p);
@@ -37,6 +48,8 @@ struct SearchField {
                 continue;
             uint8_t *v = density.data() + density.size() / 2 + n * n / 2 + n / 2 + index(d);
             if (*v == 4) continue;
+            first_plane = std::min(first_plane, depth / 2 + d.z() - 2);
+            last_plane = std::max(last_plane, depth / 2 + d.z() + 2);
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__SSE2__) || defined(__ARM_NEON) || defined(__ARM_NEON__))
             // Exact Chebyshev weights for x=-2..2. The last three lanes take
             // max(value, 0), so they are unchanged. Stay inside this row.
@@ -659,8 +672,20 @@ struct AtlasPeak {
     float yaw, overlap, visible, quality;
     int id;
 };
+// Immutable, pre-gap LIO views only. Keep the exact order, floating point
+// transform and sample stride of each anchor. No live scan or search result
+// is cached. At most 26 * 23 * 1200 xyz samples, released at landing.
+struct AtlasSamples {
+    static constexpr int limit = 26;
+    int count = -1;
+    struct Frame {
+        Vec3f position;
+        Cloud rotated;
+    };
+    std::map<int, Frame> frames;
+};
 template <class Center, class Fetch>
-std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetch fetch) {
+std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetch fetch, AtlasSamples &atlas) {
     std::vector<AtlasPeak> out;
     Cloud rays;
     for (const Vec3f &q : scan)
@@ -674,9 +699,15 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
     for (int k = -180; k < 180; k += 6) headings.push_back(Survey::project<2>(rays, k));
     std::vector<Vec3f> used;
     const int stride = std::max(1, (count + 191) / 192);
-    Cloud points;
+    if (atlas.count != count) {
+        atlas = {};
+        atlas.count = count;
+    }
     std::vector<View> peaks;
-    for (int j = 0; j < count && used.size() < 26; j += stride) {
+    Cloud points;
+    points.reserve(23 * 1200);
+    SearchField field;
+    for (int j = 0; j < count && used.size() < AtlasSamples::limit; j += stride) {
         const Vec3f c = center(j);
         if (!c.allFinite() ||
             std::any_of(used.begin(), used.end(), [&](const Vec3f &p) { return (p - c).squaredNorm() < 121.f; }))
@@ -684,7 +715,13 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
         used.push_back(c);
         points.clear();
         for (int k = std::max(0, j - 11); k < std::min(count, j + 12); ++k) {
-            if ((center(k) - c).squaredNorm() < 225.f) fetch(k, c, points);
+            if (!((center(k) - c).squaredNorm() < 225.f)) continue;
+            auto [it, fresh] = atlas.frames.try_emplace(k);
+            auto &frame = it->second;
+            if (fresh) fetch(k, frame);
+            if (frame.rotated.empty()) continue;
+            const Vec3f delta = frame.position - c;
+            for (const auto &p : frame.rotated) points.push_back(p + delta);
         }
         if (points.size() < 1600) continue;
         peaks.clear();
@@ -692,7 +729,7 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
         for (int k = -180; k < 180; k += 6) grid.sweep<7, 2>(headings[(k + 180) / 6], k, peaks);
         auto selected = distinct(peaks, 54, 5.5f, 9.f);
         if (selected.empty()) continue;
-        SearchField field(points);
+        field.build(points);
 
         for (auto &p : selected) {
             p = refine(p, field, rays, false);
@@ -718,8 +755,11 @@ std::vector<AtlasPeak> revisit(const Cloud &scan, int count, Center center, Fetc
 struct LaserMapping::RelockState {
     bool export_quarantined = false;
     std::vector<GravityOdometry::Anchor> anchors;
-    // Two doubles per published level sample. No scans or external reference.
-    std::vector<std::pair<double, double>> levels;
+    // Body coordinates are common to the live and optimized poses at t.
+    // An anchor transfer is a new integration segment, never a measured step.
+    struct Level { double stamp, height; Vec3f body_up; unsigned segment; };
+    std::vector<Level> levels;
+    unsigned segment = 0;
     double tilt = 0.;
     int pending_anchor = -1;
     // Only the provisional branch may consume evidence collected since
@@ -754,10 +794,12 @@ struct LaserMapping::RelockState {
     Vec3f first_place = Vec3f::Zero();
     bool preview = false;
     std::shared_ptr<IVoxType> patch, reference;
+    AtlasSamples atlas;
     // Local coordinates only. No atlas lookups, keyframes, public poses
     // or export until a separate historical landing has been confirmed.
     struct Island {
         std::unique_ptr<IVoxType> grid;
+        IslandCoverage imu;
         struct Slice { SE3 sensor; Cloud rays; };
         std::array<Slice, 8> slices;
         size_t next = 0;
@@ -778,6 +820,20 @@ struct LaserMapping::RelockState {
 };
 
 bool LaserMapping::RelockPending() const { return relock_ && relock_->hold; }
+
+void LaserMapping::ObserveIslandIMU(bool coasted) {
+    auto& island = relock_->island;
+    if (!island.grid) return;
+    if (coasted || measures_.imu_.empty()) {
+        island.imu = {};
+        return;
+    }
+    for (const auto& sample : measures_.imu_) {
+        if (!sample) { island.imu = {}; continue; }
+        island.imu.Observe(sample->timestamp, sample->angular_velocity.allFinite() &&
+                                             sample->linear_acceleration.allFinite());
+    }
+}
 
 void LaserMapping::QuarantineExport() {
     if (!relock_) relock_ = std::make_shared<RelockState>();
@@ -812,13 +868,15 @@ LaserMapping::IVoxType *LaserMapping::TrackingTarget() const {
 
 double LaserMapping::MaxLevelTilt() const { return relock_ ? relock_->tilt : 0.; }
 
-bool LaserMapping::LevelHeight(double stamp, double& height) const {
+bool LaserMapping::LevelHeight(double stamp, double& height, Vec3d& body_up, unsigned& segment) const {
     if (!relock_) return false;
     const auto& v = relock_->levels;
     const auto it = std::lower_bound(v.begin(), v.end(), stamp,
-                                     [](const auto& p, double t) { return p.first < t; });
-    if (it == v.end() || it->first != stamp) return false;
-    height = it->second;
+                                     [](const auto& p, double t) { return p.stamp < t; });
+    if (it == v.end() || it->stamp != stamp) return false;
+    height = it->height;
+    body_up = it->body_up.cast<double>();
+    segment = it->segment;
     return true;
 }
 
@@ -828,11 +886,16 @@ bool LaserMapping::UpdateLevel(bool trusted) {
         &relock_->anchors[relock_->pending_anchor] : nullptr;
     if (!gravity_pose_.Update(s.timestamp_, s.pos_, s.rot_, s.grav_.vec_, s.ba_, trusted, anchor))
         return false;
-    if (anchor) relock_->pending_anchor = -1;
+    if (anchor) {
+        relock_->pending_anchor = -1;
+        ++relock_->segment;
+        LOG(INFO) << "Level transfer " << std::setprecision(16) << s.timestamp_ << " " << relock_->segment;
+    }
     if (!relock_) relock_ = std::make_shared<RelockState>();
     auto& v = relock_->levels;
-    if (v.empty() || v.back().first < s.timestamp_) {
-        v.emplace_back(s.timestamp_, gravity_pose_.position.z());
+    if (v.empty() || v.back().stamp < s.timestamp_) {
+        const Vec3d up = gravity_pose_.orientation.inverse() * Vec3d::UnitZ();
+        v.push_back({s.timestamp_, gravity_pose_.position.z(), up.cast<float>(), relock_->segment});
     } else {
         QuarantineExport();
     }
@@ -850,7 +913,7 @@ void LaserMapping::RememberFix(double support) {
         const bool invalid = r.hold || r.export_quarantined || witness_.Active() || recovery_.samples ||
                              r.scratch || !r.reference || lidar_end_time_ > r.reentry + .40;
         const bool independent = !r.patch && support > .55 && !r.levels.empty() &&
-                                 r.levels.back().first == lidar_end_time_;
+                                 r.levels.back().stamp == lidar_end_time_;
         if (!invalid && independent) ++r.followups;
         if (invalid || lidar_end_time_ >= r.reentry) {
             const bool commit = !invalid && independent && r.followups >= 3;
@@ -960,6 +1023,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
             }
             if (lidar_end_time_ - stamp > .35) r.incomplete = true;
         }
+        r.atlas = {};
         r.since = lidar_end_time_;
         witness_ = {};
         witness_.since = r.since;
@@ -1140,7 +1204,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
             // directly. They can lie well outside the iVox eviction radius.
             const int count = int(all_keyframes_.size());
             auto center = [&](int i) -> Vec3f { return all_keyframes_[i]->GetLIOPose().translation().cast<float>(); };
-            auto collect = [&](int i, const Vec3f &origin, Cloud &cloud, size_t limit) {
+            auto collect = [&](int i, const Vec3f &origin, Cloud &cloud, size_t limit, Vec3f *offset = nullptr) {
                 const auto &view = all_keyframes_[i];
                 const auto &past = view->GetState();
                 if (past.timestamp_ >= r.since) return;
@@ -1150,16 +1214,25 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
                 const Mat3f rot = pose.so3().matrix().cast<float>();
                 const Vec3f pos = pose.translation().cast<float>() - origin;
                 const size_t n = std::min(limit, data->size());
+                if (offset) {
+                    *offset = pos;
+                    cloud.reserve(n);
+                    for (size_t k = 0; k < n; ++k)
+                        cloud.push_back(rot * data->points[k * data->size() / n].getVector3fMap());
+                    return;
+                }
                 for (size_t k = 0; k < n; ++k)
                     cloud.push_back(rot * data->points[k * data->size() / n].getVector3fMap() + pos);
             };
-            auto fetch = [&](int i, const Vec3f &origin, Cloud &cloud) { collect(i, origin, cloud, 1200); };
+            auto fetch = [&](int i, AtlasSamples::Frame &frame) {
+                collect(i, Vec3f::Zero(), frame.rotated, 1200, &frame.position);
+            };
             const auto axis = prior.rot_.matrix().col(0).eval();
             const auto level = SO3::exp(Vec3d(0., 0., std::atan2(axis.y(), axis.x())));
             const Mat3f tilt = (level * prior.rot_.inverse()).matrix().cast<float>();
             for (auto &p : rays) p = tilt * p;
             prior.rot_ = level;
-            const auto peaks = revisit(rays, count, center, fetch);
+            const auto peaks = revisit(rays, count, center, fetch, r.atlas);
             if (!peaks.empty()) {
                 const auto &q = peaks.front();
                 float gap = q.quality;
@@ -1358,6 +1431,7 @@ bool LaserMapping::ProbeRelock(const NavState &previous, double span, double cov
             r.promising = false;
         }
         if (r.seeded) {
+            r.atlas = {};
             auto spin = SO3::exp(Vec3d(0., 0., m.yaw));
             if (paired)
                 spin = SO3(Eigen::Quaterniond(map.cast<double>()).normalized()).inverse() * spin *
@@ -1574,7 +1648,13 @@ bool LaserMapping::GuardRelock(double span, double support, bool &jumped, bool &
             if (local.grid) {
                 const auto &s = state_point_;
                 const bool initial = local.stamp == 0.;
-                const bool smooth = span > .04 && span < .35 &&
+                // A missed scan at a reduced acquisition rate can leave a
+                // 0.4 s gap even while inertial propagation remains valid.
+                // Only bridge inside this private grid. Never count a bridge
+                // as history evidence or relax the landing/write gates.
+                const bool covered = span <= .45 && support > .40 && local.stamp > 0. &&
+                                     local.imu.Covers(local.stamp, lidar_end_time_);
+                const bool smooth = span > .04 && (span < .35 || covered) &&
                                     (s.pos_ - r.position).norm() < .20 + 3.8 * span &&
                                     (s.rot_.inverse() * r.orientation).log().norm() < .10 + 3.5 * span;
                 if ((!smooth && !initial) || scan_down_body_->size() < 300 || !(s.vel_.norm() < 4.) ||

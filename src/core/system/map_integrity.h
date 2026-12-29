@@ -108,7 +108,7 @@ struct MapIntegrity {
 struct LevelAudit {
     struct Sample { double time, delta; };
     std::vector<Sample> samples;
-    double arc = 0., p95 = 0., drift = 0.;
+    double arc = 0., p95 = 0., drift = 0., peak = 0.;
     const char* Reject() {
         if (samples.size() < 12) return "level-coverage";
         const auto first = samples.front(), last = samples.back();
@@ -125,6 +125,7 @@ struct LevelAudit {
             if (!errors.empty() && (s.time <= previous || s.time - previous > duration / 8.))
                 return "level-coverage";
             previous = s.time;
+            peak = std::max(peak, std::abs(s.delta - first.delta));
             errors.push_back(e);
         }
         const auto nth = errors.begin() + (errors.size() - 1 - errors.size() / 20);
@@ -133,6 +134,32 @@ struct LevelAudit {
         if (p95 > std::max(2., .005 * arc)) return "interior-height";
         if (std::abs(drift) > std::max(3., .0075 * arc)) return "paired-height-drift";
         return nullptr;
+    }
+};
+
+// The level stream rotates each *increment* into its current gravity
+// basis. Project the corresponding exported displacement onto that same
+// direction expressed in map coordinates. Never rotate absolute positions.
+struct LevelTravel {
+    LevelAudit audit;
+    double residual = 0., last_height = 0.;
+    unsigned segment = 0, transfers = 0;
+    bool Add(double time, double height, unsigned epoch, double distance, double step, double up_norm2) {
+        if (!std::isfinite(time) || !std::isfinite(height) || !std::isfinite(distance) ||
+            !std::isfinite(step) || !std::isfinite(up_norm2) || std::abs(up_norm2 - 1.) > 1.e-5 ||
+            distance < 0. || std::abs(step) > distance + 1.e-5) return false;
+        if (!audit.samples.empty()) {
+            if (epoch < segment || time <= audit.samples.back().time) return false;
+            if (epoch != segment) ++transfers;
+            else {
+                residual += step - (height - last_height);
+                audit.arc += distance;
+            }
+        }
+        segment = epoch;
+        last_height = height;
+        audit.samples.push_back({time, residual});
+        return true;
     }
 };
 
