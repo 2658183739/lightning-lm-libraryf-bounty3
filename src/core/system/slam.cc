@@ -314,6 +314,7 @@ bool SlamSystem::SaveMap(const std::string& path) try {
     }
     deploy::PoseTransaction<std::vector<Keyframe::Ptr>, SE3> rollback(graph);
     auto vertices = LoopClosing::BeginSave(lc_.get());
+    bool export_only = false;
     bool audit_levels = false;
     {
         if (lc_) lc_->FinalizeVerifiedRevisits();
@@ -322,6 +323,7 @@ bool SlamSystem::SaveMap(const std::string& path) try {
             LOG(ERROR) << "Map export blocked by quarantine inconsistent re-entry. Restoring graph poses";
             return false;
         }
+        if (lc_) export_only = lc_->RefineRecoveredExport(graph, lio_->TrustedPrefixSize());
         deploy::MapIntegrity test;
         const auto& head = graph.front();
         const auto& tail = graph.back();
@@ -502,8 +504,10 @@ bool SlamSystem::SaveMap(const std::string& path) try {
         return false;
     }
     tx.Commit();
-    vertices.Accept();
-    rollback.Accept();
+    if (!export_only) {
+        vertices.Accept();
+        rollback.Accept();
+    }
     console::Event("map saved: " + destination);
     return true;
 } catch (const std::exception& e) {

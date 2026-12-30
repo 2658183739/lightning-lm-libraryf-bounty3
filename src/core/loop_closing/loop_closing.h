@@ -57,6 +57,7 @@ class LoopClosing {
     /// 向回环中添加一个关键帧
     void AddKF(Keyframe::Ptr kf);
     void FinalizeVerifiedRevisits();
+    bool RefineRecoveredExport(const std::vector<Keyframe::Ptr>& frames, size_t split) const;
     // Call with both input queues idle. A null backend is a valid LIO-only save.
     static auto BeginSave(LoopClosing* lc) {
         return deploy::VertexTransaction<decltype(kf_vert_), SE3>(

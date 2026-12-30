@@ -99,6 +99,7 @@ class LaserMapping {
     bool ExportQuarantined() const;
     bool RecoveryReady() const;
     bool AlignRecoveredFrames();
+    size_t TrustedPrefixSize() const { return HistorySize(); }
     bool CanExport() const {
         return !ExportQuarantined() && RecoveryReady() && export_health_.CanSave(witness_.Active() || recovery_.samples != 0 || RelockPending());
     }

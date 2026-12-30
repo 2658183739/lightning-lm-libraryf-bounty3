@@ -2,6 +2,8 @@
 // Estimate a rigid transform from scene structure. No assumption that the
 // platform starts and stops at the same position, orientation or altitude.
 #include "common/keyframe.h"
+#include "core/loop_closing/loop_closing.h"
+#include <cstdlib>
 #include "utils/pointcloud_utils.h"
 #include <flann/flann.hpp>
 #include <Eigen/SVD>
@@ -392,7 +394,7 @@ static bool FitTravelPitch(int a, int b, const std::vector<double>& arc,
     residual=left;
     return true;
 }
-static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose) {
+static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose,size_t split=0) {
     const int n=frames.size();
     if (n<40) return false;
     std::vector<double> s(n,0.);
@@ -414,7 +416,9 @@ static bool TryWide(const Frames &frames,std::vector<SE3> &output,bool raw_pose)
             a=i; b=j; span=s[j]-s[i]; break;
         }
     }
-    if (a<0) {
+    // A recovered loop must have independent sampling windows on opposite
+    // sides of the isolation boundary. Never use the seam as its own proof.
+    if (a<0 || (split && (size_t(a+9)>=split || size_t(b)<split+9))) {
         LOG(INFO) << "Wide revisit: no eligible pair";
         return false;
     }
@@ -581,6 +585,31 @@ static bool SegmentRevisits(const Frames &frames, std::vector<SE3> &output) {
                  <<" transported "<<transported<<" independent_fit "<<fitted;
         output.insert(output.end(),part.begin(),part.end());
     }
+    return true;
+}
+
+// Called only after the independent re-entry proof and anchor agreement.
+// The suffix never enters the live optimizer. A save transaction restores the
+// live poses even on success, keeping repeated exports independent.
+bool LoopClosing::RefineRecoveredExport(const std::vector<Keyframe::Ptr>& frames, size_t split) const {
+    if (!split || split>=frames.size() || !sparse_corrections_ || options_.with_height_ ||
+        !std::getenv("LF_EXPERIMENT_VERIFIED_REVISITS") || !std::getenv("LF_EXPERIMENT_GAP_COAST"))
+        return false;
+    const double coast=frames.back()->imu_coast_seconds_-frames.front()->imu_coast_seconds_;
+    const double elapsed=frames.back()->GetState().timestamp_-frames.front()->GetState().timestamp_;
+    const double gaps=frames.back()->lidar_gap_seconds_-frames.front()->lidar_gap_seconds_;
+    if (!(coast>5. && elapsed>0. && gaps>=0. && gaps<.15*elapsed) ||
+        std::any_of(frames.begin(),frames.end(),[](const auto &f){return f->view_origin_>=0;})) return false;
+    std::vector<SE3> fit;
+    if (!TryWide(frames,fit,true,split) || fit.size()!=frames.size()) return false;
+    for (const auto &pose:fit) if (!pose.matrix().allFinite()) return false;
+    const SE3 raw=frames[split-1]->GetLIOPose().inverse()*frames[split]->GetLIOPose();
+    const SE3 delta=raw.inverse()*(fit[split-1].inverse()*fit[split]);
+    const double shift=delta.translation().norm(), turn=delta.so3().log().norm();
+    const bool safe=shift<=.25 && turn<=.05;
+    LOG(INFO)<<"RecoveryLayer export seam "<<split<<" shift_m "<<shift<<" turn_rad "<<turn<<" accepted "<<safe;
+    if (!safe) return false;
+    for (size_t i=0;i<frames.size();++i) frames[i]->SetOptPose(fit[i]);
     return true;
 }
 
