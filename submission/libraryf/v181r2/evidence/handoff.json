@@ -1,0 +1,65 @@
+[
+  {
+    "command": "promote",
+    "request": "offline-1",
+    "expected": "offline-1",
+    "actual": "$RAM/official/single/offline-1/map",
+    "rejection": ""
+  },
+  {
+    "command": "promote",
+    "request": "offline-4",
+    "expected": "offline-4",
+    "actual": "$ROOT/official/workstation/offline-4/map",
+    "rejection": ""
+  },
+  {
+    "command": "current",
+    "request": null,
+    "expected": "offline-4",
+    "actual": "$ROOT/official/workstation/offline-4/map",
+    "rejection": ""
+  },
+  {
+    "command": "promote",
+    "request": "offline-4",
+    "expected": null,
+    "actual": "",
+    "rejection": "WARNING $RAM/official/library/offline-4: check floor levels independently before use: export vs gravity p95=5.451 m, endpoint change=-18.698 m\nMap handoff refused: runtime height warning requires review: paired-height-drift"
+  },
+  {
+    "command": "current",
+    "request": null,
+    "expected": "offline-4",
+    "actual": "$ROOT/official/workstation/offline-4/map",
+    "rejection": ""
+  },
+  {
+    "command": "rollback",
+    "request": null,
+    "expected": "offline-1",
+    "actual": "$RAM/official/single/offline-1/map",
+    "rejection": ""
+  },
+  {
+    "command": "current",
+    "request": null,
+    "expected": "offline-1",
+    "actual": "$RAM/official/single/offline-1/map",
+    "rejection": ""
+  },
+  {
+    "command": "promote",
+    "request": "offline-4",
+    "expected": null,
+    "actual": "",
+    "rejection": "Map handoff refused: rolled-back directory, use a fresh run"
+  },
+  {
+    "command": "current",
+    "request": null,
+    "expected": "offline-1",
+    "actual": "$RAM/official/single/offline-1/map",
+    "rejection": ""
+  }
+]
