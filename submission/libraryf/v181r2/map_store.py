@@ -162,7 +162,7 @@ def publish(path, state):
             name.unlink(missing_ok=True)
 
 
-def operate(root, command, run=None):
+def operate(root, command, run=None, *, extra_check=None):
     root = Path(root)
     root.mkdir(mode=0o700, exist_ok=True)
     path = root / "state.json"
@@ -199,6 +199,9 @@ def operate(root, command, run=None):
                 for reference in (origin, route_guard.load_route(Path(active["run"]))):
                     result = route_guard.compare(reference, candidate)
                     require(result["decision"] == "no_alert", "same recording route review: " + str(result))
+                    # Optional stricter policies run under the same lock, before either pointer changes.
+                    if extra_check is not None:
+                        extra_check(reference, candidate)
             else:
                 state.update(first_route=candidate, first_route_sha256=route_guard.checksum(candidate))
             state.update(active=record, previous=active)

@@ -1,8 +1,10 @@
 # 云深处赛道三 · Lightning-LM
 
-**[本地复测候选 v1.79.0-rc1](submission/libraryf/v179/README.md)**　基于 [v1.78.0-rc1](submission/libraryf/v178/README.md)。统一高度检查的参考方向，独立子图按 IMU 覆盖证据延续跟踪，全局搜索复用历史采样。10 组长断流的局部建图次数从 74 降至 10，搜索累计耗时从 107.9 降至 56.3 秒。仅 2 组实际并回，最慢仍需约 234 秒才解除失锁。Library F 的 18.70 m 分歧包含两种高度定义和存图校正的差异，两版同轴复算仍有 2.38 m 峰值残差。尚未进行 ARM64 或 M20 实机验收。
+**[赛道三送测版 v1.82.0](submission/libraryf/v182/README.md)**　申请在 M20 Pro 未见路线复测。相对上次公开送测的 v1.73，断流后先隔离新观测，复核姿态和历史锚点后再融合。保存地图时会复查跨段回环。新增离线换图检查，遇到轨迹中段缺少可比数据时保留原图，并指出需要复核的时间段。
 
-[本版结果和限制](submission/libraryf/v179/README.md) · [构建、回放和回滚](submission/libraryf/v179/REPRODUCE.md) · [运行时文件清单](submission/libraryf/v179/runtime.sha256) · [版本历史](HISTORY_LIBRARYF.md)
+[送测入口与复现步骤](submission/libraryf/v182/README.md) · [运行时复测记录](submission/libraryf/v181r2/README.md) · [295 项运行清单](submission/libraryf/v181r2/runtime.sha256) · [历史版本](HISTORY_LIBRARYF.md)
+
+本版沿用 v1.81.0-rc2 的建图与定位程序。现有证据来自 x86-64 录包回放，长断流后仍可能无法及时恢复或导出地图。尚未完成 ARM64 实机验收。下方 v1.73 的结果和配图保留供历史对照。
 
 ## 历史送测版本 v1.73
 
