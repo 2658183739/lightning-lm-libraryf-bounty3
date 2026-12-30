@@ -32,6 +32,8 @@ class Keyframe {
     double lidar_gap_seconds_ = 0.;
 
     unsigned long GetID() const { return id_; }
+    // Compressed frames can report their size without unpacking their points.
+    size_t CloudSize() const;
     CloudPtr GetCloud() const;
     // New mapping snapshots only. Published frames remain immutable.
     enum class Storage { Native, Deskewed, Centroid };

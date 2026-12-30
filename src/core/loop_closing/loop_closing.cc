@@ -272,6 +272,16 @@ void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c, SourcePyramid
     BackgroundBudget budget(options_.online_mode_, true);
     auto build_submap = [this, &budget](int given_id, bool build_in_world) -> CloudPtr {
         CloudPtr submap(new PointCloudType);
+        // Avoid a growth copy of the full submap on the loop worker.
+        size_t count = 0;
+        for (int idx = -submap_idx_range; idx < submap_idx_range; idx += 4) {
+            const int id = given_id + idx;
+            if (id >= 0 && static_cast<size_t>(id) < all_keyframes_.size()) {
+                count += all_keyframes_.at(id)->CloudSize();
+            }
+        }
+        submap->points.reserve(count);
+        PointCloudType transformed;
         for (int idx = -submap_idx_range; idx < submap_idx_range; idx += 4) {
             int id = idx + given_id;
             if (id < 0 || id >= all_keyframes_.size()) {
@@ -294,10 +304,8 @@ void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c, SourcePyramid
                 Twb = all_keyframes_.at(given_id)->GetLIOPose().inverse() * Twb;
             }
 
-            CloudPtr cloud_trans(new PointCloudType);
-            pcl::transformPointCloud(*cloud, *cloud_trans, Twb.matrix());
-
-            *submap += *cloud_trans;
+            pcl::transformPointCloud(*cloud, transformed, Twb.matrix());
+            *submap += transformed;
             budget.Checkpoint();
         }
         return submap;
@@ -351,6 +359,8 @@ void LoopClosing::ComputeForCandidate(lightning::LoopCandidate& c, SourcePyramid
     Vec3d t = T.block<3, 1>(0, 3);
 
     c.Tij_ = kf1->GetLIOPose().inverse() * SE3(q, t);
+    submap_kf1.reset();
+    output.reset();
     if (baseline_refinement && c.ndt_score_ > options_.ndt_score_th_) ComputeIsolatedCandidate(c);
 
     // pcl::io::savePCDFileBinaryCompressed(
@@ -366,6 +376,13 @@ void LoopClosing::ComputeIsolatedCandidate(LoopCandidate& candidate) {
     const auto& query = all_keyframes_.at(query_id);
     const auto build = [this](int anchor, const std::vector<int>& offsets, int last) {
         CloudPtr submap(new PointCloudType);
+        size_t count = 0;
+        for (const int offset : offsets) {
+            const int id = anchor + offset;
+            if (id >= 0 && id <= last) count += all_keyframes_.at(id)->CloudSize();
+        }
+        submap->points.reserve(count);
+        PointCloudType transformed;
         const SE3 inverse_anchor = all_keyframes_.at(anchor)->GetLIOPose().inverse();
         for (const int offset : offsets) {
             const int id = anchor + offset;
@@ -374,7 +391,6 @@ void LoopClosing::ComputeIsolatedCandidate(LoopCandidate& candidate) {
             const auto state = frame->GetState();
             const SE3 lidar_to_imu(state.offset_R_lidar_, state.offset_t_lidar_);
             const SE3 lidar_to_anchor = inverse_anchor * frame->GetLIOPose() * lidar_to_imu;
-            PointCloudType transformed;
             pcl::transformPointCloud(*frame->GetCloud(), transformed, lidar_to_anchor.matrix());
             *submap += transformed;
         }
@@ -383,7 +399,7 @@ void LoopClosing::ComputeIsolatedCandidate(LoopCandidate& candidate) {
 
     // Keep both coarse registration and refinement independent of the query traversal.
     const auto& mode = options_.revisit_geometry_;
-    const auto target = mode == "wide-isolated"
+    auto target = mode == "wide-isolated"
         ? build(history_id, {-40, -36, -32, -28, -24, -20, -16, -12, -8, -4,
                              0, 4, 8, 12, 16, 20, 24, 28, 32, 36}, query_id - 9)
         : build(history_id, {-16, -12, -8, -4, 0, 4, 8, 12, 16}, query_id - 9);
@@ -415,17 +431,16 @@ void LoopClosing::ComputeIsolatedCandidate(LoopCandidate& candidate) {
 
     constexpr double leaf = 0.26;
     const revisit::Surfaces fit_history(VoxelGrid(target, leaf));
-    const auto fit_source = build(query_id, {-4, -2, 0}, query_id);
-    const revisit::Surfaces fit_query(VoxelGrid(fit_source, leaf));
+    target.reset();
+    const revisit::Surfaces fit_query(VoxelGrid(build(query_id, {-4, -2, 0}, query_id), leaf));
     const bool gravity_only = mode == "gravity" || mode == "baseline-gravity";
     const bool directional_weights = mode == "bidirectional" || mode == "directional";
     Mat6d* information = directional_weights ? &candidate.revisit_information_ : nullptr;
     bool refined = false;
     if (mode != "directional") {
-        const auto valid_target = build(history_id, {-14, -10, -6, -2, 2, 6, 10, 14}, query_id - 9);
-        const auto valid_source = build(query_id, {-3, -1}, query_id);
-        const revisit::Surfaces held_history(VoxelGrid(valid_target, leaf));
-        const revisit::Surfaces held_query(VoxelGrid(valid_source, leaf));
+        const revisit::Surfaces held_history(
+            VoxelGrid(build(history_id, {-14, -10, -6, -2, 2, 6, 10, 14}, query_id - 9), leaf));
+        const revisit::Surfaces held_query(VoxelGrid(build(query_id, {-3, -1}, query_id), leaf));
         const Vec3d vertical = history->GetLIOPose().so3().inverse() * Vec3d::UnitZ();
         refined = revisit::Refine(fit_history, fit_query, &held_history, &held_query,
                                   info_loops_, candidate.Tij_, information, gravity_only ? &vertical : nullptr);

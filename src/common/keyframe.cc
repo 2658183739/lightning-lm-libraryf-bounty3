@@ -152,6 +152,10 @@ Keyframe::Keyframe(unsigned long id, const CloudPtr& cloud, NavState state, Stor
     }
 }
 
+size_t Keyframe::CloudSize() const {
+    return archive_ ? archive_->count : (cloud_ ? cloud_->size() : 0);
+}
+
 CloudPtr Keyframe::GetCloud() const {
     if (!archive_) return cloud_;
     CloudPtr result(new PointCloudType(archive_->metadata));
